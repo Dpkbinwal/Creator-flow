@@ -152,6 +152,15 @@ const schema = z.object({
   // Retention (ADR-010): deleted workspaces are purged after this many days; the purge check runs this often.
   WORKSPACE_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
   PURGE_TICK_MS: z.coerce.number().int().positive().default(6 * 3_600_000),
+  // G5 (NFR-PRV-04): client offboarding exports run on this tick; the data must be gone within OFFBOARDING_DAYS of the request.
+  OFFBOARDING_TICK_MS: z.coerce.number().int().positive().default(30_000),
+  OFFBOARDING_DAYS: z.coerce.number().int().min(1).max(30).default(30),
+  // G5 (NFR-PRV-03): retention periods and how often the retention pass runs (worker processes).
+  RETENTION_TICK_MS: z.coerce.number().int().positive().default(6 * 3_600_000),
+  RETENTION_TEMP_HOURS: z.coerce.number().positive().default(24),
+  RETENTION_FAILED_DAYS: z.coerce.number().int().min(1).default(30),
+  RETENTION_EXPORT_DAYS: z.coerce.number().int().min(1).default(30),
+  RETENTION_AUDIT_DAYS: z.coerce.number().int().min(730).default(730), // never shorter than 2 years (the trigger enforces it too)
   // Admin Panel (ADR-010): TOTP for platform admins (default: required in production, optional elsewhere) and an
   // optional comma-separated IP allowlist for /platform routes.
   PLATFORM_TOTP: z.preprocess(emptyToUndefined, z.enum(['required', 'optional']).optional()),

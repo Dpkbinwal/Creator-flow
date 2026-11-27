@@ -14,7 +14,7 @@ import {
 } from '../../../components/review-ui';
 import { Breadcrumbs, Card, Empty, ErrorBanner, Skeleton } from '../../../components/ui';
 import { ApiError, type ApprovalView } from '../../../lib/api';
-import { isOpenStatus, lastSent, lastViewed, useApproval, useApprovals, useApprovalsLive, useResolveComment, useTeamComment } from '../../../lib/approvals';
+import { isOpenStatus, lastSent, lastViewed, useApproval, useApprovalCounts, useApprovalQueue, useApprovalsLive, useResolveComment, useTeamComment } from '../../../lib/approvals';
 
 type Chip = 'open' | 'approved' | 'changes_requested' | 'all';
 const CHIPS: { id: Chip; label: string; match: (a: ApprovalView) => boolean }[] = [
@@ -46,23 +46,25 @@ function Approvals() {
   const selId = params.get('id');
   const [chip, setChip] = useState<Chip>('open');
   const [q, setQ] = useState('');
-  // One list for every chip (status=all, already sorted by due date), so the chips can show their counts.
-  const all = useApprovals('all');
+  // FR-APR-06: the server filters, searches and pages (30 at a time, by due date); the counts cover the whole filter.
+  const [term, setTerm] = useState('');
+  useEffect(() => { const t = setTimeout(() => setTerm(q.trim()), 250); return () => clearTimeout(t); }, [q]);
+  const queue = useApprovalQueue(chip, term);
+  const totals = useApprovalCounts(); // the stat row: the whole workspace, whatever the search
   const live = useApprovalsLive();
-  const items = useMemo(() => all.data ?? [], [all.data]);
+  const shown = useMemo(() => queue.data?.pages.flatMap((p) => p.items) ?? [], [queue.data]);
+  const chipCounts = queue.data?.pages[0]?.counts;
   const match = CHIPS.find((c) => c.id === chip)!.match;
-  const term = q.trim().toLowerCase();
-  const shown = items.filter((a) => match(a) && (!term || `${a.projectTitle} ${a.clientName}`.toLowerCase().includes(term)));
   const detail = useRef<HTMLDivElement>(null);
 
   // Opened with ?id= for an item the current chip hides (an approved one, say): show everything.
   const jumped = useRef(false);
+  const target = useApproval(selId);
   useEffect(() => {
-    if (jumped.current || !selId || !all.data) return;
+    if (jumped.current || !selId || !target.data) return;
     jumped.current = true;
-    const a = all.data.find((x) => x.id === selId);
-    if (a && !match(a)) setChip('all');
-  }, [selId, all.data, match]);
+    if (!match(target.data)) setChip('all');
+  }, [selId, target.data, match]);
 
   const selected = selId ?? shown[0]?.id ?? null;
   const select = (id: string) => {
@@ -71,14 +73,16 @@ function Approvals() {
     if (typeof window !== 'undefined' && window.innerWidth < 1280) requestAnimationFrame(() => detail.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   };
 
-  // Numbers for the stat row.
-  const pending = items.filter((a) => a.status === 'pending');
-  const overdue = items.filter((a) => a.overdue && isOpenStatus(a.status));
-  const changes = items.filter((a) => a.status === 'changes_requested');
-  const approved = items.filter((a) => a.status === 'approved');
-  const turn = approved.filter((a) => a.decidedAt).map((a) => new Date(a.decidedAt!).getTime() - new Date(a.createdAt).getTime());
-  const avgTurn = turn.length ? turn.reduce((s, x) => s + x, 0) / turn.length : null;
-  const unopened = pending.filter((a) => lastSent(a) && !lastViewed(a)).length;
+  // Numbers for the stat row (server-side counts: right however many pages are loaded).
+  const c = totals.data;
+  const pending = c?.pending ?? 0;
+  const overdue = c?.overdue ?? 0;
+  const changes = c?.changes_requested ?? 0;
+  const approved = c?.approved ?? 0;
+  const avgTurn = c?.avgTurnaroundMs ?? null;
+  const unopened = c?.unopened ?? 0;
+  const loading = (queue.isLoading && !queue.data) || (totals.isLoading && !totals.data);
+  const failed = (queue.error && !queue.data) || (totals.error && !totals.data);
 
   return (
     <>
@@ -94,17 +98,17 @@ function Approvals() {
         </span>
       </div>
 
-      {all.isLoading ? <PageSkeleton /> : all.error && !all.data ? <ErrorBanner error={all.error} /> : !items.length ? (
+      {loading ? <PageSkeleton /> : failed ? <ErrorBanner error={queue.error ?? totals.error} /> : !c?.all ? (
         <EmptyHero icon="check" title="Nothing waiting for review"
           body="When a run reaches client approval, send the final video for review from the run page or the Video Studio. It shows up here, sorted by due date."
           action={<Link href="/runs" className={linkCls('secondary')}>Open Automation Studio</Link>} />
       ) : (
         <>
           <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-            <StatTile icon="clock" tone="accent" label="With the client" value={pending.length} hint={pending.length ? `${unopened} not opened yet` : 'Nothing waiting'} />
-            <StatTile icon="alert" tone={overdue.length ? 'bad' : 'ok'} label="Overdue" value={overdue.length} hint={overdue.length ? 'Past the due date' : 'Everything on time'} />
-            <StatTile icon="message" tone={changes.length ? 'warn' : 'ok'} label="Changes requested" value={changes.length} hint={changes.length ? 'Re-render and send again' : 'No changes asked'} />
-            <StatTile icon="check" tone="ok" label="Approved" value={approved.length} hint={avgTurn ? `Avg. turnaround ${fmtSpan(avgTurn)}` : 'Ready to publish'} />
+            <StatTile icon="clock" tone="accent" label="With the client" value={pending} hint={pending ? `${unopened} not opened yet` : 'Nothing waiting'} />
+            <StatTile icon="alert" tone={overdue ? 'bad' : 'ok'} label="Overdue" value={overdue} hint={overdue ? 'Past the due date' : 'Everything on time'} />
+            <StatTile icon="message" tone={changes ? 'warn' : 'ok'} label="Changes requested" value={changes} hint={changes ? 'Re-render and send again' : 'No changes asked'} />
+            <StatTile icon="check" tone="ok" label="Approved" value={approved} hint={avgTurn ? `Avg. turnaround ${fmtSpan(avgTurn)}` : 'Ready to publish'} />
           </div>
 
           <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 xl:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
@@ -112,18 +116,18 @@ function Approvals() {
               <div className="space-y-3 border-b border-line p-4">
                 <div className="flex items-baseline justify-between gap-3">
                   <h2 className="font-semibold tracking-tight">Review queue</h2>
-                  <span className="text-xs text-fg-3">{shown.length} item{shown.length === 1 ? '' : 's'} · by due date</span>
+                  <span className="text-xs text-fg-3">{chipCounts ? chipCounts[chip] : shown.length} item{(chipCounts ? chipCounts[chip] : shown.length) === 1 ? '' : 's'} · by due date</span>
                 </div>
                 <SearchBox value={q} onChange={setQ} placeholder="Search project or client" label="Search the review queue" />
                 <div role="radiogroup" aria-label="Filter the review queue" className="flex flex-wrap gap-1.5">
                   {CHIPS.map((c) => {
-                    const n = items.filter(c.match).length;
+                    const n = chipCounts?.[c.id];
                     const on = chip === c.id;
                     return (
                       <button key={c.id} type="button" role="radio" aria-checked={on} onClick={() => setChip(c.id)}
                         className={cx('inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs', on ? 'border-transparent bg-ink font-medium text-ink-fg' : 'border-line-2 bg-surface text-fg-2 hover:bg-surface-2 hover:text-fg')}>
                         {c.label}
-                        <span className={cx('rounded-full px-1.5 font-mono text-[10.5px] leading-4', on ? 'bg-white/20' : 'bg-surface-3 text-fg-3')}>{all.data ? n : '…'}</span>
+                        <span className={cx('rounded-full px-1.5 font-mono text-[10.5px] leading-4', on ? 'bg-white/20' : 'bg-surface-3 text-fg-3')}>{n ?? '…'}</span>
                       </button>
                     );
                   })}
@@ -136,9 +140,19 @@ function Approvals() {
                   <p className="mt-1 text-xs text-fg-3">{chip === 'open' && !term ? 'No video is waiting for a client decision.' : 'Try another filter.'}</p>
                 </div>
               ) : (
-                <ul aria-label="Review queue" className="max-h-none divide-y divide-line xl:max-h-[calc(100vh-19rem)] xl:overflow-auto">
-                  {shown.map((a) => <QueueRow key={a.id} a={a} on={a.id === selected} onSelect={() => select(a.id)} />)}
-                </ul>
+                <div className="max-h-none xl:max-h-[calc(100vh-19rem)] xl:overflow-auto">
+                  <ul aria-label="Review queue" className="divide-y divide-line">
+                    {shown.map((a) => <QueueRow key={a.id} a={a} on={a.id === selected} onSelect={() => select(a.id)} />)}
+                  </ul>
+                  {queue.hasNextPage && (
+                    <div className="border-t border-line p-3 text-center">
+                      <button type="button" onClick={() => void queue.fetchNextPage()} disabled={queue.isFetchingNextPage}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line-2 bg-surface px-3 text-xs text-fg-2 hover:bg-surface-2 hover:text-fg disabled:opacity-60">
+                        {queue.isFetchingNextPage ? 'Loading…' : `Show more (${shown.length} of ${chipCounts?.[chip] ?? '…'})`}
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </Card>
             <div ref={detail} className="min-w-0 scroll-mt-20">

@@ -66,7 +66,7 @@ let ytPermalink = '';
 let ytTitle = '';
 
 const row = (platform) => page.locator(`ul[aria-label="Social accounts"] > li[data-platform="${platform}"]`).first();
-const approvalRegion = () => page.getByRole('region', { name: 'Client approval' });
+const approvalRegion = () => page.getByRole('region', { name: 'Client approval', exact: true }).first();
 
 /** Social Accounts → Connect <platform> → the (simulated) consent page → Allow → back on /social, connected. */
 async function connect(platform, label) {
@@ -131,10 +131,10 @@ try {
     await page.getByRole('button', { name: 'YouTube' }).click();
     await page.getByRole('button', { name: 'Instagram' }).click();
     await page.getByRole('button', { name: 'Create client' }).click();
-    await page.getByText(clientName).waitFor();
+    await page.getByRole('heading', { name: clientName }).waitFor();
     await page.goto(`${BASE}/projects`);
     await page.getByRole('button', { name: 'New project' }).first().click();
-    await page.getByLabel('Client').selectOption({ label: clientName });
+    await page.getByRole('dialog').getByLabel('Client').selectOption({ label: clientName });
     await page.getByLabel('Title').fill(title);
     await page.getByRole('button', { name: 'Create project' }).click();
     await page.getByRole('heading', { name: title }).waitFor();

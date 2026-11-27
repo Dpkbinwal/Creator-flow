@@ -1,11 +1,12 @@
-import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { BrandKitBody, CreateClientBody, ListQuery, UpdateClientBody } from '@cf/shared';
+import { BrandKitBody, CreateClientBody, DeleteClientDataBody, ListQuery, UpdateClientBody } from '@cf/shared';
 import { Errors } from '../../../platform/errors';
 import { page, parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
 import { AuditService } from '../../audit/public';
-import { AuthContext, CurrentAuth } from '../../auth/public';
+import { AuthContext, CurrentAuth, Roles } from '../../auth/public';
+import { OffboardingService } from './offboarding.service';
 import { EntitlementsService } from '../../billing/public/entitlements';
 
 /** Clients and brand kits (docs/09 §2.2). EDT+; every query is scoped to the caller's workspace. */
@@ -15,6 +16,7 @@ export class ClientsController {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly entitlements: EntitlementsService,
+    private readonly offboard: OffboardingService,
   ) {}
 
   private async find(workspaceId: string, id: string) {
@@ -114,5 +116,38 @@ export class ClientsController {
     });
     setEtag(res, kit.version);
     return kit;
+  }
+
+  // ───────────────────────── offboarding (G5, NFR-PRV-04) ─────────────────────────
+
+  /** The client's latest offboarding (or null): status, due date, export download. */
+  @Get(':id/offboarding')
+  @Roles('admin')
+  async offboarding(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    await this.find(a.workspaceId, id);
+    return { offboarding: await this.offboard.latest(a, id) };
+  }
+
+  /** Start: export everything (records + files) as one zip; delete afterwards, within 30 days. */
+  @Post(':id/offboarding')
+  @Roles('admin')
+  @HttpCode(202)
+  async startOffboarding(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.offboard.request(a, id);
+  }
+
+  /** Delete all of the client's data. Needs a ready export and the client's name typed back. */
+  @Post(':id/offboarding/delete')
+  @Roles('admin')
+  @HttpCode(200)
+  async deleteClientData(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const { confirmName } = parse(DeleteClientDataBody, body);
+    return this.offboard.deleteData(a, id, confirmName);
+  }
+
+  @Delete(':id/offboarding')
+  @Roles('admin')
+  async cancelOffboarding(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.offboard.cancel(a, id);
   }
 }

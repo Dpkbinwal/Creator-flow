@@ -85,10 +85,10 @@ try {
     await page.getByLabel('Name').fill(`Content Client ${stamp}`);
     await page.getByRole('button', { name: 'YouTube' }).click();
     await page.getByRole('button', { name: 'Create client' }).click();
-    await page.getByText(`Content Client ${stamp}`).waitFor();
+    await page.getByRole('heading', { name: `Content Client ${stamp}` }).waitFor();
     await page.goto(`${BASE}/projects`);
     await page.getByRole('button', { name: 'New project' }).first().click();
-    await page.getByLabel('Client').selectOption({ label: `Content Client ${stamp}` });
+    await page.getByRole('dialog').getByLabel('Client').selectOption({ label: `Content Client ${stamp}` });
     await page.getByLabel('Title').fill(title);
     await page.getByRole('button', { name: 'Create project' }).click();
     await page.getByRole('heading', { name: title }).waitFor();

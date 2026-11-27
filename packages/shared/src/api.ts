@@ -134,3 +134,18 @@ export type ErrorCode =
 export interface ApiErrorBody {
   error: { code: ErrorCode; message: string; details?: unknown; requestId?: string };
 }
+
+// ---------- client offboarding (G5, NFR-PRV-04) ----------
+export const OFFBOARDING_STATUSES = ['exporting', 'ready', 'deleted', 'failed', 'cancelled'] as const;
+export type OffboardingStatus = (typeof OFFBOARDING_STATUSES)[number];
+/** Deleting needs the client's exact name typed back, so it cannot happen by a stray click. */
+export const DeleteClientDataBody = z.object({ confirmName: z.string().trim().min(1).max(200) }).strict();
+export interface ClientOffboardingView {
+  id: string; clientId: string; clientName: string; status: OffboardingStatus;
+  requestedAt: string; dueAt: string; exportedAt: string | null; deletedAt: string | null;
+  /** The export zip (records as JSON plus every stored file), while status is ready or deleted. */
+  export: { url: string; bytes: number } | null;
+  /** Rows per table (export: what the zip holds; after delete: what was removed). */
+  counts: Record<string, number> | null;
+  error: string | null;
+}

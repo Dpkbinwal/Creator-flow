@@ -40,7 +40,7 @@ export interface VideoView {
 
 // ───────────────────────── Media Library ─────────────────────────
 
-export const MEDIA_KINDS = ['image', 'clip', 'audio', 'motion_html', 'render', 'upload', 'timings', 'preview', 'thumbnail'] as const;
+export const MEDIA_KINDS = ['image', 'clip', 'audio', 'motion_html', 'render', 'upload', 'timings', 'preview', 'thumbnail', 'export'] as const;
 export type MediaKind = (typeof MEDIA_KINDS)[number];
 export interface MediaItemView {
   id: string; kind: string; mime: string; bytes: number; durationMs: number | null; projectId: string | null; projectTitle: string | null;

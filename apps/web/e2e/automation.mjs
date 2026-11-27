@@ -43,10 +43,10 @@ try {
     await page.getByLabel('Name').fill(`Studio Client ${stamp}`);
     await page.getByRole('button', { name: 'YouTube' }).click();
     await page.getByRole('button', { name: 'Create client' }).click();
-    await page.getByText(`Studio Client ${stamp}`).waitFor();
+    await page.getByRole('heading', { name: `Studio Client ${stamp}` }).waitFor();
     await page.goto(`${BASE}/projects`);
     await page.getByRole('button', { name: 'New project' }).first().click();
-    await page.getByLabel('Client').selectOption({ label: `Studio Client ${stamp}` });
+    await page.getByRole('dialog').getByLabel('Client').selectOption({ label: `Studio Client ${stamp}` });
     await page.getByLabel('Title').fill(title);
     await page.getByRole('button', { name: 'Create project' }).click();
     await page.getByRole('heading', { name: title }).waitFor();

@@ -6,12 +6,14 @@ import { AlertsService } from './internal/alerts.service';
 import { BackupsService } from './internal/backups.service';
 import { AlertsController, OpsController } from './internal/ops.controller';
 import { OpsService } from './internal/ops.service';
+import { RetentionService } from './internal/retention.service';
+import { MediaModule } from '../media/public';
 
 /** Phase 9: alerts, notifications, backups + restore drills, the Ops page and the audit log (docs/15). */
 @Module({
-  imports: [AuditModule, NotificationsModule, AiGatewayModule],
+  imports: [AuditModule, NotificationsModule, AiGatewayModule, MediaModule],
   controllers: [AlertsController, OpsController],
-  providers: [AlertsService, BackupsService, OpsService],
-  exports: [AlertsService, BackupsService, OpsService],
+  providers: [AlertsService, BackupsService, OpsService, RetentionService],
+  exports: [AlertsService, BackupsService, OpsService, RetentionService],
 })
 export class OpsModule {}

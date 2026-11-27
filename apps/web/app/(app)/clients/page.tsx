@@ -2,7 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Dialog } from '../../../components/dialog';
 import { Icon } from '../../../components/icons';
 import { Avatar, cx, EmptyHero, fmtAgo, NoMatches, SearchBox, Segmented, StatTile, useView, ViewToggle } from '../../../components/list-kit';
@@ -21,6 +21,14 @@ export default function ClientsPage() {
   const [view, setView] = useView('clients');
   const [form, setForm] = useState({ name: '', contactEmail: '', defaultPlatforms: [] as string[] });
   const list = useQuery({ queryKey: ['clients'], queryFn: async () => (await api<Page<Client>>('/clients?limit=100')).data });
+  // After a client offboarding (the client page sends ?removed=<name>): say what happened, once.
+  const [removed, setRemoved] = useState<string | null>(null);
+  useEffect(() => {
+    const name = new URLSearchParams(window.location.search).get('removed');
+    if (!name) return;
+    setRemoved(name);
+    router.replace('/clients', { scroll: false });
+  }, [router]);
   const create = useMutation({
     mutationFn: () => api<Client>('/clients', { method: 'POST', body: { ...form, name: form.name.trim(), contactEmail: form.contactEmail || null } }),
     onSuccess: (r) => {
@@ -53,6 +61,13 @@ export default function ClientsPage() {
         subtitle="The brands you produce videos for. Each client has its own brand kit, projects and social accounts."
         actions={<Button onClick={() => setOpen(true)}><Icon name="plus" className="h-4 w-4" />New client</Button>}
       />
+      {removed && (
+        <div role="status" className="mb-6 flex items-center gap-2 rounded-card border border-ok/30 bg-ok-soft px-4 py-3 text-sm">
+          <Icon name="check" className="h-4 w-4 text-ok" />
+          <span className="min-w-0 flex-1">{removed} and all of its data were deleted. The deletion is recorded in the audit log.</span>
+          <button type="button" onClick={() => setRemoved(null)} aria-label="Dismiss" className="text-fg-3 hover:text-fg"><Icon name="x" className="h-4 w-4" /></button>
+        </div>
+      )}
 
       {list.isLoading ? (
         <>

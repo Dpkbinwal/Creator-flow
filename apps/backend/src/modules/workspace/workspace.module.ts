@@ -5,6 +5,7 @@ import { AuditModule } from '../audit/public';
 import { EntitlementsModule } from '../billing/public/entitlements';
 import { MediaModule } from '../media/public';
 import { ClientsController } from './internal/clients.controller';
+import { OffboardingService } from './internal/offboarding.service';
 import { ProjectsController } from './internal/projects.controller';
 import { VideosController } from './internal/videos.controller';
 import { WorkspaceController } from './internal/workspace.controller';
@@ -12,5 +13,7 @@ import { WorkspaceController } from './internal/workspace.controller';
 @Module({
   imports: [EntitlementsModule, AuditModule, AnalyticsModule, MediaModule],
   controllers: [WorkspaceController, ClientsController, ProjectsController, VideosController, DashboardController],
+  providers: [OffboardingService],
+  exports: [OffboardingService],
 })
 export class WorkspaceModule {}

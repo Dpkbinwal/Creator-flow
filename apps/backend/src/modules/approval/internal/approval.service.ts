@@ -3,7 +3,7 @@ import { Prisma, type Approval, type ReviewComment, type ReviewLink } from '@pri
 import { createHash, randomBytes } from 'crypto';
 import {
   REVIEW_TTL_DAYS_DEFAULT,
-  type ApprovalStatus, type ApprovalView, type ReviewCommentBody, type ReviewCommentView, type ReviewDecisionBody, type ReviewLinkView,
+  type ApprovalCounts, type ApprovalPage, type ApprovalStatus, type ApprovalView, type ReviewCommentBody, type ReviewCommentView, type ReviewDecisionBody, type ReviewLinkView,
   type ReviewPortalView, type SendForReviewBody, type SendForReviewResult,
 } from '@cf/shared';
 import { config, runsWorker, webPublicUrl } from '../../../platform/config';
@@ -150,13 +150,57 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
 
   // ───────────────────────── team side ─────────────────────────
 
-  async list(a: AuthContext, q: { status: string; projectId?: string; videoId?: string }) {
-    const status = q.status === 'open' ? { in: ['pending', 'changes_requested'] } : q.status === 'all' ? undefined : q.status;
-    const rows = await this.prisma.approval.findMany({
-      where: { workspaceId: a.workspaceId, ...(status ? { status } : {}), ...(q.projectId ? { projectId: q.projectId } : {}), ...(q.videoId ? { videoId: q.videoId } : {}) },
-      include: { links: true, comments: true }, orderBy: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }], take: 200,
-    });
-    return { items: await this.views(rows, false) };
+  /**
+   * FR-APR-06: one page of the queue, sorted by due date (none last), then newest, then id. Keyset pagination: the
+   * cursor is the last item's id and the comparison runs against that row inside SQL (exact timestamps, and the
+   * nullable due date handled explicitly, which Prisma's own cursor gets wrong). Counts cover the whole filter.
+   */
+  async list(a: AuthContext, q: { status: string; projectId?: string; videoId?: string; q?: string; cursor?: string; limit: number }): Promise<ApprovalPage> {
+    const statuses = q.status === 'open' ? ['pending', 'changes_requested'] : q.status === 'all' ? null : [q.status];
+    const filter: Prisma.Sql[] = [Prisma.sql`a.workspace_id = ${a.workspaceId}::uuid`];
+    if (q.projectId) filter.push(Prisma.sql`a.project_id = ${q.projectId}::uuid`);
+    if (q.videoId) filter.push(Prisma.sql`a.video_id = ${q.videoId}::uuid`);
+    if (q.q) {
+      const like = `%${q.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      filter.push(Prisma.sql`EXISTS (SELECT 1 FROM projects p JOIN clients c ON c.id = p.client_id WHERE p.id = a.project_id AND (p.title ILIKE ${like} OR c.name ILIKE ${like}))`);
+    }
+    const base = Prisma.join(filter, ' AND ');
+    const where = [base];
+    if (statuses) where.push(Prisma.sql`a.status = ANY(${statuses}::text[])`);
+    if (q.cursor) {
+      where.push(Prisma.sql`EXISTS (SELECT 1 FROM approvals k WHERE k.id = ${q.cursor}::uuid AND k.workspace_id = ${a.workspaceId}::uuid AND (
+        (k.due_at IS NOT NULL AND (a.due_at IS NULL OR a.due_at > k.due_at OR (a.due_at = k.due_at AND (a.created_at, a.id) < (k.created_at, k.id))))
+        OR (k.due_at IS NULL AND a.due_at IS NULL AND (a.created_at, a.id) < (k.created_at, k.id))))`);
+    }
+    const ids = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT a.id FROM approvals a WHERE ${Prisma.join(where, ' AND ')}
+      ORDER BY a.due_at ASC NULLS LAST, a.created_at DESC, a.id DESC LIMIT ${q.limit + 1}`;
+    const more = ids.length > q.limit;
+    const pageIds = ids.slice(0, q.limit).map((r) => r.id);
+    const rows = pageIds.length ? await this.prisma.approval.findMany({ where: { id: { in: pageIds } }, include: { links: true, comments: true } }) : [];
+    const order = new Map(pageIds.map((id, i) => [id, i]));
+    rows.sort((x, y) => order.get(x.id)! - order.get(y.id)!);
+    return { items: await this.views(rows, false), nextCursor: more ? pageIds[pageIds.length - 1]! : null, counts: await this.counts(base) };
+  }
+
+  private async counts(base: Prisma.Sql): Promise<ApprovalCounts> {
+    const [c] = await this.prisma.$queryRaw<Record<string, number | null>[]>`
+      SELECT
+        count(*) FILTER (WHERE a.status = 'pending')::int AS pending,
+        count(*) FILTER (WHERE a.status = 'changes_requested')::int AS changes_requested,
+        count(*) FILTER (WHERE a.status = 'approved')::int AS approved,
+        count(*) FILTER (WHERE a.status = 'void')::int AS void,
+        count(*)::int AS all,
+        count(*) FILTER (WHERE a.status IN ('pending', 'changes_requested') AND a.due_at < now())::int AS overdue,
+        count(*) FILTER (WHERE a.status = 'pending' AND EXISTS (SELECT 1 FROM review_links l WHERE l.approval_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM review_links l WHERE l.approval_id = a.id AND l.last_used_at IS NOT NULL))::int AS unopened,
+        (avg(EXTRACT(EPOCH FROM (a.decided_at - a.created_at)) * 1000) FILTER (WHERE a.status = 'approved' AND a.decided_at IS NOT NULL))::float8 AS avg_turn
+      FROM approvals a WHERE ${base}`;
+    const n = (k: string) => Number(c?.[k] ?? 0);
+    return {
+      open: n('pending') + n('changes_requested'), pending: n('pending'), changes_requested: n('changes_requested'), approved: n('approved'), void: n('void'), all: n('all'),
+      overdue: n('overdue'), unopened: n('unopened'), avgTurnaroundMs: c?.avg_turn == null ? null : Math.round(Number(c.avg_turn)),
+    };
   }
 
   private async find(a: AuthContext, id: string) {

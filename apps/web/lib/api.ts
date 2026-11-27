@@ -70,6 +70,8 @@ export interface Me {
 export interface Workspace { id: string; name: string; timezone: string; defaultVideoMode: VideoMode; defaultRunMode: 'all_local' | 'hybrid' | 'all_cloud'; publishGraceMin: number; version: number }
 export interface Client { id: string; name: string; contactEmail: string | null; language: string; timezone: string; defaultPlatforms: Platform[]; archivedAt: string | null; version: number; createdAt: string; _count?: { projects: number } }
 export interface BrandKit { id: string; clientId: string; colors: Record<string, string>; fonts: Record<string, string>; tone: string | null; bannedWords: string[]; defaultVoice: string | null; musicStyle: string | null; version: number }
+// G5, NFR-PRV-04: client offboarding (export, then delete). The view lives in @cf/shared (api.ts).
+export type { ClientOffboardingView, OffboardingStatus } from '@cf/shared';
 export interface Project { id: string; clientId: string; client?: { name: string }; title: string; videoMode: VideoMode; platforms: Platform[]; language: string; publishAt: string | null; status: 'draft' | 'active' | 'archived'; noFreeTiers: boolean; budgetCap: number | null; motionWriter?: string | null; stockFootage?: boolean; version: number; createdAt: string; updatedAt: string;
   // Phase 4 (content steps). Optional so a response without them still type-checks.
   topic?: string | null; targetSeconds?: number; voice?: string | null; voiceSpeed?: number;
@@ -128,7 +130,7 @@ export type {
 // ---------- client approval (Phase 6) ----------
 // The views live in @cf/shared (packages/shared/src/approval.ts).
 export type {
-  ApprovalStatus, ApprovalView, ReviewCommentView, ReviewLinkView, ReviewPortalView, SendForReviewBody, SendForReviewResult,
+  ApprovalCounts, ApprovalPage, ApprovalStatus, ApprovalView, ReviewCommentView, ReviewLinkView, ReviewPortalView, SendForReviewBody, SendForReviewResult,
 } from '@cf/shared';
 // ---------- publishing (Phase 7) ----------
 // The views and the per-platform rules live in @cf/shared (packages/shared/src/publishing.ts).

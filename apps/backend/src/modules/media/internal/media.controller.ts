@@ -8,7 +8,7 @@ import { AuditService } from '../../audit/public';
 import { AuthContext, CurrentAuth } from '../../auth/public';
 import { MediaService } from './media.service';
 
-const EXT: Record<string, string> = { 'video/mp4': 'mp4', 'text/html': 'html', 'audio/wav': 'wav', 'image/png': 'png', 'image/jpeg': 'jpg', 'application/json': 'json', 'text/x-ssa': 'ass' };
+const EXT: Record<string, string> = { 'video/mp4': 'mp4', 'text/html': 'html', 'audio/wav': 'wav', 'image/png': 'png', 'image/jpeg': 'jpg', 'application/json': 'json', 'text/x-ssa': 'ass', 'application/zip': 'zip' };
 
 /** Media files and the Media Library (docs/09 §2.5). Files are reached through short-lived signed URLs (docs/11). */
 @Controller('media')

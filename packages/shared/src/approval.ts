@@ -53,9 +53,31 @@ export const TeamDecisionBody = z
   .strict();
 export type TeamDecisionBody = z.infer<typeof TeamDecisionBody>;
 
+/**
+ * GET /approvals (FR-APR-06): the queue sorted by due date (none last), then newest. Cursor-paged: pass the previous
+ * page's `nextCursor` as `cursor`. `q` searches the project title and client name.
+ */
 export const ApprovalQuery = z
-  .object({ status: z.enum(['pending', 'changes_requested', 'approved', 'void', 'open', 'all']).default('open'), projectId: z.string().uuid().optional(), videoId: z.string().uuid().optional() })
+  .object({
+    status: z.enum(['pending', 'changes_requested', 'approved', 'void', 'open', 'all']).default('open'),
+    projectId: z.string().uuid().optional(),
+    videoId: z.string().uuid().optional(),
+    q: z.string().trim().max(100).optional(),
+    cursor: z.string().uuid().optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
   .strict();
+
+/** Counts for the queue's chips and stat tiles, over the same project/video/search filter, ignoring status and paging. */
+export interface ApprovalCounts {
+  open: number; pending: number; changes_requested: number; approved: number; void: number; all: number;
+  overdue: number;
+  /** Pending approvals whose newest link was sent but never opened. */
+  unopened: number;
+  /** Mean time from sending to the client's approval, over approved items; null when none. */
+  avgTurnaroundMs: number | null;
+}
+export interface ApprovalPage { items: ApprovalView[]; nextCursor: string | null; counts: ApprovalCounts }
 
 // ───────────────────────── views ─────────────────────────
 

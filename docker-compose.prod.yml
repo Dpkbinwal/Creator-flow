@@ -7,6 +7,11 @@ name: creatorflow-prod
 
 x-restart: &restart
   restart: always
+  # NFR-PRV-03 (logs ~30 days): Docker rotates by size, not age. 10 × 20 MB per service is about a month of this
+  # app's logs and caps the disk use; older lines are dropped as files rotate.
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "10" }
 
 services:
   postgres:

@@ -19,8 +19,8 @@ import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
 
-export type MediaKind = 'audio' | 'timings' | 'preview' | 'image' | 'clip' | 'motion_html' | 'upload' | 'render' | 'thumbnail';
-export const MEDIA_KINDS: readonly MediaKind[] = ['audio', 'timings', 'preview', 'image', 'clip', 'motion_html', 'upload', 'render', 'thumbnail'];
+export type MediaKind = 'audio' | 'timings' | 'preview' | 'image' | 'clip' | 'motion_html' | 'upload' | 'render' | 'thumbnail' | 'export';
+export const MEDIA_KINDS: readonly MediaKind[] = ['audio', 'timings', 'preview', 'image', 'clip', 'motion_html', 'upload', 'render', 'thumbnail', 'export'];
 
 export interface PutMediaInput {
   workspaceId: string;
@@ -284,6 +284,26 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
       return unavailable();
     }
     return err instanceof Error ? err : new Error(String(err));
+  }
+
+  /**
+   * Client offboarding / retention (NFR-PRV-03/04): deletes stored objects whose asset rows are gone. Keys are
+   * content-addressed, so another asset (another client's, the same file) may still use a key: only keys that no
+   * remaining row of this workspace references are removed. Only this workspace's prefix is ever touched.
+   * Returns how many objects were removed. Safe to repeat.
+   */
+  async deleteUnreferencedObjects(workspaceId: string, keys: string[]): Promise<number> {
+    if (!/^[0-9a-f-]{36}$/.test(workspaceId)) throw new Error('bad workspace id');
+    const prefix = `ws/${workspaceId}/`;
+    const candidates = [...new Set(keys.filter((k) => k.startsWith(prefix)))];
+    if (!candidates.length) return 0;
+    const still = new Set((await this.prisma.mediaAsset.findMany({ where: { workspaceId, storageKey: { in: candidates } }, select: { storageKey: true } })).map((r) => r.storageKey));
+    const gone = candidates.filter((k) => !still.has(k));
+    for (let i = 0; i < gone.length; i += 1000) {
+      const batch = gone.slice(i, i + 1000);
+      await this.s3.send(new DeleteObjectsCommand({ Bucket: config.S3_BUCKET, Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true } }));
+    }
+    return gone.length;
   }
 
   /**

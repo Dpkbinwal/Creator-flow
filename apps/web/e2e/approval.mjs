@@ -71,7 +71,7 @@ let firstUrl = '';
 let secondUrl = '';
 let firstVersion = 0;
 
-const approvalRegion = () => page.getByRole('region', { name: 'Client approval' });
+const approvalRegion = () => page.getByRole('region', { name: 'Client approval', exact: true }).first();
 
 /** Waits until the run waits for client approval (overriding QC if a check fails); returns the version on the card. */
 async function waitForApprovalGate(notVersion = 0) {
@@ -147,10 +147,10 @@ try {
     await page.getByLabel('Name').fill(clientName);
     await page.getByRole('button', { name: 'YouTube' }).click();
     await page.getByRole('button', { name: 'Create client' }).click();
-    await page.getByText(clientName).waitFor();
+    await page.getByRole('heading', { name: clientName }).waitFor();
     await page.goto(`${BASE}/projects`);
     await page.getByRole('button', { name: 'New project' }).first().click();
-    await page.getByLabel('Client').selectOption({ label: clientName });
+    await page.getByRole('dialog').getByLabel('Client').selectOption({ label: clientName });
     await page.getByLabel('Title').fill(title);
     await page.getByRole('button', { name: 'Create project' }).click();
     await page.getByRole('heading', { name: title }).waitFor();
@@ -327,6 +327,7 @@ try {
     await old.click();
     const detail = page.getByRole('region', { name: new RegExp(`^Approval: ${title} v${firstVersion}$`) });
     await detail.getByRole('button', { name: /^Revoke the link/ }).first().click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke link' }).click(); // the confirm step
     await detail.getByRole('list', { name: 'Review links' }).getByText('Revoked').first().waitFor(T);
     await phone.goto(firstUrl);
     await phone.getByRole('heading', { name: 'This review link is no longer valid' }).waitFor(T);

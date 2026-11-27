@@ -1426,3 +1426,28 @@ model SupportTicket {
   @@index([workspaceId, createdAt])
   @@map("support_tickets")
 }
+
+/// G5, NFR-PRV-04: a client offboarding (export, then delete on a typed confirmation, within 30 days of the request).
+/// No foreign key to clients: the row outlives the client as the record that it happened.
+model ClientOffboarding {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  workspaceId   String    @map("workspace_id") @db.Uuid
+  clientId      String    @map("client_id") @db.Uuid
+  clientName    String    @map("client_name")
+  status        String    @default("exporting") // exporting | ready | deleted | failed | cancelled
+  requestedBy   String    @map("requested_by") @db.Uuid
+  requestedAt   DateTime  @default(now()) @map("requested_at") @db.Timestamptz(3)
+  dueAt         DateTime  @map("due_at") @db.Timestamptz(3)
+  exportedAt    DateTime? @map("exported_at") @db.Timestamptz(3)
+  exportAssetId String?   @map("export_asset_id") @db.Uuid
+  exportBytes   Int?      @map("export_bytes")
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(3)
+  deletedBy     String?   @map("deleted_by") @db.Uuid
+  counts        Json?
+  error         String?
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([workspaceId])
+  @@index([status])
+  @@map("client_offboardings")
+}

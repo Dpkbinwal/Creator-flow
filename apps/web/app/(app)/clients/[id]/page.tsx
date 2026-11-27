@@ -10,7 +10,9 @@ import { Avatar, cx, fmtAgo, StatTile, UnsavedBar } from '../../../../components
 import { PlatformMark } from '../../../../components/publishing';
 import { RunStatusBadge } from '../../../../components/run';
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PLATFORM_LABEL, PlatformPicker, Select, Skeleton, Textarea } from '../../../../components/ui';
-import { api, ApiError, type BrandKit, type Client, type Page, type Project, type RunSummary } from '../../../../lib/api';
+import { ClientOffboardingCard } from '../../../../components/client-offboarding';
+import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Project, type RunSummary } from '../../../../lib/api';
+import { useMe } from '../../../../lib/session';
 import { fmtUsd, useUnsavedGuard } from '../../../../lib/content';
 import { SCRIPT_LANGUAGES } from '@cf/shared';
 
@@ -24,6 +26,8 @@ export default function ClientDetail() {
   const { id } = useParams<{ id: string }>();
   const qc = useQueryClient();
   const router = useRouter();
+  const { data: me } = useMe();
+  const isAdmin = atLeast(me?.role, 'admin');
   const client = useQuery({ queryKey: ['client', id], queryFn: () => api<Client>(`/clients/${id}`) });
   const kit = useQuery({
     queryKey: ['brand-kit', id],
@@ -246,6 +250,7 @@ export default function ClientDetail() {
             <ErrorBanner error={archive.error} />
             <Button variant={c.archivedAt ? 'secondary' : 'danger'} className="mt-3" onClick={toggleArchive} disabled={archive.isPending}>{c.archivedAt ? 'Restore client' : 'Archive client'}</Button>
           </Card>
+          {isAdmin && <ClientOffboardingCard clientId={c.id} clientName={c.name} hasLiveRuns={liveRuns > 0} />}
         </div>
       </div>
 

@@ -10,7 +10,7 @@ import { NewAutomationDialog, openNewAutomation, ProjectSwitcher, SidebarResizer
 import { ImpersonationBanner, NoWorkspaceScreen, SuspendedScreen, VerifyEmailBanner } from '../../components/tenancy';
 import { AppLoader } from '../../components/ui';
 import { api, setCsrf, type Client, type Me, type Page, type Project, type ThemePref, atLeast } from '../../lib/api';
-import { useApprovals, useApprovalsLive } from '../../lib/approvals';
+import { useApprovalCounts, useApprovalsLive } from '../../lib/approvals';
 import { useAccounts, usePublishingLive } from '../../lib/publishing';
 import { useMe } from '../../lib/session';
 import { applyTheme, resolveTheme, type Theme } from '../../lib/theme';
@@ -73,14 +73,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const projects = useQuery({ queryKey: ['projects'], queryFn: async () => (await api<Page<Project>>('/projects?limit=100')).data, enabled: !!me });
   const clients = useQuery({ queryKey: ['clients'], queryFn: async () => (await api<Page<Client>>('/clients?limit=100')).data, enabled: !!me });
   // Open approvals (awaiting review + changes requested) for the sidebar count; a client's decision updates it live.
-  const openApprovals = useApprovals('open', null, { enabled: !!me });
+  const approvalCounts = useApprovalCounts({ enabled: !!me });
   useApprovalsLive();
-  const overdue = openApprovals.data?.filter((a) => a.overdue).length ?? 0;
+  const overdue = approvalCounts.data?.overdue ?? 0;
   // Accounts whose publishing is paused until someone reconnects them (FR-PUB-08): a red count on Social Accounts.
   const accounts = useAccounts(null, { enabled: !!me });
   usePublishingLive();
   const reconnect = accounts.data?.filter((a) => a.status === 'needs_reconnect').length;
-  const counts: Record<NonNullable<NavItem['count']>, number | undefined> = { approvals: openApprovals.data?.length, reconnect };
+  const counts: Record<NonNullable<NavItem['count']>, number | undefined> = { approvals: approvalCounts.data?.open, reconnect };
 
   // The project the Create studios open: the one on screen, else the last one opened, else the newest.
   const pathProject = path.match(/^\/projects\/([0-9a-f-]{36})/)?.[1] ?? null;
