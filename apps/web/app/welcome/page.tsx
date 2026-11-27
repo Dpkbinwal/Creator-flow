@@ -27,11 +27,13 @@ export default function WelcomePage() {
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
           <div className="flex items-center gap-2.5">
             <Mark className="h-8 w-8" />
-            <span className="font-semibold tracking-tight">CreatorFlow AI</span>
+            <span className="whitespace-nowrap font-semibold tracking-tight">CreatorFlow AI</span>
           </div>
-          <nav aria-label="Account" className="flex items-center gap-2">
-            <Link href="/login" className="inline-flex h-9 items-center rounded-ctl px-3 text-sm font-medium text-fg-2 hover:text-fg">Sign in</Link>
-            <Link href="/signup" className="inline-flex h-9 items-center rounded-ctl bg-ink px-3.5 text-sm font-medium text-ink-fg hover:opacity-90">Create an account</Link>
+          <nav aria-label="Account" className="flex shrink-0 items-center gap-1 sm:gap-2">
+            <Link href="/login" className="inline-flex h-9 items-center whitespace-nowrap rounded-ctl px-2.5 text-sm font-medium text-fg-2 hover:text-fg sm:px-3">Sign in</Link>
+            <Link href="/signup" className="inline-flex h-9 items-center whitespace-nowrap rounded-ctl bg-ink px-3.5 text-sm font-medium text-ink-fg hover:opacity-90">
+              <span className="sm:hidden">Sign up</span><span className="hidden sm:inline">Create an account</span>
+            </Link>
           </nav>
         </div>
       </header>
