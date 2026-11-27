@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, dev]
   pull_request:
 
 permissions:
@@ -37,6 +37,26 @@ jobs:
       - run: pnpm --filter @cf/backend db:generate
       - run: pnpm typecheck
       - run: pnpm build
+
+  # NFR-PERF-01: Lighthouse on the public pages of the production web build (budgets in apps/web/lighthouserc.json).
+  lighthouse:
+    name: Lighthouse (public pages)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @cf/shared build
+      - run: pnpm --filter @cf/web build
+      - name: Lighthouse CI
+        working-directory: apps/web
+        run: npx -y @lhci/cli@0.14.0 autorun
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: lighthouse, path: apps/web/.lighthouseci, retention-days: 14 }
 
   # NFR-PRT-01: the laptop runs Windows and the server runs Linux; both must install, type-check and build.
   windows:
@@ -106,4 +126,5 @@ jobs:
         run: echo "ENCRYPTION_KEY=$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" >> "$GITHUB_ENV"
       - name: Wait for storage
         run: for i in $(seq 1 30); do curl -s -o /dev/null http://localhost:9000 && exit 0; sleep 2; done; echo "storage did not start"; exit 1
-      - run: pnpm --filter @cf/backend test
+      # NFR-MNT-02: thresholds in apps/backend/package.json (jest.coverageThreshold) fail the job on a real drop.
+      - run: pnpm --filter @cf/backend test:coverage

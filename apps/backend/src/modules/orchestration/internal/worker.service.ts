@@ -4,6 +4,7 @@ import Redis from 'ioredis';
 import { nodeDef, StepError, TransientError, type NodeId } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
 import { sha256 } from '../../../platform/crypto';
+import { addLogContext, withLogContext } from '../../../platform/log-context';
 import { logger } from '../../../platform/logger';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
@@ -18,6 +19,11 @@ import { EntitlementsService } from '../../billing/public/entitlements';
 import { EngineService } from './engine.service';
 
 interface Envelope { runId: string; stepId: string; taskId: string | null; workspaceId: string; data: Record<string, unknown> }
+
+/** The identity a job's log lines carry (NFR-OBS-01); attempt/node/provider are added once known. */
+const jobLogFields = (queue: string, job: Job<Envelope>) => ({
+  queue, jobId: job.id ?? null, runId: job.data?.runId ?? null, stepId: job.data?.stepId ?? null, taskId: job.data?.taskId ?? null, workspaceId: job.data?.workspaceId ?? null,
+});
 interface RunOptions { simulate?: Parameters<AiGateway['execute']>[0]['simulate'] }
 
 /** Retry schedule for TransientError (docs/07 §6): 10 s, 30 s, 2 m, 10 m, 30 m, ±20 % jitter. */
@@ -84,8 +90,9 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     };
     const conn = () => { const c = bullRedis(); this.connections.push(c); return c; };
     this.workers.push(
-      new Worker('orchestration', (job, token) => this.processStep(job, token), { ...common, connection: conn(), concurrency: config.ORCH_CONCURRENCY }),
-      new Worker('ai-cloud', (job, token) => this.processTask(job, token), { ...common, connection: conn(), concurrency: config.AI_CLOUD_CONCURRENCY }),
+      // NFR-OBS-01: every log line written while a job runs carries its identity (platform/log-context.ts).
+      new Worker('orchestration', (job, token) => withLogContext(jobLogFields('orchestration', job), () => this.processStep(job, token)), { ...common, connection: conn(), concurrency: config.ORCH_CONCURRENCY }),
+      new Worker('ai-cloud', (job, token) => withLogContext(jobLogFields('ai-cloud', job), () => this.processTask(job, token)), { ...common, connection: conn(), concurrency: config.AI_CLOUD_CONCURRENCY }),
     );
     for (const w of this.workers) w.on('error', (e) => logger.warn({ err: e.message }, 'bullmq worker error'));
 
@@ -163,6 +170,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     if (await this.tooNew(job, token)) return;
     const step = await this.fairClaim(job, token);
     if (!step) return { skipped: true };
+    addLogContext({ node: step.node, attempt: step.attempt });
     if (nodeDef(step.node)?.fanOut) {
       await this.engine.fanOut(step, job.id!);
       return { fannedOut: true };
@@ -245,6 +253,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     if (await this.tooNew(job, token)) return;
     const task = await this.engine.claimTask(job.data.taskId!, job.id!);
     if (!task) return { skipped: true };
+    addLogContext({ node: task.step.node, sceneNo: task.sceneNo, attempt: task.attempt });
     const w = this.watch(task.runId, task.step.node);
     try {
       const inputHash = sha256(`${task.runId}|${task.step.node}|s${task.sceneNo}|r${task.step.regen}.${task.regen}`);

@@ -9,6 +9,9 @@ dist/
 !.env.production.example
 *.log
 *.tsbuildinfo
+# Lighthouse CI and ZAP reports (CI artifacts)
+.lighthouseci/
+zap-report*
 next-env.d.ts
 coverage/
 chaos.log

@@ -13,6 +13,7 @@
     "seed": "tsc -p tsconfig.json && node dist/seed.js",
     "platform:grant": "tsc -p tsconfig.json && node dist/platform-grant.js",
     "test": "jest --runInBand",
+    "test:coverage": "jest --runInBand --forceExit --coverage",
     "chaos": "tsc -p tsconfig.json && node chaos/run-chaos.mjs",
     "load": "tsc -p tsconfig.json && node load/run-load.mjs"
   },
@@ -74,6 +75,36 @@
       "<rootDir>/test/setup-env.ts"
     ],
     "globalSetup": "<rootDir>/test/global-setup.ts",
-    "testTimeout": 60000
+    "testTimeout": 60000,
+    "collectCoverageFrom": [
+      "src/**/*.ts",
+      "!src/main.ts",
+      "!src/seed.ts",
+      "!src/modules/ai-gateway/internal/engines/voice.worker.ts"
+    ],
+    "coverageReporters": [
+      "text-summary",
+      "json-summary"
+    ],
+    "coverageThreshold": {
+      "global": {
+        "lines": 85,
+        "statements": 80,
+        "functions": 80,
+        "branches": 60
+      },
+      "./src/modules/orchestration/": {
+        "lines": 90
+      },
+      "./src/modules/ai-gateway/": {
+        "lines": 80
+      },
+      "./src/modules/approval/": {
+        "lines": 90
+      },
+      "./src/modules/publishing/": {
+        "lines": 85
+      }
+    }
   }
 }

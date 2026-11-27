@@ -6,9 +6,10 @@ import { configureHttp } from './bootstrap';
 import { startChaosHooks } from './platform/chaos';
 import { config } from './platform/config';
 import { logger } from './platform/logger';
-import { assertProductionReady } from './platform/production';
+import { assertProductionReady, buildInfo } from './platform/production';
 
-if (config.SENTRY_DSN) Sentry.init({ dsn: config.SENTRY_DSN, environment: config.NODE_ENV });
+// NFR-OBS-04: errors are tagged with the release (the deployed commit), so a regression points at its deploy.
+if (config.SENTRY_DSN) Sentry.init({ dsn: config.SENTRY_DSN, environment: config.NODE_ENV, release: buildInfo().commit ?? buildInfo().version });
 assertProductionReady(); // NFR-SEC-08: no dev secrets, plain HTTP or simulated providers in production
 startChaosHooks(); // no-op unless CHAOS_FREEZE_FILE is set (chaos harness CH-03)
 

@@ -154,11 +154,14 @@ export function RunActivityChart({ runs, days = 14 }: { runs: RunSummary[]; days
           </div>
         )}
       </div>
-      <table className="sr-only">
-        <caption>Runs started per day, last {days} days</caption>
-        <thead><tr><th>Day</th>{SERIES.map((s) => <th key={s.key}>{s.label}</th>)}</tr></thead>
-        <tbody>{cols.map((c, i) => <tr key={i}><td>{fmtDay(c.d)}</td>{c.counts.map((n, k) => <td key={k}>{n}</td>)}</tr>)}</tbody>
-      </table>
+      {/* sr-only on a wrapper: a <table> ignores width:1px and grows to its content, which widened the page on phones. */}
+      <div className="sr-only">
+        <table>
+          <caption>Runs started per day, last {days} days</caption>
+          <thead><tr><th>Day</th>{SERIES.map((s) => <th key={s.key}>{s.label}</th>)}</tr></thead>
+          <tbody>{cols.map((c, i) => <tr key={i}><td>{fmtDay(c.d)}</td>{c.counts.map((n, k) => <td key={k}>{n}</td>)}</tr>)}</tbody>
+        </table>
+      </div>
     </div>
   );
 }

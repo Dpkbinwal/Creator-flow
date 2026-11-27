@@ -1,0 +1,5 @@
+# ZAP baseline rule overrides (NFR-SEC-07). Format: <rule id>\t<IGNORE|WARN|FAIL>\t<reason>. Tab-separated.
+# 10049 non-storable content: API responses are no-store on purpose (docs/21: security finding 6).
+10049	IGNORE	(Non-Storable Content) API and app responses are Cache-Control: no-store on purpose
+# 10015 / 10027: informational on Next.js pages; reviewed 2026-11-28.
+10027	WARN	(Information Disclosure - Suspicious Comments) bundled framework code

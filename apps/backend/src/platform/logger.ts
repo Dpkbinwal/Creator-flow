@@ -2,9 +2,12 @@ import { randomUUID } from 'crypto';
 import pino from 'pino';
 import pinoHttp from 'pino-http';
 import { config } from './config';
+import { logContext } from './log-context';
 
 export const logger = pino({
   level: config.NODE_ENV === 'test' ? 'silent' : config.LOG_LEVEL,
+  // NFR-OBS-01: the current job's run_id/step_id/job_id/attempt/provider on every line (platform/log-context.ts).
+  mixin: logContext,
   // Never log credentials or session material (docs/11).
   redact: ['req.headers.cookie', 'req.headers.authorization', 'req.headers["x-csrf-token"]', 'res.headers["set-cookie"]'],
 });

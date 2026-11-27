@@ -4,6 +4,7 @@ import {
   type AiProviderView, type Capability, type HealthStatus, type KeyTestResult, type NodeId, type ProviderDef, type SimFault,
 } from '@cf/shared';
 import { aiSimulation, config, localGpu } from '../../../platform/config';
+import { addLogContext } from '../../../platform/log-context';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
@@ -160,6 +161,7 @@ export class AiGatewayService {
 
       const t0 = Date.now();
       try {
+        addLogContext({ provider: id, capability }); // NFR-OBS-01: lines written during this call name the provider
         const { data, units, simulated } = await this.invoke(ws, def, scope, request, signal);
         const latencyMs = Date.now() - t0;
         await Promise.all([this.breaker.success(ws, id), this.breaker.setLatency(ws, id, latencyMs), this.quota.count(ws, def)]);

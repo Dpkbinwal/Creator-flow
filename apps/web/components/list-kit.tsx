@@ -47,10 +47,11 @@ export function SearchBox({ value, onChange, placeholder, label }: { value: stri
 
 export function Segmented<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { id: T; label: string; count?: number }[]; label: string }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex h-9 items-center gap-0.5 rounded-ctl border border-line bg-surface-2 p-0.5">
+    // On a phone the options can be wider than the screen: the strip scrolls sideways instead of the page (NFR-UX-03).
+    <div role="radiogroup" aria-label={label} className="inline-flex h-9 max-w-full items-center gap-0.5 overflow-x-auto rounded-ctl border border-line bg-surface-2 p-0.5 [scrollbar-width:none]">
       {options.map((o) => (
         <button key={o.id} type="button" role="radio" aria-checked={value === o.id} onClick={() => onChange(o.id)}
-          className={cx('inline-flex h-full items-center gap-1.5 rounded-[6px] px-2.5 text-sm transition-colors', value === o.id ? 'bg-surface font-medium text-fg shadow-sm' : 'text-fg-2 hover:text-fg')}>
+          className={cx('inline-flex h-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-sm transition-colors', value === o.id ? 'bg-surface font-medium text-fg shadow-sm' : 'text-fg-2 hover:text-fg')}>
           {o.label}
           {o.count !== undefined && <span className={cx('rounded-full px-1.5 font-mono text-[10.5px] leading-4', value === o.id ? 'bg-surface-3 text-fg-2' : 'text-fg-3')}>{o.count}</span>}
         </button>

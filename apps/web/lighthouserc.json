@@ -1,0 +1,22 @@
+{
+  "$comment": "NFR-PERF-01 (docs/22 G6): first contentful paint <= 1.5 s and interactive <= 2.5 s on a cached shell over broadband (Lighthouse desktop preset), median of 3 runs. Public pages only: they run with no backend. Accessibility >= 0.9 backs NFR-UX-01 (axe covers the signed-in screens).",
+  "ci": {
+    "collect": {
+      "startServerCommand": "pnpm start",
+      "startServerReadyPattern": "Ready in|started server",
+      "startServerReadyTimeout": 60000,
+      "url": ["http://localhost:3000/welcome", "http://localhost:3000/login", "http://localhost:3000/privacy"],
+      "numberOfRuns": 3,
+      "settings": { "preset": "desktop" }
+    },
+    "assert": {
+      "assertions": {
+        "first-contentful-paint": ["error", { "maxNumericValue": 1500, "aggregationMethod": "median" }],
+        "interactive": ["error", { "maxNumericValue": 2500, "aggregationMethod": "median" }],
+        "categories:accessibility": ["error", { "minScore": 0.9, "aggregationMethod": "median" }],
+        "categories:best-practices": ["warn", { "minScore": 0.9, "aggregationMethod": "median" }]
+      }
+    },
+    "upload": { "target": "filesystem", "outputDir": ".lighthouseci" }
+  }
+}

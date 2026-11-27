@@ -66,7 +66,10 @@ describe('workspace purge', () => {
     const mine = results.find((r) => r.workspaceId === old.ws.id);
     expect(mine).toBeTruthy();
     expect(mine!.files).toBeGreaterThanOrEqual(1);
-    expect(mine!.rows).toMatchObject({ clients: 1, projects: 1, workspace_members: 1, invites: 1, outbound_messages: 1, alerts: 1, media_assets: 1 });
+    // Background workers (alert delivery, lifecycle emails) may add messages for the tenant before the purge runs,
+    // so messages are "at least one"; that nothing is LEFT is asserted below.
+    expect(mine!.rows).toMatchObject({ clients: 1, projects: 1, workspace_members: 1, invites: 1, alerts: 1, media_assets: 1 });
+    expect(mine!.rows.outbound_messages).toBeGreaterThanOrEqual(1);
     expect(results.some((r) => r.workspaceId === recent.ws.id || r.workspaceId === live.ws.id)).toBe(false);
 
     const ws = await prisma.workspace.findUniqueOrThrow({ where: { id: old.ws.id } });
