@@ -1,10 +1,11 @@
 // Shared frame for the public legal pages (/privacy, /terms, /data-deletion). Server-rendered, no login, no app chrome.
 import Link from 'next/link';
+import { contactEmail } from '../lib/public-config';
 
-export const LEGAL_UPDATED = '27 November 2026';
+export const LEGAL_UPDATED = '28 November 2026';
 /** Until counsel approves the texts, every page says it is a draft (go-live checklist: "legal_pages"). */
 export const LEGAL_DRAFT = true;
-export const CONTACT = 'privacy@creatorflow.ai';
+export const CONTACT = contactEmail;
 
 export function LegalPage({ title, intro, children }: { title: string; intro: string; children: React.ReactNode }) {
   return (

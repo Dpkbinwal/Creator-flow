@@ -1,6 +1,6 @@
 # 23 — Multi-Video Projects: Implementation Plan
 
-Status: P0 decided (ADR-013) · **P1–P6 done** (0025–0028 applied to dev) · open items in §7.4 · 2026-11-27 · Migrations: 0025–0028 (0020 assistant, 0021–0024 reserved by docs/22)
+Status: P0 decided (ADR-013) · **P1–P7 done** (0025–0028 applied to dev; committed in c764324; end-to-end verified: a scheduled video planned, made, auto-approved and posted at its slot) · open items in §7.4 · 2026-11-27 · Migrations: 0025–0028 (0020 assistant, 0021–0024 reserved by docs/22)
 
 ## 1. Goal
 

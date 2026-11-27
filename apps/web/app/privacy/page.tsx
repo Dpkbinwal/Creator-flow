@@ -38,12 +38,30 @@ export default function PrivacyPage() {
         </ul>
       </section>
 
+      <section aria-labelledby="p-google">
+        <h2 id="p-google">Google and YouTube data</h2>
+        <p>When a client connects a YouTube channel, CreatorFlow asks Google for two permissions: <b>upload videos</b> (youtube.upload) and <b>view the channel</b> (youtube.readonly). We use them only to:</p>
+        <ul>
+          <li>read the channel&apos;s name and ID, so the team can see which channel a video goes to;</li>
+          <li>upload the videos that were approved for that channel, with their title, description and AI-content label;</li>
+          <li>read the view, like and comment counts of the videos we uploaded, for the client&apos;s report;</li>
+          <li>after an interrupted upload, look through the channel&apos;s latest uploads so the same video is never posted twice.</li>
+        </ul>
+        <p>CreatorFlow&apos;s use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer" target="_blank">Google API Services User Data Policy</a>, including the Limited Use requirements. Data from Google APIs is not sold, not used for advertising, not sent to AI providers and not used to train AI models. People at CreatorFlow do not read it, except with your permission, for security, or when the law requires it.</p>
+        <p>YouTube statistics are kept while the channel stays connected. If the channel is disconnected or you revoke our access, its statistics are deleted within 7 days (YouTube allows at most 30). The record that a video was published stays in the client&apos;s project history.</p>
+      </section>
+
+      <section aria-labelledby="p-device">
+        <h2 id="p-device">Cookies and your device</h2>
+        <p>CreatorFlow sets only the cookie it needs to work: the sign-in session cookie. The browser also remembers small preferences on your device, such as the colour theme and the last project you opened. We use no advertising or tracking cookies and no third-party analytics.</p>
+      </section>
+
       <section aria-labelledby="p-keep">
         <h2 id="p-keep">How long we keep it</h2>
         <ul>
           <li>Temporary render files: 24 hours. Files from failed or cancelled runs: 30 days.</li>
           <li>Final videos and approved versions: until the client leaves; then we export them on request and delete them within 30 days.</li>
-          <li>Step logs: 30 days. Post statistics: 2 years. Security audit log: 2 years.</li>
+          <li>Step logs: 30 days. Post statistics: 2 years, except YouTube statistics, which are deleted within 7 days of the channel being disconnected. Security audit log: 2 years.</li>
           <li>AI usage and budget records: 3 years, as financial records.</li>
           <li>Backups: 30 daily and 12 monthly copies, encrypted; deleted data disappears from backups as they expire.</li>
         </ul>

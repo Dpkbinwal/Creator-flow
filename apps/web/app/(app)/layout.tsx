@@ -92,8 +92,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const current = pathProject ?? (lastProject && items.some((p) => p.id === lastProject) ? lastProject : items[0]?.id ?? null);
 
   useEffect(() => {
-    if (!isLoading && me === null) router.replace('/login');
-  }, [isLoading, me, router]);
+    // Signed out: the bare site address shows the public homepage (platform reviews need one); other pages ask to sign in.
+    if (!isLoading && me === null) router.replace(path === '/' ? '/welcome' : '/login');
+  }, [isLoading, me, router, path]);
   useEffect(() => setNavOpen(false), [path]);
 
   if (isLoading || !me) return <AppLoader />;

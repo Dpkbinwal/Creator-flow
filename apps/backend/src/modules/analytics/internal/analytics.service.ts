@@ -13,6 +13,8 @@ import type { AuthContext } from '../../auth/public';
 import { AccountsService } from '../../publishing/public';
 
 const DAY = 86_400_000;
+/** Days a YouTube channel may stay disconnected before its statistics are deleted (policy limit: 30). */
+export const YOUTUBE_UNAUTHORIZED_GRACE_DAYS = 7;
 const dayStr = (d: Date) => d.toISOString().slice(0, 10);
 const dayDate = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const addDays = (s: string, n: number) => dayStr(new Date(dayDate(s).getTime() + n * DAY));
@@ -108,6 +110,7 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     this.running = true;
     let snapshots = 0;
     try {
+      if (!workspaceId) await this.purgeUnauthorizedYouTube();
       const posts = await this.tracked(workspaceId);
       const yesterday = addDays(today(), -1);
       for (const p of posts) {
@@ -126,6 +129,21 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
       this.running = false;
     }
     return { snapshots };
+  }
+
+  /**
+   * YouTube API Services Developer Policies III.E.4: data from the API must be deleted within 30 days once the channel
+   * owner revokes access or we can no longer verify it. A YouTube channel that has been disconnected, or has needed
+   * reconnecting, for YOUTUBE_UNAUTHORIZED_GRACE_DAYS (7) loses its posts' statistics. Reconnecting within the grace
+   * keeps them. Other platforms keep their statistics under the normal retention (docs/08 §4).
+   */
+  async purgeUnauthorizedYouTube(now = new Date()): Promise<number> {
+    const before = new Date(now.getTime() - YOUTUBE_UNAUTHORIZED_GRACE_DAYS * DAY);
+    const r = await this.prisma.analyticsSnapshot.deleteMany({
+      where: { post: { platform: 'youtube', account: { platform: 'youtube', status: { in: ['disconnected', 'needs_reconnect'] }, updatedAt: { lt: before } } } },
+    });
+    if (r.count) { this.invalidate(); logger.info({ deleted: r.count }, 'deleted statistics of YouTube channels that are no longer authorized'); }
+    return r.count;
   }
 
   /** "Sync now": catch up missing days, then (re)pull the given day (default today: a partial day, upserted again later). */
