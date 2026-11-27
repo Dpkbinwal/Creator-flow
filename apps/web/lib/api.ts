@@ -68,8 +68,8 @@ export interface Me {
   devLink?: string;
 }
 export interface Workspace { id: string; name: string; timezone: string; defaultVideoMode: VideoMode; defaultRunMode: 'all_local' | 'hybrid' | 'all_cloud'; publishGraceMin: number; version: number }
-export interface Client { id: string; name: string; contactEmail: string | null; language: string; timezone: string; defaultPlatforms: Platform[]; archivedAt: string | null; version: number; createdAt: string; _count?: { projects: number } }
-export interface BrandKit { id: string; clientId: string; colors: Record<string, string>; fonts: Record<string, string>; tone: string | null; bannedWords: string[]; defaultVoice: string | null; musicStyle: string | null; version: number }
+export interface Client { id: string; name: string; contactEmail: string | null; language: string; timezone: string; defaultPlatforms: Platform[]; archivedAt: string | null; /** FR-NIC-02: runs skip Niche Discovery while set. */ lockedNiche?: { title: string; audience: string } | null; version: number; createdAt: string; _count?: { projects: number } }
+export interface BrandKit { id: string; clientId: string; colors: Record<string, string>; fonts: Record<string, string>; tone: string | null; bannedWords: string[]; defaultVoice: string | null; musicStyle: string | null; /** FR-WS-02 */ logoAssetId: string | null; /** FR-REN-01 */ introOutro: boolean; version: number }
 // G5, NFR-PRV-04: client offboarding (export, then delete). The view lives in @cf/shared (api.ts).
 export type { ClientOffboardingView, OffboardingStatus } from '@cf/shared';
 export interface Project { id: string; clientId: string; client?: { name: string }; title: string; videoMode: VideoMode; platforms: Platform[]; language: string; publishAt: string | null; status: 'draft' | 'active' | 'archived'; noFreeTiers: boolean; budgetCap: number | null; motionWriter?: string | null; stockFootage?: boolean; version: number; createdAt: string; updatedAt: string;

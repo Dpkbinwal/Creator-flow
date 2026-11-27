@@ -69,8 +69,11 @@ export const CreateClientBody = z
     defaultPlatforms: z.array(z.enum(PLATFORMS)).max(4).default([]),
   })
   .strict();
+/** FR-NIC-02: a client's locked niche. Runs for the client skip the Niche step and write for this niche. */
+export const LockedNiche = z.object({ title: z.string().trim().min(3).max(80), audience: z.string().trim().min(3).max(160) }).strict();
+export type LockedNiche = z.infer<typeof LockedNiche>;
 export const UpdateClientBody = CreateClientBody.partial()
-  .extend({ archived: z.boolean().optional() })
+  .extend({ archived: z.boolean().optional(), lockedNiche: LockedNiche.nullable().optional() })
   .strict();
 
 export const BrandKitBody = z
@@ -84,6 +87,10 @@ export const BrandKitBody = z
     bannedWords: z.array(z.string().trim().min(1).max(60)).max(200).default([]),
     defaultVoice: z.string().max(100).nullish(),
     musicStyle: z.string().max(100).nullish(),
+    /** FR-WS-02: the logo, an image (PNG, JPEG or WebP) uploaded to this workspace's Media Library; null removes it. */
+    logoAssetId: z.string().uuid().nullish(),
+    /** FR-REN-01: open and close every video on the logo. Left out = unchanged. */
+    introOutro: z.boolean().optional(),
   })
   .strict();
 

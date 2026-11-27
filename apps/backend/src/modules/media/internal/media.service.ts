@@ -73,6 +73,7 @@ const isNotFound = (err: unknown) => {
 export class MediaService implements OnModuleInit, OnModuleDestroy {
   private readonly s3: S3Client;
   private readonly signer: S3Client;
+  private readonly previewSigner: S3Client;
   private bucketReady: Promise<void> | null = null;
 
   constructor(private readonly prisma: PrismaService) {
@@ -87,6 +88,8 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     this.s3 = new S3Client({ ...base, endpoint: config.S3_ENDPOINT });
     // Signing is offline; sign against the host the browser can reach when it differs from the internal one.
     this.signer = config.S3_PUBLIC_ENDPOINT ? new S3Client({ ...base, endpoint: config.S3_PUBLIC_ENDPOINT }) : this.s3;
+    // FR-MOT-04: Motion previews are signed for their own origin (it reaches the same storage).
+    this.previewSigner = config.MOTION_PREVIEW_ORIGIN ? new S3Client({ ...base, endpoint: config.MOTION_PREVIEW_ORIGIN }) : this.signer;
   }
 
   /** Best effort: make sure the bucket exists at startup. Storage being down must never stop the process. */
@@ -159,13 +162,13 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** A short-lived signed GET URL (docs/11). Default 300 s. `download` makes the browser save it under that file name. */
-  async signedUrl(assetId: string, ttlSeconds: number = config.MEDIA_URL_TTL_S, download?: string): Promise<string> {
+  async signedUrl(assetId: string, ttlSeconds: number = config.MEDIA_URL_TTL_S, download?: string, opts: { preview?: boolean } = {}): Promise<string> {
     const asset = await this.find(assetId);
     if (!asset) throw Errors.notFound('Media asset');
     const expiresIn = Math.max(1, Math.min(Math.round(ttlSeconds), 7 * 24 * 3600));
     const filename = download?.replace(/[^\w.\- ]/g, '_');
     return getSignedUrl(
-      this.signer,
+      opts.preview ? this.previewSigner : this.signer,
       new GetObjectCommand({
         Bucket: config.S3_BUCKET, Key: asset.storageKey, ResponseContentType: asset.mime,
         ...(filename ? { ResponseContentDisposition: `attachment; filename="${filename}"` } : {}),

@@ -95,6 +95,10 @@ export class RunsService implements OnModuleInit {
     await this.entitlements.assert(a.workspaceId, 'video', { projectId, videoId: video.id }); // Phase C: 402 PLAN_LIMIT at 100%
     const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
     const enabled = new Set(resolveEnabledNodes(input.templateKey, input.nodes));
+    // FR-NIC-02: the client locked its niche, so there is nothing to discover: the Niche step is skipped.
+    const lock = (await this.prisma.client.findUnique({ where: { id: project.clientId }, select: { lockedNiche: true } }))?.lockedNiche as { title?: string } | null | undefined;
+    const nicheLocked = !!lock?.title && enabled.has('niche');
+    if (nicheLocked) enabled.delete('niche');
 
     try {
       const run = await this.prisma.$transaction(async (tx) => {
@@ -112,6 +116,7 @@ export class RunsService implements OnModuleInit {
       });
       await this.engine.tx(run.id, a.workspaceId, async (tx, emit) => {
         await this.engine.event(tx, emit, { runId: run.id, workspaceId: a.workspaceId, type: 'run.started', message: `Run started: ${TEMPLATES[input.templateKey].label}` });
+        if (nicheLocked) await this.engine.event(tx, emit, { runId: run.id, workspaceId: a.workspaceId, type: 'step.event', message: `Niche discovery skipped: the client's niche is locked to "${lock!.title}"` });
         await this.engine.advance(tx, emit, run.id);
       });
       await touchVideo(this.prisma, video.id);

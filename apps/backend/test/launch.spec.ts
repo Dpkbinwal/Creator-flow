@@ -201,7 +201,8 @@ describe('compliance', () => {
 describe('production readiness', () => {
   it('the production guard lists what would stop a production start; the version endpoint says what is running', async () => {
     const checks = productionChecks();
-    expect(checks.map((c) => c.key)).toEqual(['https', 'db_password', 'redis_password', 's3_secret', 'internal_approval', 'simulation']);
+    expect(checks.map((c) => c.key)).toEqual(['https', 'db_password', 'redis_password', 's3_secret', 'internal_approval', 'simulation', 'preview_origin']);
+    expect(checks.find((c) => c.key === 'preview_origin')!.ok).toBe(false); // localhost:9000 shares the app's hostname
     expect(checks.find((c) => c.key === 'https')!.ok).toBe(false); // http://localhost in tests
     expect(checks.find((c) => c.key === 'simulation')!.ok).toBe(false);
     const v = await request(app.getHttpServer()).get('/health/version');

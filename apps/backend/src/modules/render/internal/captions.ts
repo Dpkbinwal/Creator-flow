@@ -9,6 +9,9 @@ export interface CaptionsInput {
   durationMs?: number; // the video length: no caption is shown past it
   primary?: string; // CSS colour of the text
   outline?: string; // CSS colour of the outline
+  /** FR-WS-02: the brand colour each word fills with as it is spoken (karaoke). Ignored when it would not stand out
+   *  against the outline (WCAG contrast < 3); then the spoken fill is the text colour, as before. */
+  highlight?: string;
   font?: string;
   maxCharsPerLine?: number;
 }
@@ -24,6 +27,21 @@ export function assColor(css: string | undefined, fallback: string, alpha = 0): 
   const [r, g, b] = [hex.slice(0, 2), hex.slice(2, 4), hex.slice(4, 6)];
   const a = hex.length === 8 ? 255 - parseInt(hex.slice(6, 8), 16) : alpha;
   return `&H${a.toString(16).padStart(2, '0')}${b}${g}${r}`.toUpperCase();
+}
+
+/** WCAG relative luminance of a CSS hex colour, or null when it is not one. */
+export function luminance(css: string | undefined): number | null {
+  const m = (css ?? '').trim().match(/^#?([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?$/i);
+  if (!m) return null;
+  const hex = m[1].length === 3 ? m[1].split('').map((x) => x + x).join('') : m[1];
+  const ch = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+}
+/** WCAG contrast ratio of two CSS hex colours (1 when either is not one). */
+export function contrast(a: string | undefined, b: string | undefined): number {
+  const la = luminance(a), lb = luminance(b);
+  if (la === null || lb === null) return 1;
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 }
 
 const clean = (w: string) => w.replace(/[{}\\]/g, '').replace(/\s+/g, ' ').trim();
@@ -83,9 +101,13 @@ export function captionsAss(input: CaptionsInput): string {
   const outlineW = Math.max(1, Math.round(fontSize * 0.09) * 10) / 10;
   const shadow = Math.max(0, Math.round(fontSize * 0.04));
   const font = (input.font ?? 'Arial').replace(/[,\r\n]/g, ' ').trim() || 'Arial';
-  const primary = assColor(input.primary, '#FFFFFF');
-  const secondary = assColor(input.primary, '#FFFFFF', 0x70); // not-yet-spoken words: same colour, translucent
-  const outline = assColor(input.outline, '#000000');
+  const outlineCss = luminance(input.outline) === null ? '#000000' : input.outline!;
+  const highlight = input.highlight && contrast(input.highlight, outlineCss) >= 3 ? input.highlight : null;
+  // Karaoke: SecondaryColour before a word is spoken, PrimaryColour once it is. With a brand highlight, words light up
+  // in the brand colour; without one, they go from translucent to solid text colour.
+  const primary = assColor(highlight ?? input.primary, '#FFFFFF');
+  const secondary = highlight ? assColor(input.primary, '#FFFFFF') : assColor(input.primary, '#FFFFFF', 0x70);
+  const outline = assColor(outlineCss, '#000000');
   const back = '&H80000000';
 
   const header = [

@@ -97,7 +97,8 @@ services:
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       # Public hostname rules (Cloudflare Zero Trust → Tunnels): path ^/ws → http://backend:4000 (live updates), then
-      # everything else → http://web:3000.
+      # everything else → http://web:3000. A SECOND hostname (MOTION_PREVIEW_ORIGIN, e.g. preview.example.com) →
+      # http://storage:9000, so AI-written Motion previews never run on the app's hostname (FR-MOT-04).
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN}
     depends_on: [web]
 

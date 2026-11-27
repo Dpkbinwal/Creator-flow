@@ -103,7 +103,7 @@ export class ProductionService {
           versionId: m.id, version: m.version, status: m.status as 'valid' | 'repaired' | 'failed', problems: m.problems, writerProviderId: m.writerProviderId,
           htmlUrl: `${this.media.fileUrl(m.htmlAssetId)}?download=1`,
           // The preview is served from the storage origin, not the app's: a sandboxed iframe there can't touch app cookies or storage (TC-MOT-06).
-          previewUrl: await this.media.signedUrl(m.previewAssetId ?? m.htmlAssetId, 900),
+          previewUrl: await this.media.signedUrl(m.previewAssetId ?? m.htmlAssetId, 900, undefined, { preview: true }), // FR-MOT-04
           createdAt: m.createdAt.toISOString(),
         } : null,
       });

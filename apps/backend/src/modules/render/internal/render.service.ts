@@ -137,6 +137,43 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     return this.stillToClip(png, opts.fps, frames, kenBurnsFilter({ ...opts, frames }), signal);
   }
 
+  /**
+   * FR-REN-01 logo card for the intro / outro: the brand logo centred on the brand background (at most half the width
+   * and a third of the height), fading in over 0.25 s and, for an outro, out over the last 0.3 s; with a slow 4 % zoom
+   * so the picture is never frozen. Exactly durationMs (±0 frames), no audio. PNG, JPEG or WebP logos.
+   */
+  async logoCard(logo: Buffer, opts: { durationMs: number; width: number; height: number; fps: number; background: string; fadeOut?: boolean }, signal: AbortSignal): Promise<Buffer> {
+    assertDims(opts.width, opts.height, opts.fps);
+    const frames = this.clipFrames(opts.durationMs, opts.fps);
+    const D = (frames / opts.fps).toFixed(3);
+    const bg = /^#?[0-9a-f]{6}$/i.test(opts.background) ? `0x${opts.background.replace('#', '')}` : '0x111111';
+    const { width: W, height: H, fps } = opts;
+    const zoom = `scale=w='trunc(iw*(1+0.04*t/${D})/2)*2':h=-2:eval=frame`;
+    const graph = [
+      `color=c=${bg}:s=${W}x${H}:r=${fps}:d=${D}[bg]`,
+      `[0:v]scale=w=${Math.round(W * 0.5)}:h=${Math.round(H * 0.3)}:force_original_aspect_ratio=decrease,format=rgba,${zoom},fade=t=in:st=0:d=0.25:alpha=1${opts.fadeOut ? `,fade=t=out:st=${(frames / fps - 0.3).toFixed(3)}:d=0.3:alpha=1` : ''}[lg]`,
+      `[bg][lg]overlay=x=(W-w)/2:y=(H-h)/2:eval=frame:shortest=1,format=yuv420p[v]`,
+    ].join(';');
+    return this.heavy(signal, 120_000, () => TransientError('Logo card render timed out'), async (scope) => {
+      const tmp = await makeTempDir(this.opts.workDir);
+      try {
+        await fsp.writeFile(path.join(tmp.dir, 'logo.img'), logo);
+        await ffmpeg(
+          ['-y', '-loglevel', 'error', '-loop', '1', '-framerate', String(fps), '-t', D, '-i', 'logo.img', '-filter_complex', graph, '-map', '[v]', '-an',
+            '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(fps), '-g', String(fps * 2),
+            '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', 'card.mp4'],
+          { signal: scope.signal, cwd: tmp.dir },
+        );
+        return await fsp.readFile(path.join(tmp.dir, 'card.mp4'));
+      } catch (e) {
+        if ((e as Error).name === 'AbortError' || scope.signal.aborted) throw e;
+        throw PermanentError(`The brand logo could not be used for the intro/outro (${(e as Error).message.slice(0, 160)}). Upload a PNG, JPEG or WebP logo.`);
+      } finally {
+        await tmp.cleanup();
+      }
+    });
+  }
+
   /** Premium stand-in: a cinematic move (dolly/truck/crane with keystone) + grade from the still. Same duration contract. */
   async simulatedVideoClip(png: Buffer, opts: { durationMs: number; width: number; height: number; fps: number; seed: string }, signal: AbortSignal): Promise<Buffer> {
     assertDims(opts.width, opts.height, opts.fps);
@@ -188,13 +225,13 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
   // ---------------- captions and assembly ----------------
 
   /** ASS subtitles from word timings: short phrases, big bold text with outline, inside the platform safe area. */
-  captionsAss(input: { words: WordTiming[]; width: number; height: number; durationMs?: number; primary?: string; outline?: string; font?: string; maxCharsPerLine?: number }): string {
+  captionsAss(input: { words: WordTiming[]; width: number; height: number; durationMs?: number; primary?: string; outline?: string; highlight?: string; font?: string; maxCharsPerLine?: number }): string {
     return buildCaptions(input);
   }
 
   /** Final assembly (docs/07 §9). Output duration = voice duration. */
   async assemble(
-    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; music?: 'ambient' | null; width: number; height: number; fps: number },
+    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; music?: 'ambient' | null; intro?: { clip: Buffer; ms: number } | null; outro?: { clip: Buffer; ms: number } | null; width: number; height: number; fps: number },
     signal: AbortSignal,
   ): Promise<{ mp4: Buffer; durationMs: number }> {
     assertDims(input.width, input.height, input.fps);

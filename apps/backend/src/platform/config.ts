@@ -109,6 +109,9 @@ const schema = z.object({
   // S3-compatible object storage (RustFS locally, Cloudflare R2 later). Defaults match docker-compose.yml.
   S3_ENDPOINT: z.string().url().default('http://localhost:9000'),
   S3_PUBLIC_ENDPOINT: z.preprocess(emptyToUndefined, z.string().url().optional()), // host the browser uses, if different
+  // FR-MOT-04: where Motion previews (AI-written HTML) load from. It must be its own host, never the app's: a storage
+  // hostname of its own (e.g. preview.example.com → storage behind the tunnel). Default: S3_PUBLIC_ENDPOINT, else S3_ENDPOINT.
+  MOTION_PREVIEW_ORIGIN: z.preprocess(emptyToUndefined, z.string().url().optional()),
   S3_REGION: z.string().default('us-east-1'),
   S3_ACCESS_KEY: z.string().min(1).default('creatorflow'),
   S3_SECRET_KEY: z.string().min(1).default('creatorflow-secret'),
@@ -194,6 +197,8 @@ export const renderWorkDir = path.resolve(__dirname, '../../../..', config.RENDE
 /** Pipeline output format (1080×1920 @ 30 fps by default). */
 export const renderFormat = { width: config.RENDER_WIDTH, height: config.RENDER_HEIGHT, fps: config.RENDER_FPS };
 /** Public base URL of the web app, used in client review links. */
+/** FR-MOT-04: the origin Motion preview URLs are signed for. */
+export const motionPreviewOrigin = new URL(config.MOTION_PREVIEW_ORIGIN ?? config.S3_PUBLIC_ENDPOINT ?? config.S3_ENDPOINT).origin;
 export const webPublicUrl = (config.WEB_PUBLIC_URL ?? config.WEB_ORIGINS.split(',')[0]!.trim()).replace(/\/+$/, '');
 export const billingSimulation = config.BILLING_SIMULATE ? config.BILLING_SIMULATE === 'true' : config.NODE_ENV !== 'production';
 export const platformTotpRequired = (config.PLATFORM_TOTP ?? (config.NODE_ENV === 'production' ? 'required' : 'optional')) === 'required';

@@ -1,6 +1,7 @@
 'use client';
 // Niche Discovery (FR-NIC-01..03, prototype VIEWS.niches): 10 scored niches, which one was picked,
 // sort/filter, version history and "Regenerate with guidance". Picking happens here too while the run waits at the gate.
+// FR-NIC-02: any niche can be locked for the client; new runs then skip Niche Discovery and use it.
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -9,7 +10,8 @@ import { cx, Facts, Note, NotGenerated, RegenerateButton, ScoreRing, Segmented, 
 import { Icon } from '../../../../../../components/icons';
 import { Badge, Button, Card, ErrorBanner, Input, PageHeader, Select } from '../../../../../../components/ui';
 import { api, type NicheItem, type Run } from '../../../../../../lib/api';
-import { ck, fmtWhen, useNiches, useRunFor, useSimulation } from '../../../../../../lib/content';
+import { ck, fmtWhen, useNiches, useProject, useRunFor, useSimulation } from '../../../../../../lib/content';
+import { useNicheLock } from '../../../../../../lib/niche-lock';
 import { useScope } from '../../../../../../lib/video-scope';
 
 type Sort = 'score' | 'competition' | 'az';
@@ -27,6 +29,10 @@ export default function NicheDiscovery() {
   const v = niches.data;
   const { run } = useRunFor(id, 'niche', v?.runId);
   const simulation = useSimulation();
+  const project = useProject(id);
+  const clientId = project.data?.data.clientId;
+  const { client, lock, set: setLock } = useNicheLock(clientId);
+  const clientName = client.data?.data.name ?? 'this client';
 
   const [sort, setSort] = useState<Sort>('score');
   const [comp, setComp] = useState<(typeof COMPS)[number]['id']>('all');
@@ -110,8 +116,13 @@ export default function NicheDiscovery() {
             The run is waiting for you to pick a niche. Choose one below with <b className="font-medium text-fg">Use this niche</b>, and the run continues on its own.
           </Note>
         ) : null}
+        {lock && (
+          <Note tone="info" icon="lock" label="Niche locked" action={<Button variant="secondary" disabled={setLock.isPending} onClick={() => setLock.mutate(null)}>Unlock</Button>}>
+            {clientName}’s niche is locked to <b className="font-medium text-fg">{lock.title}</b>. New runs skip Niche Discovery and write for this niche.
+          </Note>
+        )}
         {v.guidance && <Note tone="neutral" icon="spark">Made with guidance: “{v.guidance}”</Note>}
-        <ErrorBanner error={pick.error} />
+        <ErrorBanner error={pick.error ?? setLock.error} />
       </div>
 
       <Card className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3">
@@ -154,6 +165,9 @@ export default function NicheDiscovery() {
               busy={pick.isPending}
               onPick={() => pick.mutate(index)}
               researchHref={scope.href('research')}
+              locked={!!lock && lock.title === n.title}
+              lockLabel={`Lock for ${clientName}`}
+              onLock={clientId && !setLock.isPending ? () => setLock.mutate({ title: n.title, audience: n.audience }) : undefined}
             />
           ))}
         </ul>
@@ -163,8 +177,9 @@ export default function NicheDiscovery() {
   );
 }
 
-function NicheCard({ n, rank, picked, canPick, busy, onPick, researchHref }: {
+function NicheCard({ n, rank, picked, canPick, busy, onPick, researchHref, locked, lockLabel, onLock }: {
   n: NicheItem; rank: number; picked: boolean; canPick: boolean; busy: boolean; onPick: () => void; researchHref: string;
+  locked: boolean; lockLabel: string; onLock?: () => void;
 }) {
   return (
     <li className={cx('flex flex-col gap-3 rounded-card border bg-surface p-4', picked ? 'border-ok/60 ring-1 ring-ok/30' : 'border-line')}>
@@ -190,11 +205,19 @@ function NicheCard({ n, rank, picked, canPick, busy, onPick, researchHref }: {
         {picked ? (
           <>
             <Badge tone="ok">Picked</Badge>
-            <Link href={researchHref} className="ml-auto text-sm text-fg-2 hover:text-fg">Generate ideas →</Link>
+            <Link href={researchHref} className="whitespace-nowrap text-sm text-fg-2 hover:text-fg">Generate ideas →</Link>
           </>
         ) : canPick ? (
           <Button variant="secondary" className="h-8 text-sm" disabled={busy} onClick={onPick}>Use this niche</Button>
         ) : null}
+        {locked ? (
+          <span className="ml-auto"><Badge tone="info"><span className="inline-flex items-center gap-1"><Icon name="lock" className="h-3 w-3" />Locked</span></Badge></span>
+        ) : (
+          <button type="button" onClick={onLock} disabled={!onLock} title={`${lockLabel}: new runs skip Niche Discovery`} aria-label={lockLabel}
+            className="ml-auto inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-ctl px-2 text-xs text-fg-3 hover:bg-surface-2 hover:text-fg disabled:opacity-50">
+            <Icon name="lock" className="h-3.5 w-3.5" />Lock niche
+          </button>
+        )}
       </div>
     </li>
   );

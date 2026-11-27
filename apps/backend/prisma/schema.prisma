@@ -204,6 +204,7 @@ model Client {
   timezone         String     @default("UTC")
   defaultPlatforms Platform[] @map("default_platforms")
   aiMonthlyCap     Decimal?   @map("ai_monthly_cap") @db.Decimal(12, 2)
+  lockedNiche      Json?      @map("locked_niche") // FR-NIC-02: {title, audience}; runs skip the Niche step
   archivedAt       DateTime?  @map("archived_at") @db.Timestamptz(3)
   version          Int        @default(1)
   createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -220,13 +221,14 @@ model BrandKit {
   id           String   @id @default(uuid(7)) @db.Uuid
   workspaceId  String   @map("workspace_id") @db.Uuid
   clientId     String   @unique @map("client_id") @db.Uuid
-  logoAssetId  String?  @map("logo_asset_id") @db.Uuid // media_assets arrives in Phase 5
+  logoAssetId  String?  @map("logo_asset_id") @db.Uuid // FR-WS-02 / FR-REN-01: an image asset of this workspace
   colors       Json     @default("{}")
   fonts        Json     @default("{}")
   tone         String?
   bannedWords  String[] @default([]) @map("banned_words")
   defaultVoice String?  @map("default_voice")
   musicStyle   String?  @map("music_style")
+  introOutro   Boolean  @default(false) @map("intro_outro") // FR-REN-01: logo intro + outro on every render
   version      Int      @default(1)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)

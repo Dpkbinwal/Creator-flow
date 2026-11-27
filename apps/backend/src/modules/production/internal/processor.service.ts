@@ -10,9 +10,13 @@ import { AiGateway, GateRequired, stockQuery, type CallScope, type NodeRequest, 
 import { logger } from '../../../platform/logger';
 import { ApprovalService } from '../../approval/public';
 import { MediaService } from '../../media/public';
-import { RenderService, type Palette, type WordTiming } from '../../render/public';
+import { contrast, RenderService, type Palette, type WordTiming } from '../../render/public';
 import { MotionOutput, motionRepairUser, motionSystem, motionUser, MOTION_PROMPT_VERSION, simulateMotion, withPreviewDriver, type MotionFault, type MotionInput } from './motion';
 import { runQc } from './qc';
+
+/** FR-REN-01 logo card lengths: under QC's frozen (2 s) and silence (1.5 s, the music bed plays) limits. */
+const INTRO_MS = 1200;
+const OUTRO_MS = 1600;
 
 export const PRODUCTION_NODES: NodeId[] = ['image', 'video', 'edit', 'qc'];
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
@@ -66,7 +70,13 @@ export class ProductionProcessor {
     const p = await this.prisma.project.findUniqueOrThrow({ where: { id: projectId }, include: { client: { include: { brandKit: true } } } });
     const colors = (p.client.brandKit?.colors ?? {}) as Record<string, string>;
     const palette: Palette = { bg: colors.background ?? colors.bg ?? DEFAULT_PALETTE.bg, fg: colors.text ?? colors.fg ?? DEFAULT_PALETTE.fg, accent: colors.primary ?? colors.accent ?? DEFAULT_PALETTE.accent };
-    return { project: p, palette, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
+    // FR-WS-02 captions: white text (or the brand text colour when it reads on the black outline) and spoken words lit
+    // in the brand colour (captions.ts drops the highlight if it would not stand out).
+    const textOk = colors.text && contrast(colors.text, '#000000') >= 4.5;
+    const caption = { primary: textOk ? colors.text! : '#FFFFFF', outline: '#000000', highlight: colors.primary ?? colors.accent };
+    // FR-REN-01: logo intro/outro on the brand background.
+    const logo = p.client.brandKit?.introOutro && p.client.brandKit.logoAssetId ? { assetId: p.client.brandKit.logoAssetId, background: colors.background ?? colors.bg ?? '#111111' } : null;
+    return { project: p, palette, caption, logo, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
   }
 
   private async voiceFor(videoId: string) {
@@ -395,8 +405,19 @@ export class ProductionProcessor {
     if (fault === 'silence') voiceWav = muteStart(voiceWav, 3500);
     if (fault === 'black') clips[0] = await this.render.kenBurns(blackPng(), { durationMs: sb?.scenes[0]?.durationMs ?? 3000, width, height, fps, movement: 'static', seed: 'black' }, signal);
 
-    const captions = voice ? this.render.captionsAss({ words: voice.words, width, height, durationMs: voice.track.durationMs }) : null;
-    const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' ? null : 'ambient', width, height, fps }, signal);
+    const { caption, logo } = await this.brand(run.projectId);
+    // FR-REN-01: the logo opens (1.2 s) and closes (1.6 s, fading out) the video; the voice and captions start after it.
+    let intro: { clip: Buffer; ms: number } | null = null;
+    let outro: { clip: Buffer; ms: number } | null = null;
+    if (logo) {
+      const img = await this.media.getBuffer(logo.assetId);
+      intro = { ms: INTRO_MS, clip: await this.render.logoCard(img, { durationMs: INTRO_MS, width, height, fps, background: logo.background }, signal) };
+      outro = { ms: OUTRO_MS, clip: await this.render.logoCard(img, { durationMs: OUTRO_MS, width, height, fps, background: logo.background, fadeOut: true }, signal) };
+    }
+    const introS = (intro?.ms ?? 0) / 1000;
+    const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
+    const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + (intro?.ms ?? 0), ...caption }) : null;
+    const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' ? null : 'ambient', intro, outro, width, height, fps }, signal);
     const probe = await this.render.probe(mp4);
     const digest = sha256(mp4);
     const asset = await this.media.put({ ...meta, kind: 'render', body: mp4, mime: 'video/mp4', durationMs, providerId: 'ffmpeg-assembly', idempotencyKey: `${sourceKey}:render` });
@@ -404,7 +425,7 @@ export class ProductionProcessor {
     const captionsAsset = captions ? await this.media.put({ ...meta, kind: 'timings', body: Buffer.from(captions, 'utf8'), mime: 'text/x-ssa', idempotencyKey: `${sourceKey}:captions` }) : null;
     const versionId = randomUUID();
     return this.result(
-      { mediaVersionId: versionId, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16'] },
+      { mediaVersionId: versionId, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, introMs: intro?.ms ?? 0, outroMs: outro?.ms ?? 0, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16'] },
       [{ ...FREE, providerId: 'ffmpeg-assembly', model: 'libx264+aac', units: { seconds: Math.round(durationMs / 100) / 10 }, latencyMs: Date.now() - t0, notes: voice ? [] : ['Edit & render: no voice-over yet, so the video has silence where the voice goes'] }],
       async (tx) => {
         if (await tx.mediaVersion.findUnique({ where: { sourceKey } })) return;
@@ -424,7 +445,7 @@ export class ProductionProcessor {
     const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
     const t0 = Date.now();
     const editStep = await this.prisma.workflowStep.findFirst({ where: { runId: run.id, node: 'edit', status: 'succeeded' }, select: { outputId: true } });
-    const editOut = editStep?.outputId ? ((await this.prisma.stepOutput.findUnique({ where: { id: editStep.outputId } }))?.data as { mediaVersionId?: string; captionsAssetId?: string | null } | null) : null;
+    const editOut = editStep?.outputId ? ((await this.prisma.stepOutput.findUnique({ where: { id: editStep.outputId } }))?.data as { mediaVersionId?: string; captionsAssetId?: string | null; introMs?: number; outroMs?: number } | null) : null;
     const version = editOut?.mediaVersionId ? await this.prisma.mediaVersion.findUnique({ where: { id: editOut.mediaVersionId } }) : null;
     if (!version) throw PermanentError('There is no final render to check. Run Auto edit & render first.');
     const mp4 = await this.media.getBuffer(version.assetId);
@@ -433,7 +454,9 @@ export class ProductionProcessor {
     const voice = await this.voiceFor(run.videoId);
     const captions = editOut?.captionsAssetId ? (await this.media.getBuffer(editOut.captionsAssetId)).toString('utf8') : null;
     const { width, height, fps } = size();
-    const report = runQc({ probe, analysis, expected: { width, height, fps, voiceMs: voice?.track.durationMs ?? null }, words: voice?.words ?? [], captions, bannedWords });
+    // The logo intro/outro (FR-REN-01) is part of the expected length.
+    const bookends = (editOut?.introMs ?? 0) + (editOut?.outroMs ?? 0);
+    const report = runQc({ probe, analysis, expected: { width, height, fps, voiceMs: voice ? voice.track.durationMs + bookends : null }, words: voice?.words ?? [], captions, bannedWords });
 
     const reportId = randomUUID();
     const persist = async (tx: Prisma.TransactionClient) => {

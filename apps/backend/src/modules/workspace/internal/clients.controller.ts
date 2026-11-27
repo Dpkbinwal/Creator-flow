@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { BrandKitBody, CreateClientBody, DeleteClientDataBody, ListQuery, UpdateClientBody } from '@cf/shared';
 import { Errors } from '../../../platform/errors';
 import { page, parse, requireIfMatch, setEtag } from '../../../platform/http';
@@ -8,6 +9,8 @@ import { AuditService } from '../../audit/public';
 import { AuthContext, CurrentAuth, Roles } from '../../auth/public';
 import { OffboardingService } from './offboarding.service';
 import { EntitlementsService } from '../../billing/public/entitlements';
+
+const LOGO_MIMES = ['image/png', 'image/jpeg', 'image/webp'];
 
 /** Clients and brand kits (docs/09 §2.2). EDT+; every query is scoped to the caller's workspace. */
 @Controller('clients')
@@ -66,14 +69,19 @@ export class ClientsController {
     @Headers('if-match') ifMatch: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const { archived, ...input } = parse(UpdateClientBody, body);
+    const { archived, lockedNiche, ...input } = parse(UpdateClientBody, body);
     const version = requireIfMatch(ifMatch);
     const before = await this.find(a.workspaceId, id);
-    const data = { ...input, ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }) };
+    const data = {
+      ...input,
+      ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }),
+      // FR-NIC-02: lock (an object) or unlock (null) the client's niche.
+      ...(lockedNiche === undefined ? {} : { lockedNiche: lockedNiche === null ? Prisma.DbNull : lockedNiche }),
+    };
     const updated = await this.prisma.$transaction(async (tx) => {
       const r = await tx.client.updateMany({ where: { id, workspaceId: a.workspaceId, version }, data: { ...data, version: { increment: 1 } } });
       if (r.count === 0) throw Errors.precondition('This client was changed by someone else. Reload and try again.', { currentVersion: before.version });
-      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.update', targetType: 'client', targetId: id, before, after: data, ip: a.ip }, tx);
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.update', targetType: 'client', targetId: id, before, after: { ...data, ...(lockedNiche === undefined ? {} : { lockedNiche }) }, ip: a.ip }, tx);
       return tx.client.findUniqueOrThrow({ where: { id } });
     });
     setEtag(res, updated.version);
@@ -100,6 +108,12 @@ export class ClientsController {
   ) {
     const input = parse(BrandKitBody, body);
     await this.find(a.workspaceId, id);
+    if (input.logoAssetId) {
+      // FR-WS-02: the logo must be an image in this workspace (another workspace's asset looks like a missing one).
+      const logo = await this.prisma.mediaAsset.findFirst({ where: { id: input.logoAssetId, workspaceId: a.workspaceId }, select: { mime: true } });
+      if (!logo) throw Errors.validation([{ path: 'logoAssetId', message: 'Pick a logo from this workspace’s Media Library.' }]);
+      if (!LOGO_MIMES.includes(logo.mime)) throw Errors.validation([{ path: 'logoAssetId', message: 'The logo must be a PNG, JPEG or WebP image.' }]);
+    }
     const kit = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.brandKit.findUnique({ where: { clientId: id } });
       let result;

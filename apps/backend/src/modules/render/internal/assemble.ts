@@ -1,6 +1,8 @@
 // Final assembly (docs/07 §9): scene clips (normalised to W×H@fps, concatenated, padded/trimmed to the voice),
 // burned-in ASS captions, voice + optional generated music bed ducked under the voice (sidechaincompress),
 // loudness normalised to -14 LUFS / TP -1.5 → H.264 High yuv420p + AAC 48 kHz, +faststart.
+// FR-REN-01: an optional logo intro before the scenes and outro after them (exact-length clips from logoCard); the
+// voice starts after the intro, the scenes still span exactly the voice, the music bed runs under everything.
 import { promises as fsp } from 'fs';
 import * as path from 'path';
 import { PermanentError } from '@cf/shared';
@@ -13,6 +15,9 @@ export interface AssembleInput {
   voiceWav: Buffer;
   captionsAss?: string | null;
   music?: 'ambient' | null;
+  /** Logo intro / outro clips (no audio) and their exact lengths. */
+  intro?: { clip: Buffer; ms: number } | null;
+  outro?: { clip: Buffer; ms: number } | null;
   width: number;
   height: number;
   fps: number;
@@ -52,16 +57,22 @@ export async function assemble(input: AssembleInput, workRoot: string, scope: Jo
     const wav = parseWavHeader(input.voiceWav);
     const voiceMs = wav?.durationMs ?? (await probeFile(path.join(tmp.dir, 'voice.wav'), scope.signal)).durationMs;
     if (!(voiceMs > 0)) throw PermanentError('The voice track is empty or unreadable');
-    const D = (voiceMs / 1000).toFixed(3);
+    const introMs = input.intro ? input.intro.ms : 0;
+    const outroMs = input.outro ? input.outro.ms : 0;
+    const VS = (voiceMs / 1000).toFixed(3); // the scenes span the voice
+    const D = ((introMs + voiceMs + outroMs) / 1000).toFixed(3); // the whole video
+    if (input.intro) await fsp.writeFile(path.join(tmp.dir, 'intro.mp4'), input.intro.clip);
+    if (input.outro) await fsp.writeFile(path.join(tmp.dir, 'outro.mp4'), input.outro.clip);
     const hasCaptions = !!input.captionsAss?.trim();
     if (hasCaptions) await fsp.writeFile(path.join(tmp.dir, 'captions.ass'), input.captionsAss!, 'utf8');
     const hasMusic = input.music === 'ambient';
-    if (hasMusic) await fsp.writeFile(path.join(tmp.dir, 'music.wav'), await ambientBed(voiceMs / 1000 + 0.1, scope.signal));
+    if (hasMusic) await fsp.writeFile(path.join(tmp.dir, 'music.wav'), await ambientBed(Number(D) + 0.1, scope.signal));
 
     // ----- audio graph (voice is input V, music input M) -----
     const audioGraph = (V: number, M: number) => {
       const fmt = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
-      const voice = `[${V}:a:0]${fmt},apad=whole_dur=${D},atrim=0:${D},asetpts=PTS-STARTPTS`;
+      const delay = introMs > 0 ? `,adelay=${Math.round(introMs)}:all=1` : '';
+      const voice = `[${V}:a:0]${fmt}${delay},apad=whole_dur=${D},atrim=0:${D},asetpts=PTS-STARTPTS`;
       if (!hasMusic) return `${voice}[mix]`;
       return [
         `${voice},asplit=2[vm][vsc]`,
@@ -93,14 +104,26 @@ export async function assemble(input: AssembleInput, workRoot: string, scope: Jo
       (_, i) => `[${i}:v:0]fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`,
     );
     const concat = `${clipFiles.map((_, i) => `[v${i}]`).join('')}concat=n=${n}:v=1:a=0[vc]`;
-    const vout = `[vc]tpad=stop_mode=clone:stop_duration=${D},trim=duration=${D},setpts=PTS-STARTPTS${hasCaptions ? ',subtitles=filename=captions.ass' : ''},format=yuv420p[vout]`;
-    const graph = [...vparts, concat, vout, audioGraph(V, M), `${chain(gain)},aresample=48000[aout]`].join(';');
+    const norm = `fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setsar=1,format=yuv420p,setpts=PTS-STARTPTS`;
+    let next = M + (hasMusic ? 1 : 0);
+    const I = input.intro ? next++ : -1;
+    const O = input.outro ? next++ : -1;
+    const fitted = `[vc]tpad=stop_mode=clone:stop_duration=${VS},trim=duration=${VS},setpts=PTS-STARTPTS[vs]`;
+    const bookends = [
+      ...(I >= 0 ? [`[${I}:v:0]${norm}[vi]`] : []),
+      ...(O >= 0 ? [`[${O}:v:0]${norm}[vo]`] : []),
+      `${I >= 0 ? '[vi]' : ''}[vs]${O >= 0 ? '[vo]' : ''}concat=n=${1 + (I >= 0 ? 1 : 0) + (O >= 0 ? 1 : 0)}:v=1:a=0[vall]`,
+    ];
+    const vout = `[vall]trim=duration=${D},setpts=PTS-STARTPTS${hasCaptions ? ',subtitles=filename=captions.ass' : ''},format=yuv420p[vout]`;
+    const graph = [...vparts, concat, fitted, ...bookends, vout, audioGraph(V, M), `${chain(gain)},aresample=48000[aout]`].join(';');
 
     const args = [
       '-y', '-loglevel', 'error',
       ...clipFiles.flatMap((f) => ['-i', f]),
       '-i', 'voice.wav',
       ...(hasMusic ? ['-i', 'music.wav'] : []),
+      ...(input.intro ? ['-i', 'intro.mp4'] : []),
+      ...(input.outro ? ['-i', 'outro.mp4'] : []),
       '-filter_complex', graph,
       '-map', '[vout]', '-map', '[aout]',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(fps), '-g', String(fps * 2),

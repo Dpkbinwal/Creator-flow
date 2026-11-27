@@ -22,7 +22,7 @@ interface Ctx {
   req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number };
   /** The run's video with its effective settings (video override, else project default) — docs/23. */
   project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null };
-  client: { name: string }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
+  client: { name: string; lockedNiche: { title: string; audience: string } | null }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
 }
 
 /**
@@ -59,7 +59,9 @@ export class ContentProcessor {
     const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
     const step = await this.prisma.workflowStep.findUniqueOrThrow({ where: { id: req.stepId }, select: { guidance: true, regen: true } });
     const { project, video, settings } = await runVideo(this.prisma, run);
-    const client = await this.prisma.client.findUniqueOrThrow({ where: { id: project.clientId }, select: { name: true } });
+    const c = await this.prisma.client.findUniqueOrThrow({ where: { id: project.clientId }, select: { name: true, lockedNiche: true } });
+    const lock = c.lockedNiche as { title?: string; audience?: string } | null;
+    const client = { name: c.name, lockedNiche: lock?.title ? { title: lock.title, audience: lock.audience ?? '' } : null };
     const kit = await this.prisma.brandKit.findUnique({ where: { clientId: project.clientId } });
     return {
       req,
@@ -111,13 +113,13 @@ export class ContentProcessor {
   }
 
   private nicheChoice = async (ctx: Ctx) => {
-    // This run's pick at the niche gate; else the latest pick in the project; else nothing.
+    // This run's pick at the niche gate; else the client's locked niche (FR-NIC-02); else nothing.
     const step = await this.prisma.workflowStep.findFirst({ where: { runId: ctx.req.runId, node: 'niche', status: 'succeeded' }, select: { selection: true, outputId: true } });
     const out = step?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: step.outputId } }) : null;
     const idx = (step?.selection as { nicheIndex?: number } | null)?.nicheIndex;
     const items = (out?.data as { niches?: { title: string; audience: string }[] } | null)?.niches;
     if (items && idx !== undefined && items[idx]) return items[idx];
-    return null;
+    return ctx.client.lockedNiche;
   };
 
   // ───────────────────────── steps ─────────────────────────

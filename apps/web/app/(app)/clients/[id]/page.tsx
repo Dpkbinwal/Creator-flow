@@ -10,15 +10,17 @@ import { Avatar, cx, fmtAgo, StatTile, UnsavedBar } from '../../../../components
 import { PlatformMark } from '../../../../components/publishing';
 import { RunStatusBadge } from '../../../../components/run';
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PLATFORM_LABEL, PlatformPicker, Select, Skeleton, Textarea } from '../../../../components/ui';
+import { BrandLogoField } from '../../../../components/brand-logo';
 import { ClientOffboardingCard } from '../../../../components/client-offboarding';
 import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Project, type RunSummary } from '../../../../lib/api';
+import { useNicheLock } from '../../../../lib/niche-lock';
 import { useMe } from '../../../../lib/session';
 import { fmtUsd, useUnsavedGuard } from '../../../../lib/content';
 import { SCRIPT_LANGUAGES } from '@cf/shared';
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const LIVE = ['running', 'paused', 'waiting'];
-type KitForm = { primary: string; accent: string; background: string; tone: string; bannedWords: string; defaultVoice: string; musicStyle: string };
+type KitForm = { primary: string; accent: string; background: string; tone: string; bannedWords: string; defaultVoice: string; musicStyle: string; logoAssetId: string; introOutro: boolean };
 type DetailsForm = { name: string; contactEmail: string; language: string; timezone: string; defaultPlatforms: string[] };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -40,14 +42,14 @@ export default function ClientDetail() {
   const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>('/runs')).data.items });
 
   const [form, setForm] = useState<DetailsForm>({ name: '', contactEmail: '', language: 'en', timezone: 'UTC', defaultPlatforms: [] });
-  const [kitForm, setKitForm] = useState<KitForm>({ primary: '', accent: '', background: '', tone: '', bannedWords: '', defaultVoice: '', musicStyle: '' });
+  const [kitForm, setKitForm] = useState<KitForm>({ primary: '', accent: '', background: '', tone: '', bannedWords: '', defaultVoice: '', musicStyle: '', logoAssetId: '', introOutro: false });
   const [newOpen, setNewOpen] = useState(false);
   const [np, setNp] = useState({ title: '', videoMode: '' });
 
   const c0 = client.data?.data;
   const baseForm: DetailsForm | null = c0 ? { name: c0.name, contactEmail: c0.contactEmail ?? '', language: c0.language, timezone: c0.timezone, defaultPlatforms: c0.defaultPlatforms } : null;
   const k0 = kit.data?.data;
-  const baseKit: KitForm = { primary: k0?.colors.primary ?? '', accent: k0?.colors.accent ?? '', background: k0?.colors.background ?? '', tone: k0?.tone ?? '', bannedWords: k0?.bannedWords.join(', ') ?? '', defaultVoice: k0?.defaultVoice ?? '', musicStyle: k0?.musicStyle ?? '' };
+  const baseKit: KitForm = { primary: k0?.colors.primary ?? '', accent: k0?.colors.accent ?? '', background: k0?.colors.background ?? '', tone: k0?.tone ?? '', bannedWords: k0?.bannedWords.join(', ') ?? '', defaultVoice: k0?.defaultVoice ?? '', musicStyle: k0?.musicStyle ?? '', logoAssetId: k0?.logoAssetId ?? '', introOutro: k0?.introOutro ?? false };
   useEffect(() => { if (baseForm) setForm(baseForm); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [client.data]);
   useEffect(() => { if (kit.data !== undefined) setKitForm(baseKit); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [kit.data]);
 
@@ -69,7 +71,7 @@ export default function ClientDetail() {
       return api<BrandKit>(`/clients/${id}/brand-kit`, {
         method: 'PUT',
         ifMatch: kit.data?.etag,
-        body: { colors, tone: kitForm.tone || null, bannedWords: kitForm.bannedWords.split(',').map((w) => w.trim()).filter(Boolean), defaultVoice: kitForm.defaultVoice || null, musicStyle: kitForm.musicStyle || null },
+        body: { colors, tone: kitForm.tone || null, bannedWords: kitForm.bannedWords.split(',').map((w) => w.trim()).filter(Boolean), defaultVoice: kitForm.defaultVoice || null, musicStyle: kitForm.musicStyle || null, logoAssetId: kitForm.logoAssetId || null, introOutro: !!kitForm.logoAssetId && kitForm.introOutro },
       });
     },
     onSuccess: (r) => qc.setQueryData(['brand-kit', id], r),
@@ -201,6 +203,10 @@ export default function ClientDetail() {
                       </Field>
                     ))}
                   </div>
+                  <Field group label="Logo" hint="Shown on the logo intro and outro. PNG with a transparent background works best.">
+                    <BrandLogoField assetId={kitForm.logoAssetId} onChange={(logoAssetId) => setKitForm({ ...kitForm, logoAssetId })} introOutro={kitForm.introOutro}
+                      onIntroOutro={(introOutro) => setKitForm((k) => ({ ...k, introOutro }))} background={kitForm.background} error={kfe.logoAssetId} />
+                  </Field>
                   <Field label="Tone of voice" error={kfe.tone}><Textarea rows={2} value={kitForm.tone} onChange={(e) => setKitForm({ ...kitForm, tone: e.target.value })} placeholder="Friendly, confident, no jargon" /></Field>
                   <Field label="Banned words" hint="Comma-separated. Quality control flags any script that uses them." error={kfe.bannedWords}><Input value={kitForm.bannedWords} onChange={(e) => setKitForm({ ...kitForm, bannedWords: e.target.value })} placeholder="cheap, guaranteed, best ever" /></Field>
                   {kitForm.bannedWords.trim() && (
@@ -244,6 +250,8 @@ export default function ClientDetail() {
             </form>
           </Card>
 
+          <NicheLockCard clientId={c.id} />
+
           <Card className={cx('p-5', !c.archivedAt && 'border-bad/30')}>
             <h2 className="font-semibold tracking-tight">{c.archivedAt ? 'Archived' : 'Archive client'}</h2>
             <p className="mt-1 text-sm text-fg-2">{c.archivedAt ? `Archived ${fmtAgo(c.archivedAt)}. Restore it to add new projects again.` : 'Hide this client from lists. Projects, videos and posts are kept.'}</p>
@@ -286,7 +294,10 @@ function BrandPreview({ kit, name }: { kit: KitForm; name: string }) {
       <div className="relative aspect-[9/16] overflow-hidden rounded-[18px] border-[5px] border-[#1d1d21] shadow-xl" style={{ background: bg }}>
         <div className="absolute inset-x-0 top-0 h-1/2 opacity-40" style={{ background: `radial-gradient(circle at 30% 30%, ${accent}, transparent 70%)` }} />
         <div className="absolute left-3 top-3 flex items-center gap-1.5">
-          <span className="grid h-5 w-5 place-items-center rounded-full text-[8px] font-bold" style={{ background: accent, color: bg }}>{name.slice(0, 1).toUpperCase()}</span>
+          {kit.logoAssetId
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={`/api/v1/media/${kit.logoAssetId}/file`} alt="" className="h-5 max-w-12 object-contain" />
+            : <span className="grid h-5 w-5 place-items-center rounded-full text-[8px] font-bold" style={{ background: accent, color: bg }}>{name.slice(0, 1).toUpperCase()}</span>}
           <span className="text-[9px] font-semibold" style={{ color: primary }}>{name}</span>
         </div>
         <div className="absolute inset-x-3 bottom-14 space-y-1.5">
@@ -298,5 +309,24 @@ function BrandPreview({ kit, name }: { kit: KitForm; name: string }) {
       </div>
       <figcaption className="mt-2 text-center text-xs text-fg-3">Live preview</figcaption>
     </figure>
+  );
+}
+
+/** FR-NIC-02: the client's locked niche (set from Niche Discovery). While locked, runs skip Niche Discovery. */
+function NicheLockCard({ clientId }: { clientId: string }) {
+  const { lock, set } = useNicheLock(clientId);
+  return (
+    <Card className="p-5" data-testid="niche-lock">
+      <h2 className="flex items-center gap-2 font-semibold tracking-tight"><Icon name="lock" className="h-4 w-4 text-fg-3" />Niche</h2>
+      {lock ? (
+        <>
+          <p className="mt-1 text-sm text-fg-2">Locked to <b className="font-medium text-fg">{lock.title}</b>{lock.audience ? <> · for {lock.audience}</> : null}. New runs skip Niche Discovery and write for this niche.</p>
+          <ErrorBanner error={set.error} />
+          <Button variant="secondary" className="mt-3" onClick={() => set.mutate(null)} disabled={set.isPending}>{set.isPending ? 'Unlocking…' : 'Unlock niche'}</Button>
+        </>
+      ) : (
+        <p className="mt-1 text-sm text-fg-2">Not locked: every run starts with Niche Discovery. To keep this client on one niche, open a project’s Niche Discovery and choose <b className="font-medium text-fg">Lock</b> on a niche.</p>
+      )}
+    </Card>
   );
 }

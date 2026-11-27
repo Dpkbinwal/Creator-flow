@@ -1,6 +1,6 @@
 import { readFileSync } from 'fs';
 import path from 'path';
-import { aiSimulation, config, cookieSecure, internalApprovalAllowed, publishSimulation, webPublicUrl } from './config';
+import { aiSimulation, config, cookieSecure, internalApprovalAllowed, motionPreviewOrigin, publishSimulation, webPublicUrl } from './config';
 
 export interface ConfigCheck { key: string; label: string; ok: boolean; detail: string }
 
@@ -14,6 +14,20 @@ const strong = (s: string | null | undefined) => !!s && s.length >= 16 && !WEAK.
  * production while any of these fail; the Launch page shows the same list in every environment.
  * `ALLOW_SIMULATION_IN_PRODUCTION=true` is for a staging stack only: it lets simulated AI / platforms run there.
  */
+/**
+ * FR-MOT-04: Motion previews are AI-written HTML. They must load from a host of their own: the app's hostnames carry
+ * the session cookie (cookies ignore ports), so the same hostname on another port is not enough. HTTPS too.
+ */
+export function previewOriginCheck(preview = motionPreviewOrigin, appOrigins = [webPublicUrl, ...config.WEB_ORIGINS.split(',')]): ConfigCheck {
+  const p = parse(preview);
+  const appHosts = new Set(appOrigins.map((o) => parse(o.trim())?.hostname).filter(Boolean));
+  const ok = !!p && p.protocol === 'https:' && !appHosts.has(p.hostname);
+  return {
+    key: 'preview_origin', label: 'Motion preview origin', ok,
+    detail: `Motion previews load from ${preview}: it must be https and a hostname other than the app's (${[...appHosts].join(', ')}). Set MOTION_PREVIEW_ORIGIN`,
+  };
+}
+
 export function productionChecks(): ConfigCheck[] {
   const db = parse(config.DATABASE_URL);
   const redis = parse(config.REDIS_URL);
@@ -29,6 +43,7 @@ export function productionChecks(): ConfigCheck[] {
       key: 'simulation', label: 'Real providers', ok: sims.length === 0 || allowSim,
       detail: sims.length ? `Simulated: ${sims.join(', ')}${allowSim ? ' (allowed: staging)' : ''}. Set AI_SIMULATE=false / PUBLISH_SIMULATE=false with real keys` : 'AI and publishing use real providers',
     },
+    previewOriginCheck(),
   ];
 }
 
