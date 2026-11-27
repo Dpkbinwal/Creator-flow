@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
-  CAPABILITY_LABEL, NODE_CAPABILITY, nodeDef, PermanentError, PROVIDERS, providerDef, StepError, tierAllowed, TransientError,
+  CAPABILITY_LABEL, languageDef, NODE_CAPABILITY, nodeDef, PermanentError, PROVIDERS, providerDef, StepError, tierAllowed, TransientError,
   type AiProviderView, type Capability, type HealthStatus, type KeyTestResult, type NodeId, type ProviderDef, type SimFault,
 } from '@cf/shared';
 import { aiSimulation, config, localGpu } from '../../../platform/config';
@@ -138,6 +138,9 @@ export class AiGatewayService {
       const def = OverridesService.apply(catalogDef, overrides.get(id));
       if (!tierAllowed(def.tier, route.mode)) { skipped.push(`${def.label}: not allowed in this mode`); continue; }
       if (project?.noFreeTiers && def.tier === 'cloud_free') { skipped.push(`${def.label}: free tiers are off for this project`); continue; }
+      // FR-SCR-02: a voice/alignment engine that does not speak this language is skipped (not a failure).
+      const lang = request.kind === 'speech' || request.kind === 'transcribe' ? request.language : null;
+      if (lang && def.languages && !def.languages.includes(lang)) { skipped.push(`${def.label}: does not speak ${languageDef(lang).label}`); continue; }
       const avail = await this.availability(ws, def);
       if (!avail.ok) {
         skipped.push(`${def.label}: ${avail.reason}`);

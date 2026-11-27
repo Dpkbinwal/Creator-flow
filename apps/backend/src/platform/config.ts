@@ -138,6 +138,17 @@ const schema = z.object({
   YOUTUBE_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   YOUTUBE_DATA_BASE_URL: z.string().url().default('https://www.googleapis.com/youtube/v3'),
   YOUTUBE_DAILY_UPLOADS: z.coerce.number().int().positive().default(6),
+  // G4 (docs/22): real Instagram and Facebook Page publishing through one Meta app (Facebook Login, META_APP_ID +
+  // META_APP_SECRET); Threads has its own app id/secret in the same Meta app. Each platform goes live only when its
+  // credentials are set.
+  META_APP_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v21.0'),
+  META_GRAPH_BASE: z.string().url().default('https://graph.facebook.com'),
+  META_FB_DAILY_REELS: z.coerce.number().int().positive().default(30), // Page Reels per 24 h (Meta has no API to read it)
+  THREADS_APP_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  THREADS_APP_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
+  THREADS_GRAPH_BASE: z.string().url().default('https://graph.threads.net'),
+  THREADS_VIDEO_URL_TTL_S: z.coerce.number().int().positive().default(3600), // how long Threads may take to fetch the file
   // Retention (ADR-010): deleted workspaces are purged after this many days; the purge check runs this often.
   WORKSPACE_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
   PURGE_TICK_MS: z.coerce.number().int().positive().default(6 * 3_600_000),
@@ -180,6 +191,9 @@ export const platformTotpRequired = (config.PLATFORM_TOTP ?? (config.NODE_ENV ==
 export const platformAdminIps = (config.PLATFORM_ADMIN_IPS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 /** Real YouTube is on when its OAuth client is configured; other platforms stay simulated until their adapters exist. */
 export const youtubeLive = !!(config.YOUTUBE_CLIENT_ID && config.YOUTUBE_CLIENT_SECRET);
+/** G4: Instagram and Facebook Pages share one Meta app (Facebook Login). */
+export const metaLive = !!(config.META_APP_ID && config.META_APP_SECRET);
+export const threadsLive = !!(config.THREADS_APP_ID && config.THREADS_APP_SECRET);
 export const publishSimulation = config.PUBLISH_SIMULATE ? config.PUBLISH_SIMULATE === 'true' : config.NODE_ENV !== 'production';
 export const emailMode: 'smtp' | 'simulated' = config.RESEND_API_KEY ? 'smtp' : 'simulated';
 export const telegramMode: 'bot' | 'simulated' = config.TELEGRAM_BOT_TOKEN ? 'bot' : 'simulated';

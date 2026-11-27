@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { SocialAccount } from '@prisma/client';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { PLATFORM_RULES, SOCIAL_PLATFORMS, type AccountStatus, type DataDeletionStatus, type SocialAccountView, type SocialPlatform } from '@cf/shared';
-import { config, publishSimulation, webPublicUrl, youtubeLive } from '../../../platform/config';
+import { config, metaLive, publishSimulation, threadsLive, webPublicUrl, youtubeLive } from '../../../platform/config';
 import { decryptSecret, encryptSecret, randomToken } from '../../../platform/crypto';
 import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
@@ -13,6 +13,10 @@ import { EntitlementsService } from '../../billing/public/entitlements';
 import type { AuthContext } from '../../auth/public';
 import { SimulatedPlatform, type AccountRef, type PlatformAdapter, type SimConfig, type Tokens } from './platforms';
 import { YouTubeAdapter } from './youtube';
+import { FacebookAdapter } from './facebook';
+import { InstagramAdapter } from './instagram';
+import { ThreadsAdapter } from './threads';
+import { MediaService } from '../../media/public';
 
 const OAUTH_TTL_S = 600;
 const EXPIRING_MS = 7 * 86_400_000; // "expiring" when the token (or refresh grant) ends within a week
@@ -31,13 +35,28 @@ export class AccountsService {
     private readonly realtime: RealtimePublisher,
     private readonly audit: AuditService,
     private readonly entitlements: EntitlementsService,
+    private readonly media: MediaService,
   ) {
     const base = `${webPublicUrl}/api/v1`;
+    const callback = (p: SocialPlatform) => `${base}/social-accounts/callback/${p}`;
     this.simulatedAdapters = Object.fromEntries(SOCIAL_PLATFORMS.map((p) => [p, new SimulatedPlatform(p, prisma, base)])) as unknown as Record<SocialPlatform, PlatformAdapter>;
     if (youtubeLive) {
       this.live.youtube = new YouTubeAdapter(
-        { clientId: config.YOUTUBE_CLIENT_ID!, clientSecret: config.YOUTUBE_CLIENT_SECRET!, redirectUri: `${base}/social-accounts/callback/youtube`, dailyUploads: config.YOUTUBE_DAILY_UPLOADS },
+        { clientId: config.YOUTUBE_CLIENT_ID!, clientSecret: config.YOUTUBE_CLIENT_SECRET!, redirectUri: callback('youtube'), dailyUploads: config.YOUTUBE_DAILY_UPLOADS },
         prisma,
+      );
+    }
+    // G4: Instagram and Facebook Pages share one Meta app (Facebook Login); Threads has its own app id.
+    if (metaLive) {
+      const meta = { appId: config.META_APP_ID!, appSecret: config.META_APP_SECRET!, version: config.META_GRAPH_VERSION, graphBase: config.META_GRAPH_BASE };
+      this.live.instagram = new InstagramAdapter({ ...meta, redirectUri: callback('instagram') });
+      this.live.facebook = new FacebookAdapter({ ...meta, redirectUri: callback('facebook'), dailyReels: config.META_FB_DAILY_REELS }, prisma);
+    }
+    if (threadsLive) {
+      // Threads downloads the approved file itself: a signed URL valid long enough for it to fetch (storage must be public).
+      this.live.threads = new ThreadsAdapter(
+        { appId: config.THREADS_APP_ID!, appSecret: config.THREADS_APP_SECRET!, redirectUri: callback('threads'), graphBase: config.THREADS_GRAPH_BASE },
+        (assetId) => this.media.signedUrl(assetId, config.THREADS_VIDEO_URL_TTL_S),
       );
     }
   }
@@ -100,7 +119,8 @@ export class AccountsService {
     const state = randomToken(24);
     await this.redis.set(`cf:oauth:${state}`, JSON.stringify({ workspaceId: a.workspaceId, userId: a.userId, clientId, platform, returnTo: back }), 'EX', OAUTH_TTL_S);
     const live = this.live[platform];
-    if (live instanceof YouTubeAdapter) return live.authorizeUrl(state); // Google's own screen: the person picks the account
+    // The platform's own screen (Google, Facebook, Threads): the person picks the account there.
+    if (live?.authorizeUrl) return live.authorizeUrl(state);
     if (!publishSimulation) throw new AppError(400, 'DEPENDENCY_UNAVAILABLE', `Live ${PLATFORM_RULES[platform].name} publishing needs the platform's app credentials, which are not set up yet.`);
     return `/api/v1/social-accounts/sim-consent/${platform}?state=${state}`;
   }

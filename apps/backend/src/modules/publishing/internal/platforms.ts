@@ -28,7 +28,10 @@ export interface PlatformAdapter {
   startUpload(account: AccountRef, input: UploadInput): Promise<Handle>;
   upload(account: AccountRef, handle: Handle, input: UploadInput): Promise<void>;
   status(account: AccountRef, handle: Handle): Promise<{ status: RemoteStatus; externalId: string | null }>;
-  publish(account: AccountRef, handle: Handle, opts: { timeoutAfterAccept?: boolean }): Promise<{ externalId: string }>;
+  /** `post.caption` (with the hidden tag) for platforms that take the text at publish time (Facebook Reels). */
+  publish(account: AccountRef, handle: Handle, opts: { timeoutAfterAccept?: boolean }, post?: Pick<UploadInput, 'caption'>): Promise<{ externalId: string }>;
+  /** The platform's own consent screen (live adapters). Absent = the simulated consent page. */
+  authorizeUrl?(state: string): string;
   findByTag(account: AccountRef, tag: string): Promise<string | null>;
   permalink(externalId: string): string;
   /** Lifetime totals of a live post as of the end of a UTC day (or now, for today). null = the post is gone. */

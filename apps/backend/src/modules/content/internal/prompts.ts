@@ -4,8 +4,8 @@
 import { createHash } from 'crypto';
 import type { z } from 'zod';
 import {
-  CAMERAS, estimateSpeechMs, IDEA_FORMATS, IdeaSet, MOVEMENTS, NicheSet, ScriptBody, StoryboardBody, StoryScene, TRANSITIONS,
-  type Idea, type NicheItem,
+  CAMERAS, estimateSpeechMs, IDEA_FORMATS, IdeaSet, languageDef, MOVEMENTS, NicheSet, ScriptBody, StoryboardBody, StoryScene, TRANSITIONS,
+  type Idea, type NicheItem, type ScriptLanguage,
 } from '@cf/shared';
 
 export interface Prompt<I, O> {
@@ -164,7 +164,7 @@ export function trendSignals(niche: string): TrendSignal[] {
 // ───────────────────────── script ─────────────────────────
 
 export interface ScriptInput {
-  topic: string; angle: string | null; niche: string | null; targetMs: number; language: 'en' | 'hi'; tone: string | null;
+  topic: string; angle: string | null; niche: string | null; targetMs: number; language: ScriptLanguage; tone: string | null;
   bannedWords: string[]; guidance: string | null; seed: string;
   /** docs/23: the project brief the video is made for. */
   brief?: string | null;
@@ -203,7 +203,7 @@ export const scriptPrompt: Prompt<ScriptInput, ScriptBody> = {
   render: (i) => [
     `Topic: ${i.topic}`, i.angle ? `Angle: ${i.angle}` : '', i.niche ? `Niche: ${i.niche}` : '',
     i.brief ? `Project brief (the video is for this brand and offer):\n<brief>${fenceUntrusted(i.brief)}</brief>` : '',
-    `Language: ${i.language === 'hi' ? 'Hindi' : 'English'}`, `Target spoken length: ${Math.round(i.targetMs / 1000)} seconds (±10%)`,
+    `Language: ${languageDef(i.language).label} (write every narration and caption in this language)`, `Target spoken length: ${Math.round(i.targetMs / 1000)} seconds (±10%)`,
     `Brand tone: ${i.tone ?? 'friendly, clear'}`, i.bannedWords.length ? `Never use these words: ${i.bannedWords.join(', ')}` : '',
     i.guidance ? `Guidance from the team: ${i.guidance}` : '',
     'Return {title, hook, body, cta, scenes:[{sceneNo, text (narration), caption (≤ 60 chars)}]}. Scene 1 starts with the hook; the last scene ends with the CTA; scenes together are the full narration.',
@@ -211,7 +211,7 @@ export const scriptPrompt: Prompt<ScriptInput, ScriptBody> = {
   simulate: (i) => {
     const r = rng(`script|${i.seed}|${i.topic}|${i.guidance ?? ''}|${i.language}`);
     const hi = i.language === 'hi';
-    const wps = hi ? 2.2 : 2.5;
+    const wps = languageDef(i.language).wordsPerSecond; // the simulator writes English text for languages other than Hindi
     const sceneCount = Math.max(3, Math.min(12, Math.round(i.targetMs / 7500)));
     const totalWords = Math.round((i.targetMs / 1000) * wps);
     const topic = clip(i.topic.replace(/\s+/g, ' ').trim(), 60);

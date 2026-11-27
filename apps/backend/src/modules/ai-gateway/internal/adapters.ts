@@ -28,7 +28,7 @@ export interface ImageInput {
   reference?: Buffer;
 }
 /** Word timings for a known script (alignment, not recognition: captions keep the script words; spike S6). */
-export interface TranscribeInput { wav: Buffer; text: string; language: 'en' | 'hi'; durationMs: number }
+export interface TranscribeInput { wav: Buffer; text: string; language: string; durationMs: number }
 /** Image-to-video for one scene (Premium). The production step conforms the result to the scene's size and length. */
 export interface VideoInput { png: Buffer; prompt: string; durationMs: number; width: number; height: number; fps: number; seed: string }
 

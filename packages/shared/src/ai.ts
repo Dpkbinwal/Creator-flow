@@ -46,6 +46,8 @@ export interface ProviderDef {
   speed: number;
   /** Key format hint shown in the UI; cloud providers only. */
   keyHint?: string;
+  /** FR-SCR-02: languages it can voice/align; absent = every script language. The router skips it for others. */
+  languages?: readonly string[];
 }
 
 // docs/10 §2. Claude model ids per docs/10 §6. Verify prices against each vendor before go-live.
@@ -62,7 +64,7 @@ export const PROVIDERS: ProviderDef[] = [
   { id: 'cloudflare-flux', label: 'Cloudflare Workers AI · FLUX schnell', vendor: 'Cloudflare', model: '@cf/black-forest-labs/flux-1-schnell', capabilities: ['image'], tier: 'cloud_free', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 230 }, speed: 1, keyHint: '<account id>:<API token>' },
   { id: 'fal-flux', label: 'fal · FLUX schnell', vendor: 'fal.ai', model: 'fal-ai/flux/schnell', capabilities: ['image'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_image', usd: 0.003 }, limits: {}, speed: 0.6, keyHint: 'fal key' },
   // voice
-  { id: 'kokoro', label: 'Kokoro-82M', vendor: 'Kokoro (local, CPU)', model: 'kokoro-82m', capabilities: ['speech'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.5 },
+  { id: 'kokoro', label: 'Kokoro-82M', vendor: 'Kokoro (local, CPU)', model: 'kokoro-82m', capabilities: ['speech'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.5, languages: ['en', 'hi'] },
   { id: 'gemini-tts', label: 'Gemini TTS', vendor: 'Google AI Studio', model: 'gemini-tts', capabilities: ['speech'], tier: 'cloud_free', licence: { name: 'Google API terms', commercial: true }, price: { kind: 'free' }, limits: { rpd: 100 }, speed: 0.8, keyHint: 'AIza…' },
   { id: 'google-tts', label: 'Google Cloud TTS', vendor: 'Google Cloud', model: 'standard', capabilities: ['speech'], tier: 'cloud_paid', licence: { name: 'Google Cloud terms', commercial: true }, price: { kind: 'per_1k_chars', usd: 0.004 }, limits: {}, speed: 0.6, keyHint: 'service-account key' },
   { id: 'elevenlabs', label: 'ElevenLabs multilingual v2', vendor: 'ElevenLabs', model: 'eleven_multilingual_v2', capabilities: ['speech'], tier: 'cloud_paid', licence: { name: 'ElevenLabs commercial plan', commercial: true }, price: { kind: 'per_1k_chars', usd: 0.15 }, limits: {}, speed: 0.9, keyHint: 'sk_…' },

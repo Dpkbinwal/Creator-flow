@@ -7,11 +7,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
-import { estimateSpeechMs, SaveScriptBody, SCRIPT_LANGUAGES } from '@cf/shared';
-import { cx, DurationMeter, Note, NotGenerated, RegenerateButton, Segmented, SimulatedHint, Skeleton } from '../../../../../../components/content';
+import { estimateSpeechMs, languageDef, SaveScriptBody, SCRIPT_LANGUAGES } from '@cf/shared';
+import { cx, DurationMeter, Note, NotGenerated, RegenerateButton, SimulatedHint, Skeleton } from '../../../../../../components/content';
 import { Icon } from '../../../../../../components/icons';
 import { bannedIn, bannedRegex, CompareDialog, Counter, HighlightArea, type CompareSide, type ScriptDraft } from '../../../../../../components/script';
-import { Badge, Button, Card, ErrorBanner, Input, PageHeader } from '../../../../../../components/ui';
+import { Badge, Button, Card, ErrorBanner, Input, PageHeader, Select } from '../../../../../../components/ui';
 import { api, ApiError, type BrandKit, type ScriptView } from '../../../../../../lib/api';
 import {
   ck, countWords, fmtClock, fmtSec, fmtWhen, scriptLangOf, useProject, useRunFor, useScripts, useSimulation, useUnsavedGuard, type ScriptLang,
@@ -163,7 +163,7 @@ export default function ScriptStudio() {
       subtitle="Edit the hook, body, call to action and every scene. Each save is a new version you can compare and restore."
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Segmented label="Script language" options={SCRIPT_LANGUAGES} value={lang} onChange={switchLang} />
+          <Select aria-label="Script language" value={lang} onChange={(e) => switchLang(e.target.value as ScriptLang)} className="h-9 w-auto">{SCRIPT_LANGUAGES.map((l) => <option key={l.id} value={l.id}>{l.label}{l.local ? '' : ' (cloud voice)'}</option>)}</Select>
           {current && <RegenerateButton projectId={id} node="script" run={run} label="Regenerate" what="the script" examples="e.g. Make the hook punchier; mention the free checklist in the CTA." />}
         </div>
       }
@@ -292,7 +292,7 @@ export default function ScriptStudio() {
               <Check ok={!est.found.length} label={est.found.length ? `${est.found.length} banned word${est.found.length === 1 ? '' : 's'}` : 'No banned words'} />
               {issues > 0 && <Check ok={false} label={`${issues} field${issues === 1 ? '' : 's'} need${issues === 1 ? 's' : ''} fixing before saving`} />}
             </ul>
-            <p className="text-xs text-fg-3">Length is estimated at {lang === 'hi' ? '2.2' : '2.5'} words per second. The voice step measures the real length.</p>
+            <p className="text-xs text-fg-3">Length is estimated at {languageDef(lang).wordsPerSecond} words per second. The voice step measures the real length.</p>
           </Card>
 
           <Card>

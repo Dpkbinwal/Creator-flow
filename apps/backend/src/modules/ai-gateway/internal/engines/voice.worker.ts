@@ -6,10 +6,10 @@
 import { parentPort, workerData } from 'node:worker_threads';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-type Lang = 'en' | 'hi';
+type Lang = string; // a script language id (packages/shared SCRIPT_LANGUAGES)
 type Req =
   | { id: number; op: 'synth'; chunks: string[]; voice: string; speed: number; language: Lang }
-  | { id: number; op: 'asr'; audio: Float32Array; language: Lang };
+  | { id: number; op: 'asr'; audio: Float32Array; language: Lang; whisperLanguage?: string };
 
 const KOKORO_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
 const WHISPER_ID = 'onnx-community/whisper-base_timestamped';
@@ -190,7 +190,7 @@ async function transcribe(req: Extract<Req, { op: 'asr' }>) {
   // looks collapsed (many words sharing one timestamp), retry once with smaller windows.
   const run = async (chunk_length_s: number, stride_length_s: number) => {
     await checkpoint(req.id);
-    const res = await pipe(req.audio, { return_timestamps: 'word', chunk_length_s, stride_length_s, language: req.language === 'hi' ? 'hindi' : 'english', task: 'transcribe' });
+    const res = await pipe(req.audio, { return_timestamps: 'word', chunk_length_s, stride_length_s, language: req.whisperLanguage ?? (req.language === 'hi' ? 'hindi' : 'english'), task: 'transcribe' });
     const chunks = ((res?.chunks ?? []) as { text: string; timestamp: [number, number | null] }[]).map((c) => ({
       text: String(c.text ?? ''),
       timestamp: [Number(c.timestamp?.[0]), c.timestamp?.[1] == null ? null : Number(c.timestamp[1])] as [number, number | null],

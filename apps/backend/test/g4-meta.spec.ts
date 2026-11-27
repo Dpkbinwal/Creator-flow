@@ -151,7 +151,7 @@ describe('Facebook Page (Reels via video_reels)', () => {
     expect(h).toEqual({ uploadUri: 'https://rupload.facebook.com/video-upload/v21.0/vid-3', containerId: 'vid-3' });
     await fb.upload(acc, h, input);
     expect(fake.requests.find((x) => x.url.host === 'rupload.facebook.com')!.headers.authorization).toBe('OAuth page-tok');
-    expect((await fb.status(acc, h)).status).toBe('processing');
+    expect((await fb.status(acc, h)).status).toBe('ready'); // uploaded: ready to finish (processing starts after it)
     expect(await fb.publish(acc, h, {})).toEqual({ externalId: 'vid-3' });
     expect(fake.requests.find((x) => x.form.upload_phase === 'finish')!.form).toMatchObject({ video_id: 'vid-3', video_state: 'PUBLISHED', description: input.caption });
     expect(await fb.status(acc, h)).toEqual({ status: 'published', externalId: 'vid-3' });

@@ -5,7 +5,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { defaultVoice, VOICES } from '@cf/shared';
+import { defaultVoice, LOCAL_VOICE_LANGUAGES, SCRIPT_LANGUAGES, VOICES } from '@cf/shared';
 import { cx, Facts, Note, NotGenerated, RegenerateButton, Skeleton } from '../../../../../../components/content';
 import { Icon } from '../../../../../../components/icons';
 import { TrackPlayer } from '../../../../../../components/voice';
@@ -14,7 +14,7 @@ import { api, type VoiceDef, type VoicePreview } from '../../../../../../lib/api
 import { fmtSec, fmtWhen, scriptLangOf, useProject, useRunFor, useScripts, useUnsavedGuard, useVoiceTrack } from '../../../../../../lib/content';
 import { useScope } from '../../../../../../lib/video-scope';
 
-const LANG_NAME: Record<string, string> = { en: 'English', hi: 'Hindi' };
+const LANG_NAME: Record<string, string> = Object.fromEntries(SCRIPT_LANGUAGES.map((l) => [l.id, l.label]));
 const SAMPLE = 'Hi! This is how the narration for your next video will sound.';
 
 export default function VoiceStudio() {
@@ -45,11 +45,14 @@ export default function VoiceStudio() {
   useUnsavedGuard(dirty, 'The voice you picked is not saved as the project voice. Leave anyway?');
   const def = list.find((x) => x.id === v);
 
-  // Group by language + accent, the project language first.
+  // Group by language + accent: the project language's own voices first, then the cloud voices (first when the
+  // language has no local voice, FR-SCR-02), then the rest.
   const groups = useMemo(() => {
     const m = new Map<string, VoiceDef[]>();
-    for (const x of [...list].sort((a, b) => Number(b.language === lang) - Number(a.language === lang))) {
-      const k = x.language === 'hi' ? 'Hindi' : `${LANG_NAME[x.language] ?? x.language} · ${x.accent}`;
+    const localLang = LOCAL_VOICE_LANGUAGES.includes(lang);
+    const rank = (x: VoiceDef) => (x.language === lang ? 0 : x.language === 'multi' ? (localLang ? 1 : 0) : 2);
+    for (const x of [...list].sort((a, b) => rank(a) - rank(b))) {
+      const k = x.language === 'multi' ? 'Cloud voices · any language' : x.language === 'hi' ? 'Hindi' : `${LANG_NAME[x.language] ?? x.language} · ${x.accent}`;
       m.set(k, [...(m.get(k) ?? []), x]);
     }
     return [...m.entries()];
@@ -113,7 +116,8 @@ export default function VoiceStudio() {
                   </div>
                 ))}
               </div>
-              {def && def.language !== lang && <p className="mt-2 text-sm text-warn">{def.label} is a {LANG_NAME[def.language] ?? def.language} voice, but this project is in {LANG_NAME[lang]}.</p>}
+              {def && def.language !== lang && def.language !== 'multi' && <p className="mt-2 text-sm text-warn">{def.label} is a {LANG_NAME[def.language] ?? def.language} voice, but this project is in {LANG_NAME[lang] ?? lang}. Choose one of its voices or a cloud voice.</p>}
+              {!LOCAL_VOICE_LANGUAGES.includes(lang) && <p className="mt-2 text-sm text-fg-3">{LANG_NAME[lang] ?? lang} is voiced in the cloud (Gemini TTS). The local engine speaks English and Hindi only.</p>}
             </fieldset>
 
             <label className="block">

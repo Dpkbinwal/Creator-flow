@@ -2,6 +2,7 @@
 // A Project holds many Videos; a PostingSchedule turns time slots into videos ahead of time.
 import { z } from 'zod';
 import { SOCIAL_PLATFORMS } from './publishing';
+import { SCRIPT_LANGUAGE_IDS, type ScriptLanguage } from './content';
 
 /**
  * planned → producing → in_review → approved → scheduled → published.
@@ -186,7 +187,7 @@ const VideoOverrides = z.object({
   topic: z.string().trim().min(3).max(300).nullish(),
   targetSeconds: z.number().int().min(15).max(180).nullish(),
   videoMode: z.enum(VIDEO_MODES).nullish(),
-  language: z.enum(['en', 'hi']).nullish(),
+  language: z.enum(SCRIPT_LANGUAGE_IDS).nullish(),
   voice: z.string().min(1).max(60).nullish(),
   voiceSpeed: z.number().min(0.5).max(2).nullish(),
   platforms: z.array(z.enum(SOCIAL_PLATFORMS)).max(4).optional(),
@@ -322,7 +323,7 @@ export interface VideoSummary {
 /** Effective settings (own value, else the project's) plus which ones the video overrides. */
 export interface VideoDetail extends VideoSummary {
   version: number;
-  settings: { topic: string | null; language: 'en' | 'hi'; targetSeconds: number; videoMode: (typeof VIDEO_MODES)[number]; voice: string | null; voiceSpeed: number; platforms: (typeof SOCIAL_PLATFORMS)[number][]; publishAt: string | null };
+  settings: { topic: string | null; language: ScriptLanguage; targetSeconds: number; videoMode: (typeof VIDEO_MODES)[number]; voice: string | null; voiceSpeed: number; platforms: (typeof SOCIAL_PLATFORMS)[number][]; publishAt: string | null };
   overrides: string[];
   projectTitle: string;
   latestRun: { id: string; status: string; startedAt: string } | null;

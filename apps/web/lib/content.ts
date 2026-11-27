@@ -1,7 +1,7 @@
 'use client';
 // Data layer for the project content area (Phase 4: niche, research, script, storyboard, voice).
 // Every page reads the same cached queries, so the tab dots, the pages and the Automation Studio agree.
-import { resolveEnabledNodes, VIDEO_MODES, type TemplateKey, type VideoMode } from '@cf/shared';
+import { isScriptLanguage, resolveEnabledNodes, VIDEO_MODES, type ScriptLanguage, type TemplateKey, type VideoMode } from '@cf/shared';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
@@ -16,7 +16,8 @@ import { useScope } from './video-scope';
 
 export const CONTENT_NODES = ['niche', 'research', 'script', 'story', 'voice', 'video'] as const;
 export type ContentNode = (typeof CONTENT_NODES)[number];
-export type ScriptLang = 'en' | 'hi';
+/** FR-SCR-02: any script language (packages/shared SCRIPT_LANGUAGES). */
+export type ScriptLang = ScriptLanguage;
 
 const ACTIVE = ['running', 'paused', 'waiting'];
 export const BUSY_STEP = ['running', 'queued', 'failed_retryable'];
@@ -38,7 +39,10 @@ export const ck = {
 // ───────── queries ─────────
 export const useProject = (id: string) => useQuery({ queryKey: ['project', id], queryFn: () => api<Project>(`/projects/${id}`) });
 
-export const scriptLangOf = (p?: Project | null): ScriptLang => (p?.language?.toLowerCase().startsWith('hi') ? 'hi' : 'en');
+export const scriptLangOf = (p?: Project | null): ScriptLang => {
+  const l = p?.language?.toLowerCase() ?? 'en';
+  return isScriptLanguage(l) ? l : l.startsWith('hi') ? 'hi' : 'en';
+};
 
 export function useNiches(projectId: string, version?: number | null) {
   return useQuery({

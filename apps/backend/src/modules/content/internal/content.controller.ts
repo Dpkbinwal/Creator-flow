@@ -1,13 +1,13 @@
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { z } from 'zod';
-import { PatchSceneBody, ProjectVoiceBody, RegenerateSceneBody, SaveScriptBody, VoicePreviewBody, VOICES } from '@cf/shared';
+import { PatchSceneBody, ProjectVoiceBody, RegenerateSceneBody, SaveScriptBody, SCRIPT_LANGUAGE_IDS, VoicePreviewBody, VOICES } from '@cf/shared';
 import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth } from '../../auth/public';
 import { ContentService, type VideoRef } from './content.service';
 
-const Lang = z.object({ language: z.enum(['en', 'hi']).optional() });
+const Lang = z.object({ language: z.enum(SCRIPT_LANGUAGE_IDS).optional() });
 const VersionQuery = z.object({ version: z.coerce.number().int().min(1).optional() });
-const RestoreBody = z.object({ language: z.enum(['en', 'hi']) }).strict();
+const RestoreBody = z.object({ language: z.enum(SCRIPT_LANGUAGE_IDS) }).strict();
 
 /**
  * Content API (docs/09 §2.4). Any workspace member may read and edit content; isolation is per workspace.

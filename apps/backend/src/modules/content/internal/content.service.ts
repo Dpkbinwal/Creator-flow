@@ -3,7 +3,7 @@ import { Prisma, type Scene, type Script } from '@prisma/client';
 import { createHash } from 'crypto';
 import type { z } from 'zod';
 import {
-  BadOutputError, estimateSpeechMs, providerDef, StepError, VOICES, type BacklogIdea, type VideoStatus,
+  BadOutputError, estimateSpeechMs, isScriptLanguage, providerDef, StepError, VOICES, type BacklogIdea, type ScriptLanguage, type VideoStatus,
   type IdeasView, type NichesView, type PatchSceneBody, type SaveScriptBody, type ScriptsView, type ScriptView, type StoryboardView, type VoicePreview, type VoiceView,
 } from '@cf/shared';
 import { aiSimulation } from '../../../platform/config';
@@ -387,10 +387,12 @@ export class ContentService {
   /** A short sample with the project's speech route (FR-VO-01). Same text + voice + speed reuses the stored sample. */
   async preview(a: AuthContext, ref: VideoRef, voice: string, speed: number, text: string): Promise<VoicePreview> {
     const { project: p } = await this.scope(a, ref);
-    const language = VOICES.find((v) => v.id === voice)?.language ?? 'en';
+    // A local voice speaks its own language; a cloud voice (FR-SCR-02) speaks the project's.
+    const own = VOICES.find((v) => v.id === voice)?.language ?? 'en';
+    const language: ScriptLanguage = own !== 'multi' ? own : isScriptLanguage(p.language) ? p.language : 'en';
     // v2: samples made before simulated cloud voices spoke (quiet tones) are not reused. The simulation mode is part of
     // the key, so a sample made in simulation is never served once real keys are live (and vice versa).
-    const key = `preview@2:${a.workspaceId}:${sha(`${voice}|${speed}|${text}|${aiSimulation ? 'sim' : 'live'}`)}`;
+    const key = `preview@2:${a.workspaceId}:${sha(`${voice}|${speed}|${text}|${language}|${aiSimulation ? 'sim' : 'live'}`)}`;
     const existing = await this.prisma.mediaAsset.findUnique({ where: { idempotencyKey: key } });
     if (existing) {
       const providerId = existing.providerId ?? 'kokoro';

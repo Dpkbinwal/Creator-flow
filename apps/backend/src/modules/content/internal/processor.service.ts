@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, defaultVoice, estimateSpeechMs, NicheSet, nodeDef, VOICES, type NodeId } from '@cf/shared';
+import { BadOutputError, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
 import { AiGateway, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
@@ -166,7 +166,7 @@ export class ContentProcessor {
   }
 
   private async script(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
-    const language = ctx.project.language as 'en' | 'hi';
+    const language: ScriptLanguage = isScriptLanguage(ctx.project.language) ? ctx.project.language : 'en';
     const targetMs = (ctx.runOptions.targetSeconds ?? ctx.project.targetSeconds) * 1000;
     // Input: a topic given for this run wins; else the idea this video uses (from the project's idea backlog); else
     // the video/project topic; else its title.
@@ -241,7 +241,7 @@ export class ContentProcessor {
 
   private async voice(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const script = await this.latestScript(ctx);
-    const language = script.language === 'hi' ? 'hi' : 'en';
+    const language: ScriptLanguage = isScriptLanguage(script.language) ? script.language : 'en';
     const text = (script.scenes as { text: string }[]).map((s) => s.text).join(' ');
     const configured = ctx.project.voice ?? ctx.brand.defaultVoice;
     const voice = configured && VOICES.some((v) => v.id === configured) ? configured : defaultVoice(language);

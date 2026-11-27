@@ -108,8 +108,8 @@ export class FacebookAdapter implements PlatformAdapter {
     if (s.video_status === 'error' || s.processing_phase?.status === 'error' || s.uploading_phase?.status === 'error') return { status: 'failed', externalId: null };
     if (s.publishing_phase?.status === 'complete' && s.publishing_phase.publish_status === 'published') return { status: 'published', externalId: handle.containerId };
     if (s.uploading_phase?.status && s.uploading_phase.status !== 'complete') return { status: 'uploading', externalId: null };
-    if (s.video_status === 'ready') return { status: 'ready', externalId: null };
-    return { status: 'processing', externalId: null };
+    // A Page Reel is processed AFTER "finish" (publish), so a complete upload is ready to finish.
+    return { status: 'ready', externalId: null };
   }
 
   /** `input` (when the publisher passes it) wins over the caption remembered from upload() (lost after a restart). */

@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import type { Capability, GateReason, NodeId } from '@cf/shared';
+import type { Capability, GateReason, NodeId, ScriptLanguage } from '@cf/shared';
 
 export interface SimulateOptions {
   failScene?: { node: 'image' | 'video'; sceneNo: number; kind: 'permanent' | 'transient'; times: number };
@@ -66,8 +66,8 @@ export interface CallScope {
 export type CallRequest =
   /** A structured-output prompt. `simulate` produces the simulated model's answer (raw JSON text). */
   | { kind: 'text'; promptId: string; promptVersion: string; system: string; user: string; maxOutTokens: number; simulate: () => string }
-  | { kind: 'speech'; text: string; voice: string; speed: number; language: 'en' | 'hi' }
-  | { kind: 'transcribe'; wav: Buffer; text: string; language: 'en' | 'hi'; durationMs: number }
+  | { kind: 'speech'; text: string; voice: string; speed: number; language: ScriptLanguage }
+  | { kind: 'transcribe'; wav: Buffer; text: string; language: ScriptLanguage; durationMs: number }
   /** A still per scene (Cheap and Premium modes). Returns a PNG. */
   | { kind: 'image'; prompt: string; caption: string; palette: { bg: string; fg: string; accent: string }; sceneNo: number; seed: string; width: number; height: number;
       /** FR-SB-03: the storyboard's character reference image, for providers that accept an image input. */

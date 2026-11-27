@@ -225,7 +225,9 @@ function NotConnectedRow({ platform, clientId, returnTo, last, mode }: { platfor
           {last ? `${last.displayName}${last.handle ? ` (${last.handle})` : ''} was disconnected. ` : ''}Connect {what} to publish {rules.format}{rules.dailyLimit ? ` · up to ${rules.dailyLimit} posts a day` : ''}.
         </p>
         <p className="mt-0.5 text-xs text-fg-3">
-          {mode === 'live' ? `Opens ${platform === 'youtube' ? 'Google' : rules.name} sign-in: you pick which account or channel to connect.` : mode === 'simulated' ? 'Creates a stand-in test account, not a real one.' : 'Not available: this platform is not set up on the server yet.'}
+          {mode === 'live' ? (platform === 'instagram'
+            ? 'Opens Facebook sign-in: pick the Facebook Page your Instagram professional account is linked to.'
+            : `Opens ${platform === 'youtube' ? 'Google' : rules.name} sign-in: you pick which ${platform === 'facebook' ? 'Page' : 'account or channel'} to connect.`) : mode === 'simulated' ? 'Creates a stand-in test account, not a real one.' : 'Not available: this platform is not set up on the server yet.'}
         </p>
       </div>
       {mode === 'unavailable' ? (

@@ -1,7 +1,7 @@
 // Multi-video projects (docs/23, ADR-013). Every per-video row (run, script, storyboard, voice, media version,
 // approval, post) belongs to one Video; a Video's settings are overrides on top of its Project's defaults.
 import { Prisma, type PrismaClient, type Project, type Video, type VideoStatus } from '@prisma/client';
-import type { SocialPlatform } from '@cf/shared';
+import { isScriptLanguage, type ScriptLanguage, type SocialPlatform } from '@cf/shared';
 import { Errors } from './errors';
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -10,7 +10,7 @@ type Db = PrismaClient | Prisma.TransactionClient;
 export interface VideoSettings {
   title: string;
   topic: string | null;
-  language: 'en' | 'hi';
+  language: ScriptLanguage;
   targetSeconds: number;
   videoMode: Project['videoMode'];
   voice: string | null;
@@ -28,7 +28,7 @@ export function settingsOf(project: Project, video: Video): VideoSettings {
   return {
     title: videoTitle(project, video),
     topic: video.topic ?? project.topic,
-    language: lang === 'hi' ? 'hi' : 'en',
+    language: isScriptLanguage(lang) ? lang : 'en',
     targetSeconds: video.targetSeconds ?? project.targetSeconds,
     videoMode: video.videoMode ?? project.videoMode,
     voice: video.voice ?? project.voice,

@@ -65,9 +65,38 @@ export type StoryScene = z.infer<typeof StoryScene>;
 
 // ───────────────────────── voices ─────────────────────────
 
-export interface VoiceDef { id: string; label: string; language: 'en' | 'hi'; accent: string; gender: 'female' | 'male' }
-/** Kokoro-82M voices (Apache 2.0, runs locally). Cloud TTS voices map onto these ids in simulation. */
+/**
+ * FR-SCR-02: script languages. All use spaces between words (captions align word by word) and scripts the caption
+ * fonts cover (Latin, Devanagari). `local`: the local voice engine (Kokoro) speaks it; other languages are voiced by
+ * cloud TTS (Gemini), and the router skips Kokoro for them. Whisper (local or Groq) aligns every one of them.
+ */
+export const SCRIPT_LANGUAGES = [
+  { id: 'en', label: 'English', whisper: 'english', wordsPerSecond: 2.5, local: true },
+  { id: 'hi', label: 'Hindi', whisper: 'hindi', wordsPerSecond: 2.2, local: true },
+  { id: 'mr', label: 'Marathi', whisper: 'marathi', wordsPerSecond: 2.1, local: false },
+  { id: 'es', label: 'Spanish', whisper: 'spanish', wordsPerSecond: 2.6, local: false },
+  { id: 'fr', label: 'French', whisper: 'french', wordsPerSecond: 2.6, local: false },
+  { id: 'de', label: 'German', whisper: 'german', wordsPerSecond: 2.2, local: false },
+  { id: 'pt', label: 'Portuguese', whisper: 'portuguese', wordsPerSecond: 2.5, local: false },
+  { id: 'it', label: 'Italian', whisper: 'italian', wordsPerSecond: 2.5, local: false },
+  { id: 'id', label: 'Indonesian', whisper: 'indonesian', wordsPerSecond: 2.3, local: false },
+] as const;
+export type ScriptLanguage = (typeof SCRIPT_LANGUAGES)[number]['id'];
+export const SCRIPT_LANGUAGE_IDS = SCRIPT_LANGUAGES.map((l) => l.id) as [ScriptLanguage, ...ScriptLanguage[]];
+export const isScriptLanguage = (x: string): x is ScriptLanguage => (SCRIPT_LANGUAGE_IDS as readonly string[]).includes(x);
+export const languageDef = (id: string) => SCRIPT_LANGUAGES.find((l) => l.id === id) ?? SCRIPT_LANGUAGES[0];
+/** Languages the local voice engine (Kokoro) can speak. */
+export const LOCAL_VOICE_LANGUAGES: readonly string[] = SCRIPT_LANGUAGES.filter((l) => l.local).map((l) => l.id);
+
+/** `multi` = a cloud voice that speaks every script language (Gemini TTS); the local engine never uses it. */
+export interface VoiceDef { id: string; label: string; language: ScriptLanguage | 'multi'; accent: string; gender: 'female' | 'male' }
+/**
+ * Kokoro-82M voices (Apache 2.0, runs locally) for English and Hindi, plus two cloud voices for every language.
+ * In simulation, cloud voices are spoken by the local engine with a Kokoro voice of the same gender.
+ */
 export const VOICES: VoiceDef[] = [
+  { id: 'cloud_f', label: 'Cloud voice (female)', language: 'multi', accent: 'Any language · Gemini TTS', gender: 'female' },
+  { id: 'cloud_m', label: 'Cloud voice (male)', language: 'multi', accent: 'Any language · Gemini TTS', gender: 'male' },
   { id: 'af_heart', label: 'Heart', language: 'en', accent: 'American', gender: 'female' },
   { id: 'af_bella', label: 'Bella', language: 'en', accent: 'American', gender: 'female' },
   { id: 'am_michael', label: 'Michael', language: 'en', accent: 'American', gender: 'male' },
@@ -77,14 +106,15 @@ export const VOICES: VoiceDef[] = [
   { id: 'hf_alpha', label: 'Alpha', language: 'hi', accent: 'Hindi', gender: 'female' },
   { id: 'hm_omega', label: 'Omega', language: 'hi', accent: 'Hindi', gender: 'male' },
 ];
-export const defaultVoice = (language: string) => (language === 'hi' ? 'hf_alpha' : 'af_heart');
-export const SCRIPT_LANGUAGES = [{ id: 'en', label: 'English' }, { id: 'hi', label: 'Hindi' }] as const;
+export const defaultVoice = (language: string) => (language === 'hi' ? 'hf_alpha' : language === 'en' ? 'af_heart' : 'cloud_f');
+/** Voices that can speak `language`: its own local voices plus the cloud voices. */
+export const voicesFor = (language: string) => VOICES.filter((v) => v.language === language || v.language === 'multi');
 
 /**
  * Speaking rate used to estimate length (words per second). A script's estDurationMs is always
  * estimateSpeechMs(all scene narration joined with spaces, language): the scenes are the full spoken text.
  */
-export const WORDS_PER_SECOND: Record<string, number> = { en: 2.5, hi: 2.2 };
+export const WORDS_PER_SECOND: Record<string, number> = Object.fromEntries(SCRIPT_LANGUAGES.map((l) => [l.id, l.wordsPerSecond]));
 export const estimateSpeechMs = (text: string, language = 'en') =>
   Math.round((text.trim().split(/\s+/).filter(Boolean).length / (WORDS_PER_SECOND[language] ?? 2.5)) * 1000);
 
@@ -122,7 +152,7 @@ export interface VoicePreview { audioUrl: string; durationMs: number; providerId
 
 export const SaveScriptBody = z
   .object({
-    language: z.enum(['en', 'hi']),
+    language: z.enum(SCRIPT_LANGUAGE_IDS),
     // Optimistic concurrency: 412 if a newer version exists. 0 = the first script in this language (e.g. a Hindi version).
     basedOnVersion: z.number().int().min(0),
     title: ScriptBody.shape.title,

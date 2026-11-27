@@ -6,10 +6,11 @@ import * as path from 'path';
 import { Worker } from 'worker_threads';
 import { alignScript, frameEnergy, scriptWords, type AsrChunk, type WordTiming } from './align-words';
 import { decodeWav, encodeWav16, parseWav, resampleLinear } from './wav';
+import { languageDef, VOICES, WORDS_PER_SECOND } from '@cf/shared';
 
-export interface SynthInput { text: string; voice: string; speed: number; language: 'en' | 'hi' }
+export interface SynthInput { text: string; voice: string; speed: number; language: string }
 export interface SynthOutput { wav: Buffer; durationMs: number; sampleRate: number }
-export interface AlignInput { wav: Buffer; text: string; language: 'en' | 'hi' }
+export interface AlignInput { wav: Buffer; text: string; language: string }
 export type { WordTiming } from './align-words'; // { w, s, e } seconds; w = the SCRIPT word (with its punctuation)
 export interface AlignOutput { words: WordTiming[] }
 export interface VoiceEngines {
@@ -24,7 +25,19 @@ export { scriptWords } from './align-words';
 export const wavDurationMs = (wav: Buffer) => parseWav(wav).durationMs;
 
 const SAMPLE_RATE = 24_000;
-const WORDS_PER_S = { en: 2.5, hi: 2.2 } as const;
+const WORDS_PER_S: Record<string, number> = WORDS_PER_SECOND;
+
+/**
+ * FR-SCR-02: the Kokoro voice to use. Kokoro voices pass through; a cloud voice ("Cloud voice (female/male)", spoken
+ * by Gemini TTS when live) is spoken locally, in simulation or by Kokoro for English/Hindi, with a Kokoro voice of the
+ * same gender: the Hindi voices for Hindi, the American ones otherwise.
+ */
+export function kokoroVoice(voice: string, language: string): string {
+  const v = VOICES.find((x) => x.id === voice);
+  if (v && v.language !== 'multi') return voice;
+  const male = v?.gender === 'male';
+  return language === 'hi' ? (male ? 'hm_omega' : 'hf_alpha') : male ? 'am_michael' : 'af_heart';
+}
 const VOICE_ID = /^[a-z]{2}_[a-z0-9]+$/; // e.g. af_heart, hm_omega; also guards the voice file path
 
 function abortError(signal: AbortSignal): Error {
@@ -263,7 +276,7 @@ class RealVoice implements VoiceEngines {
       return { wav: encodeWav16(silence, SAMPLE_RATE), durationMs: 300, sampleRate: SAMPLE_RATE };
     }
     const res = await this.client.request<{ sampleRate: number; clips: Float32Array[] }>(
-      { op: 'synth', chunks: chunks.map((c) => c.text), voice: i.voice, speed, language: i.language },
+      { op: 'synth', chunks: chunks.map((c) => c.text), voice: kokoroVoice(i.voice, i.language), speed, language: i.language },
       [],
       signal,
     );
@@ -288,7 +301,7 @@ class RealVoice implements VoiceEngines {
     const energy = frameEnergy(samples, sampleRate);
     const audio = resampleLinear(samples, sampleRate, 16_000);
     const res = await this.client.request<{ chunks: AsrChunk[] }>(
-      { op: 'asr', audio, language: i.language },
+      { op: 'asr', audio, language: i.language, whisperLanguage: languageDef(i.language).whisper },
       [audio.buffer as ArrayBuffer],
       signal,
     );

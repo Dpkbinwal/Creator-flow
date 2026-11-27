@@ -226,7 +226,9 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
       if (st.status !== 'ready') return this.release(p.id, { nextTryAt: new Date(Date.now() + config.PUBLISH_POLL_MS) });
       const timeout = !!sim.timeoutAfterAccept && !sim.timedOut;
       if (timeout) await setSim({ timedOut: true });
-      const res = await adapter.publish(ref, handle(), { timeoutAfterAccept: timeout });
+      // The caption without re-downloading the file (Facebook takes the text when the Reel is published).
+      const caption = `${p.caption}${p.hashtags.length ? `\n\n${p.hashtags.join(' ')}` : ''}\n${attempt.tag}`.trim();
+      const res = await adapter.publish(ref, handle(), { timeoutAfterAccept: timeout }, { caption });
       if (sim.crashAfterAccept && !sim.crashed) {
         await setSim({ crashed: true });
         throw new SimulatedCrash('crash after the platform accepted the post'); // CH-09
