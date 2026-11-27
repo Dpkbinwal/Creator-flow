@@ -1,21 +1,47 @@
 {
-  "$comment": "NFR-SEC-06: reviewed HIGH/CRITICAL advisories in production dependencies that are accepted for now. scripts/check-audit.mjs fails CI on anything not listed here and on any entry past its reviewBy date. Reviewed 2026-11-27. Plan (docs/22 G6): pnpm overrides for body-parser, multer, postcss, deepmerge-ts and effect; sharp and zod via upgrades of transformers.js and the Anthropic SDK.",
+  "$comment": "NFR-SEC-06: reviewed HIGH/CRITICAL advisories in production dependencies that are accepted for now. scripts/check-audit.mjs fails CI on anything not listed here and on any entry past its reviewBy date. Reviewed 2026-11-28. Fixed by root pnpm.overrides on 2026-11-28: body-parser 1.20.9 (the reachable one), multer 2.5.0, effect 3.22.5. Remaining plan (docs/22 G6): sharp and zod via upgrades of transformers.js and the Anthropic SDK; postcss with Next.js; deepmerge-ts with Prisma.",
   "advisories": [
-    { "id": "GHSA-27r3-jxmh-p828", "module": "body-parser", "reviewBy": "2026-12-15", "reason": "REACHABLE: Nest 10 parses every JSON request with body-parser 1.20.4. Fix first: pnpm override body-parser >=1.20.9 (same major)." },
-    { "id": "GHSA-xf7r-hgr6-v32p", "module": "multer", "reviewBy": "2027-01-31", "reason": "Not reachable: multer comes with @nestjs/platform-express but no route uses a file interceptor (uploads stream the raw body)." },
-    { "id": "GHSA-v52c-386h-88mc", "module": "multer", "reviewBy": "2027-01-31", "reason": "Not reachable: no multipart routes (see GHSA-xf7r-hgr6-v32p)." },
-    { "id": "GHSA-5528-5vmv-3xc2", "module": "multer", "reviewBy": "2027-01-31", "reason": "Not reachable: no multipart routes." },
-    { "id": "GHSA-72gw-mp4g-v24j", "module": "multer", "reviewBy": "2027-01-31", "reason": "Not reachable: no multipart routes." },
-    { "id": "GHSA-wc9g-mqfw-jrwm", "module": "multer", "reviewBy": "2027-01-31", "reason": "Not reachable: no multipart routes." },
-    { "id": "GHSA-535w-7cp7-47q4", "module": "multer", "reviewBy": "2027-01-31", "reason": "Not reachable: no multipart routes." },
-    { "id": "GHSA-q7qp-rjg7-q26m", "module": "multer", "reviewBy": "2027-01-31", "reason": "Not reachable: no multipart routes." },
-    { "id": "GHSA-f88m-g3jw-g9cj", "module": "sharp", "reviewBy": "2027-01-31", "reason": "Not reachable: sharp is loaded by transformers.js for image inputs; we run audio pipelines only (Kokoro, Whisper) and never pass images to it." },
-    { "id": "GHSA-rgj7-g3m4-5g8c", "module": "sharp", "reviewBy": "2027-01-31", "reason": "Not reachable: no images go through sharp (see GHSA-f88m-g3jw-g9cj)." },
-    { "id": "GHSA-wq5f-xc86-pv6w", "module": "sharp", "reviewBy": "2027-01-31", "reason": "Not reachable: no SVG/images go through sharp." },
-    { "id": "GHSA-6g55-p6wh-862q", "module": "postcss", "reviewBy": "2027-01-31", "reason": "Build time only: Next.js runs postcss on our own CSS during `next build`; no user-supplied CSS is ever processed." },
-    { "id": "GHSA-r28c-9q8g-f849", "module": "postcss", "reviewBy": "2027-01-31", "reason": "Build time only: our own CSS and source maps." },
-    { "id": "GHSA-ggr8-5vv4-36mx", "module": "deepmerge-ts", "reviewBy": "2027-01-31", "reason": "CLI only: used by Prisma's config loader when migrations run; never on request data." },
-    { "id": "GHSA-7589-6fvf-x4pw", "module": "effect", "reviewBy": "2027-01-31", "reason": "CLI only: Prisma's config loader; no request data reaches Schema.TemplateLiteral." },
-    { "id": "GHSA-mrhx-c7xc-m3w5", "module": "zod", "reviewBy": "2027-01-31", "reason": "Low exposure: zod 3 inside the Anthropic SDK validates the SDK's own helper schemas, not request input. Our request validation uses zod 3 too, with size limits on every body (strict schemas, max lengths). Upgrade with the SDK." }
+    {
+      "id": "GHSA-f88m-g3jw-g9cj",
+      "module": "sharp",
+      "reviewBy": "2027-01-31",
+      "reason": "Not reachable: sharp is loaded by transformers.js for image inputs; we run audio pipelines only (Kokoro, Whisper) and never pass images to it."
+    },
+    {
+      "id": "GHSA-rgj7-g3m4-5g8c",
+      "module": "sharp",
+      "reviewBy": "2027-01-31",
+      "reason": "Not reachable: no images go through sharp (see GHSA-f88m-g3jw-g9cj)."
+    },
+    {
+      "id": "GHSA-wq5f-xc86-pv6w",
+      "module": "sharp",
+      "reviewBy": "2027-01-31",
+      "reason": "Not reachable: no SVG/images go through sharp."
+    },
+    {
+      "id": "GHSA-6g55-p6wh-862q",
+      "module": "postcss",
+      "reviewBy": "2027-01-31",
+      "reason": "Build time only: Next.js runs postcss on our own CSS during `next build`; no user-supplied CSS is ever processed."
+    },
+    {
+      "id": "GHSA-r28c-9q8g-f849",
+      "module": "postcss",
+      "reviewBy": "2027-01-31",
+      "reason": "Build time only: our own CSS and source maps."
+    },
+    {
+      "id": "GHSA-ggr8-5vv4-36mx",
+      "module": "deepmerge-ts",
+      "reviewBy": "2027-01-31",
+      "reason": "CLI only: used by Prisma's config loader when migrations run; never on request data."
+    },
+    {
+      "id": "GHSA-mrhx-c7xc-m3w5",
+      "module": "zod",
+      "reviewBy": "2027-01-31",
+      "reason": "Low exposure: zod 3 inside the Anthropic SDK validates the SDK's own helper schemas, not request input. Our request validation uses zod 3 too, with size limits on every body (strict schemas, max lengths). Upgrade with the SDK."
+    }
   ]
 }
