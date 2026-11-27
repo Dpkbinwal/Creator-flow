@@ -1,0 +1,40 @@
+import { Global, Injectable, Module, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import Redis from 'ioredis';
+import { config } from './config';
+import { QueueService } from './queues';
+import { RealtimePublisher } from './realtime';
+
+@Injectable()
+export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+  constructor() {
+    const url = process.env.DATABASE_URL ?? '';
+    // Explicit pool size unless the URL already sets one (load test, docs/04 NFR-PERF-07).
+    super(url && !/[?&]connection_limit=/.test(url) ? { datasources: { db: { url: `${url}${url.includes('?') ? '&' : '?'}connection_limit=${config.DB_POOL_SIZE}` } } } : undefined);
+  }
+  async onModuleInit() {
+    await this.$connect();
+  }
+  async onModuleDestroy() {
+    await this.$disconnect();
+  }
+}
+
+@Injectable()
+export class RedisService extends Redis implements OnModuleDestroy {
+  constructor() {
+    super(config.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, lazyConnect: false });
+    this.on('error', () => {}); // surfaced through health checks and callers, not as crashes
+  }
+  async onModuleDestroy() {
+    this.disconnect();
+  }
+}
+
+/** Shared infrastructure (docs/07 §1 src/platform). Global so modules don't re-import it. */
+@Global()
+@Module({
+  providers: [PrismaService, RedisService, QueueService, RealtimePublisher],
+  exports: [PrismaService, RedisService, QueueService, RealtimePublisher],
+})
+export class PlatformModule {}

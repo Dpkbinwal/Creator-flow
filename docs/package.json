@@ -1,0 +1,12 @@
+{
+  "name": "creatorflow-docs",
+  "private": true,
+  "type": "module",
+  "description": "Builds the CreatorFlow documentation site (site/index.html) from the Markdown files in this folder.",
+  "scripts": {
+    "build:site": "node build-artifact.mjs"
+  },
+  "devDependencies": {
+    "marked": "12.0.2"
+  }
+}

@@ -1,0 +1,136 @@
+import { Injectable } from '@nestjs/common';
+import type { MediaVersion, QcReport, StepTask } from '@prisma/client';
+import { effectiveMode, type MediaVersionView, type QcCheck, type QcReportView, type SceneStage, type VideoMode, type VideoSceneView, type VideoView, type NodeId } from '@cf/shared';
+import { Errors } from '../../../platform/errors';
+import { PrismaService } from '../../../platform/platform.module';
+import { AiGateway } from '../../ai-gateway/public';
+import { AuditService } from '../../audit/public';
+import type { AuthContext } from '../../auth/public';
+import { MediaService } from '../../media/public';
+
+const stage = (status: string | undefined, stepStatus?: string): SceneStage =>
+  status === 'succeeded' ? 'done' : status === 'failed' ? (stepStatus === 'waiting_gate' ? 'waiting' : 'failed') : status === 'running' || status === 'failed_retryable' ? 'running' : 'pending';
+
+/** Video Studio and final versions (FR-VID-01..05, FR-MOT-04/05, FR-REN-03, FR-QC-01). */
+@Injectable()
+export class ProductionService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly media: MediaService,
+    private readonly audit: AuditService,
+    private readonly gateway: AiGateway,
+  ) {}
+
+  private async project(a: AuthContext, projectId: string) {
+    const p = await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: a.workspaceId } });
+    if (!p) throw Errors.notFound('Project');
+    return p;
+  }
+
+  private async names(ids: (string | null)[]) {
+    const want = [...new Set(ids.filter((x): x is string => !!x))];
+    const users = want.length ? await this.prisma.user.findMany({ where: { id: { in: want } }, select: { id: true, name: true } }) : [];
+    return new Map(users.map((u) => [u.id, u.name]));
+  }
+
+  versionView(v: MediaVersion): MediaVersionView {
+    return {
+      id: v.id, version: v.version, format: v.format, url: this.media.fileUrl(v.assetId), downloadUrl: `${this.media.fileUrl(v.assetId)}?download=1`,
+      thumbUrl: v.thumbAssetId ? this.media.fileUrl(v.thumbAssetId) : null, sha256: v.sha256, durationMs: v.durationMs, width: v.width, height: v.height,
+      fps: v.fps, sizeBytes: v.sizeBytes, runId: v.runId, createdAt: v.createdAt.toISOString(), qcStatus: v.qcStatus as MediaVersionView['qcStatus'],
+    };
+  }
+
+  async qcView(r: QcReport | null): Promise<QcReportView | null> {
+    if (!r) return null;
+    const names = await this.names([r.overriddenBy]);
+    return {
+      id: r.id, overall: r.overall as QcReportView['overall'], checks: r.checks as unknown as QcCheck[], createdAt: r.createdAt.toISOString(),
+      override: r.overriddenAt ? { by: names.get(r.overriddenBy!) ?? 'A teammate', reason: r.overrideReason!, at: r.overriddenAt.toISOString() } : null,
+    };
+  }
+
+  async video(a: AuthContext, projectId: string): Promise<VideoView> {
+    const p = await this.project(a, projectId);
+    // The latest run that includes video generation, else the latest run.
+    const runs = await this.prisma.workflowRun.findMany({ where: { projectId }, orderBy: { createdAt: 'desc' }, take: 10, include: { steps: { where: { node: { in: ['story', 'image', 'video'] } }, include: { tasks: true } } } });
+    const run = runs.find((r) => r.steps.some((s) => s.node === 'video' && s.status !== 'disabled')) ?? runs[0] ?? null;
+    const imageStep = run?.steps.find((s) => s.node === 'image');
+    const videoStep = run?.steps.find((s) => s.node === 'video');
+    const storyStep = run?.steps.find((s) => s.node === 'story');
+    const storyOut = storyStep?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: storyStep.outputId } }) : null;
+    const sbId = (storyOut?.data as { storyboardId?: string } | null)?.storyboardId;
+    const sb = (sbId && (await this.prisma.storyboard.findUnique({ where: { id: sbId }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } })))
+      || (await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } }));
+
+    const taskOf = (tasks: StepTask[] | undefined, n: number) => tasks?.find((t) => t.sceneNo === n);
+    const costs = run ? await this.prisma.aiUsage.groupBy({ by: ['taskId'], where: { runId: run.id, taskId: { not: null } }, _sum: { cost: true } }) : [];
+    const costOf = new Map(costs.map((c) => [c.taskId, Number(c._sum.cost ?? 0)]));
+    const latestSb = sb ? await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { select: { sceneNo: true, videoModeOverride: true } } } }) : null;
+    const motions = await this.prisma.motionVersion.findMany({ where: { projectId }, orderBy: { version: 'desc' } });
+
+    const scenes: VideoSceneView[] = [];
+    for (const s of sb?.scenes ?? []) {
+      const it = taskOf(imageStep?.tasks, s.sceneNo);
+      const vt = taskOf(videoStep?.tasks, s.sceneNo);
+      const io = (it?.output ?? null) as { imageAssetId?: string; providerId?: string; skipped?: string } | null;
+      const vo = (vt?.output ?? null) as { clipAssetId?: string; thumbAssetId?: string; providerId?: string; mode?: VideoMode } | null;
+      const m = motions.find((x) => x.sceneNo === s.sceneNo);
+      // An override saved after this run's storyboard lives in a newer storyboard version.
+      const later = latestSb && latestSb.id !== sb!.id ? latestSb.scenes.find((x) => x.sceneNo === s.sceneNo) : undefined;
+      const override = later ? later.videoModeOverride : s.videoModeOverride;
+      scenes.push({
+        sceneNo: s.sceneNo, durationMs: s.durationMs, caption: s.caption, narration: s.narration, prompt: s.prompt,
+        mode: effectiveMode(override, p.videoMode as VideoMode), modeOverridden: !!override,
+        image: {
+          stage: io?.skipped ? 'done' : stage(it?.status, imageStep?.status), url: io?.imageAssetId ? this.media.fileUrl(io.imageAssetId) : null,
+          thumbUrl: io?.imageAssetId ? this.media.fileUrl(io.imageAssetId) : null, providerId: io?.providerId ?? null, error: it?.error ?? null, attempt: it?.attempt ?? 0,
+        },
+        clip: {
+          stage: stage(vt?.status, videoStep?.status), url: vo?.clipAssetId ? this.media.fileUrl(vo.clipAssetId) : null,
+          thumbUrl: vo?.thumbAssetId ? this.media.fileUrl(vo.thumbAssetId) : io?.imageAssetId ? this.media.fileUrl(io.imageAssetId) : null,
+          providerId: vo?.providerId ?? null, error: vt?.error ?? null, attempt: vt?.attempt ?? 0,
+          costUsd: Math.round(((costOf.get(it?.id ?? '') ?? 0) + (costOf.get(vt?.id ?? '') ?? 0)) * 1e6) / 1e6,
+          mode: vo?.clipAssetId ? vo.mode ?? null : null,
+        },
+        motion: m ? {
+          versionId: m.id, version: m.version, status: m.status as 'valid' | 'repaired' | 'failed', problems: m.problems, writerProviderId: m.writerProviderId,
+          htmlUrl: `${this.media.fileUrl(m.htmlAssetId)}?download=1`,
+          // The preview is served from the storage origin, not the app's: a sandboxed iframe there can't touch app cookies or storage (TC-MOT-06).
+          previewUrl: await this.media.signedUrl(m.previewAssetId ?? m.htmlAssetId, 900),
+          createdAt: m.createdAt.toISOString(),
+        } : null,
+      });
+    }
+
+    const versions = await this.prisma.mediaVersion.findMany({ where: { projectId, format: '9x16' }, orderBy: { version: 'desc' }, include: { qc: true } });
+    const final = versions[0] ?? null;
+    const nodes = run ? (await this.prisma.workflowStep.findMany({ where: { runId: run.id, status: { not: 'disabled' } }, select: { node: true } })).map((x) => x.node as NodeId) : [];
+    const estimate = nodes.length ? await this.gateway.estimate(a.workspaceId, nodes, projectId) : { costUsd: 0 };
+    return {
+      projectId, runId: run?.id ?? null, runStatus: run?.status ?? null, videoMode: p.videoMode as VideoMode, storyboardVersion: sb?.version ?? null,
+      scenes, final: final ? this.versionView(final) : null, versions: versions.map((v) => this.versionView(v)), qc: await this.qcView(final?.qc ?? null),
+      estimateUsd: estimate.costUsd, actualUsd: run ? Number(run.costActual) : 0,
+    };
+  }
+
+  async setMode(a: AuthContext, projectId: string, videoMode: VideoMode) {
+    const p = await this.project(a, projectId);
+    await this.prisma.project.update({ where: { id: projectId }, data: { videoMode, version: { increment: 1 } } });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.video_mode', targetType: 'project', targetId: projectId, before: { videoMode: p.videoMode }, after: { videoMode }, ip: a.ip });
+    return { videoMode };
+  }
+
+  async versions(a: AuthContext, projectId: string) {
+    await this.project(a, projectId);
+    const rows = await this.prisma.mediaVersion.findMany({ where: { projectId }, orderBy: { version: 'desc' } });
+    return { items: rows.map((v) => this.versionView(v)) };
+  }
+
+  async qc(a: AuthContext, versionId: string) {
+    const v = await this.prisma.mediaVersion.findFirst({ where: { id: versionId, workspaceId: a.workspaceId }, include: { qc: true } });
+    if (!v) throw Errors.notFound('Media version');
+    if (!v.qc) throw Errors.notFound('QC report');
+    return this.qcView(v.qc);
+  }
+}

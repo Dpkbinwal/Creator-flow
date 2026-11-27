@@ -1,0 +1,25 @@
+import { randomUUID } from 'crypto';
+import pino from 'pino';
+import pinoHttp from 'pino-http';
+import { config } from './config';
+
+export const logger = pino({
+  level: config.NODE_ENV === 'test' ? 'silent' : config.LOG_LEVEL,
+  // Never log credentials or session material (docs/11).
+  redact: ['req.headers.cookie', 'req.headers.authorization', 'req.headers["x-csrf-token"]', 'res.headers["set-cookie"]'],
+});
+
+export const httpLogger = pinoHttp({
+  logger,
+  genReqId: (req, res) => {
+    const incoming = req.headers['x-request-id'];
+    const id = typeof incoming === 'string' && /^[\w-]{8,64}$/.test(incoming) ? incoming : randomUUID();
+    res.setHeader('x-request-id', id);
+    return id;
+  },
+  // The OAuth callback query carries a one-time code and state: log the path only.
+  serializers: {
+    req: (req: { url?: string }) => (req.url?.includes('/social-accounts/callback') ? { ...req, url: `${req.url.split('?')[0]}?[redacted]` } : req),
+  },
+  autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/health/live' || req.url === '/health/ready' || req.url === '/health/version' },
+});

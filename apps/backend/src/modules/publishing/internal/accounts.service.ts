@@ -1,0 +1,247 @@
+import { Injectable } from '@nestjs/common';
+import type { SocialAccount } from '@prisma/client';
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { PLATFORM_RULES, SOCIAL_PLATFORMS, type AccountStatus, type DataDeletionStatus, type SocialAccountView, type SocialPlatform } from '@cf/shared';
+import { config, publishSimulation, webPublicUrl, youtubeLive } from '../../../platform/config';
+import { decryptSecret, encryptSecret, randomToken } from '../../../platform/crypto';
+import { AppError, Errors } from '../../../platform/errors';
+import { logger } from '../../../platform/logger';
+import { PrismaService, RedisService } from '../../../platform/platform.module';
+import { RealtimePublisher } from '../../../platform/realtime';
+import { AuditService } from '../../audit/public';
+import { EntitlementsService } from '../../billing/public/entitlements';
+import type { AuthContext } from '../../auth/public';
+import { SimulatedPlatform, type AccountRef, type PlatformAdapter, type SimConfig, type Tokens } from './platforms';
+import { YouTubeAdapter } from './youtube';
+
+const OAUTH_TTL_S = 600;
+const EXPIRING_MS = 7 * 86_400_000; // "expiring" when the token (or refresh grant) ends within a week
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+/** Social accounts and OAuth (FR-PUB-01, FR-PUB-08). Tokens are encrypted at rest and never returned by the API. */
+@Injectable()
+export class AccountsService {
+  private readonly simulatedAdapters: Record<SocialPlatform, PlatformAdapter>;
+  /** Real platform adapters, present only when that platform's app credentials are configured. */
+  private readonly live: Partial<Record<SocialPlatform, PlatformAdapter>> = {};
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly realtime: RealtimePublisher,
+    private readonly audit: AuditService,
+    private readonly entitlements: EntitlementsService,
+  ) {
+    const base = `${webPublicUrl}/api/v1`;
+    this.simulatedAdapters = Object.fromEntries(SOCIAL_PLATFORMS.map((p) => [p, new SimulatedPlatform(p, prisma, base)])) as unknown as Record<SocialPlatform, PlatformAdapter>;
+    if (youtubeLive) {
+      this.live.youtube = new YouTubeAdapter(
+        { clientId: config.YOUTUBE_CLIENT_ID!, clientSecret: config.YOUTUBE_CLIENT_SECRET!, redirectUri: `${base}/social-accounts/callback/youtube`, dailyUploads: config.YOUTUBE_DAILY_UPLOADS },
+        prisma,
+      );
+    }
+  }
+
+  /** The adapter a NEW connection uses: the real platform when configured, else the simulated one. */
+  adapter(p: SocialPlatform) { return this.live[p] ?? this.simulatedAdapters[p]; }
+  /** The adapter for an existing account: simulated accounts always stay on the simulator, real ones on the platform. */
+  adapterFor(a: Pick<SocialAccount, 'platform' | 'simulated'>) {
+    const p = a.platform as SocialPlatform;
+    if (a.simulated) return this.simulatedAdapters[p];
+    const live = this.live[p];
+    if (!live) throw new AppError(503, 'DEPENDENCY_UNAVAILABLE', `${PLATFORM_RULES[p].name} credentials are no longer configured on this server.`);
+    return live;
+  }
+  /** How "Connect" behaves per platform right now: the real service, the simulator, or not available. */
+  modes(): { platform: SocialPlatform; mode: 'live' | 'simulated' | 'unavailable' }[] {
+    return SOCIAL_PLATFORMS.map((p) => ({ platform: p, mode: this.live[p] ? 'live' : publishSimulation ? 'simulated' : 'unavailable' }));
+  }
+  ref(a: SocialAccount): AccountRef { return { platform: a.platform as SocialPlatform, externalId: a.externalId, displayName: a.displayName, simConfig: (a.simConfig as SimConfig | null) ?? null }; }
+
+  async views(rows: SocialAccount[]): Promise<SocialAccountView[]> {
+    if (!rows.length) return [];
+    const clients = await this.prisma.client.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.clientId))] } }, select: { id: true, name: true } });
+    const users = await this.prisma.user.findMany({ where: { id: { in: rows.map((r) => r.connectedBy).filter((x): x is string => !!x) } }, select: { id: true, name: true } });
+    return Promise.all(rows.map(async (a) => {
+      const limit = a.status === 'disconnected' ? null : await Promise.resolve().then(() => this.adapterFor(a).limits(this.ref(a))).catch(() => null);
+      return {
+        id: a.id, clientId: a.clientId, clientName: clients.find((c) => c.id === a.clientId)?.name ?? '', platform: a.platform as SocialPlatform, externalId: a.externalId,
+        displayName: a.displayName, handle: a.handle, status: a.status as AccountStatus, statusReason: a.statusReason, expiresAt: a.expiresAt?.toISOString() ?? null, scopes: a.scopes,
+        connectedAt: a.connectedAt.toISOString(), connectedByName: users.find((u) => u.id === a.connectedBy)?.name ?? null, simulated: a.simulated,
+        limit: limit ? { used: limit.used, max: limit.max, resetsAt: limit.resetsAt?.toISOString() ?? null } : null,
+      };
+    }));
+  }
+
+  async list(a: AuthContext, clientId?: string) {
+    const rows = await this.prisma.socialAccount.findMany({ where: { workspaceId: a.workspaceId, ...(clientId ? { clientId } : {}) }, orderBy: [{ clientId: 'asc' }, { platform: 'asc' }] });
+    return { items: await this.views(rows) };
+  }
+
+  private async find(a: AuthContext, id: string) {
+    const r = await this.prisma.socialAccount.findFirst({ where: { id, workspaceId: a.workspaceId } });
+    if (!r) throw Errors.notFound('Social account');
+    return r;
+  }
+
+  private changed(acc: SocialAccount) {
+    this.realtime.workspace(acc.workspaceId, { type: 'account.updated', payload: { accountId: acc.id, status: acc.status, at: new Date().toISOString() } });
+  }
+
+  // ───────────────────────── OAuth ─────────────────────────
+
+  /** Step 1: remember who is connecting what (one-time state in Redis), then send the browser to the consent page. */
+  async connectUrl(a: AuthContext, platform: SocialPlatform, clientId: string, returnTo: string | undefined) {
+    const client = await this.prisma.client.findFirst({ where: { id: clientId, workspaceId: a.workspaceId } });
+    if (!client) throw Errors.notFound('Client');
+    const reconnect = await this.prisma.socialAccount.findFirst({ where: { workspaceId: a.workspaceId, clientId, platform, status: { not: 'disconnected' } }, select: { id: true } });
+    if (!reconnect) await this.entitlements.assert(a.workspaceId, 'social_account'); // Phase C: 402 PLAN_LIMIT at 100%
+    const back = returnTo && /^\/(?!\/)[\w\-/?=&%.]*$/.test(returnTo) ? returnTo : '/social'; // relative paths only (no open redirect)
+    const state = randomToken(24);
+    await this.redis.set(`cf:oauth:${state}`, JSON.stringify({ workspaceId: a.workspaceId, userId: a.userId, clientId, platform, returnTo: back }), 'EX', OAUTH_TTL_S);
+    const live = this.live[platform];
+    if (live instanceof YouTubeAdapter) return live.authorizeUrl(state); // Google's own screen: the person picks the account
+    if (!publishSimulation) throw new AppError(400, 'DEPENDENCY_UNAVAILABLE', `Live ${PLATFORM_RULES[platform].name} publishing needs the platform's app credentials, which are not set up yet.`);
+    return `/api/v1/social-accounts/sim-consent/${platform}?state=${state}`;
+  }
+
+  /** Simulation only: a consent screen that looks and behaves like the platform's (Allow → code, Cancel → access_denied). */
+  async consentPage(platform: SocialPlatform, state: string) {
+    const raw = await this.redis.get(`cf:oauth:${state}`);
+    const name = PLATFORM_RULES[platform].name;
+    if (!raw) return `<!doctype html><meta charset="utf-8"><title>${name}</title><body style="font:16px system-ui;padding:40px">This sign-in request expired. Close this tab and start again from CreatorFlow.</body>`;
+    const s = JSON.parse(raw) as { clientId: string };
+    const client = await this.prisma.client.findUnique({ where: { id: s.clientId }, select: { name: true } });
+    const allow = `/api/v1/social-accounts/callback/${platform}?state=${encodeURIComponent(state)}&code=sim-${randomToken(12)}`;
+    const deny = `/api/v1/social-accounts/callback/${platform}?state=${encodeURIComponent(state)}&error=access_denied`;
+    const scopes = (await this.simulatedAdapters[platform].exchangeCode('sim-preview', { clientName: client?.name ?? 'Client', clientId: s.clientId })).tokens.scopes;
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · ${name} (simulated)</title>
+<style>body{margin:0;font:15px/1.5 system-ui,Segoe UI,Arial;background:#f4f4f6;color:#18181b;display:grid;place-items:center;min-height:100vh}
+.c{background:#fff;border:1px solid #e4e4e7;border-radius:14px;padding:28px;max-width:420px;width:calc(100% - 32px);box-shadow:0 8px 30px -12px rgba(0,0,0,.15)}
+.b{display:inline-block;border-radius:8px;padding:10px 16px;font-weight:600;text-decoration:none;margin-right:8px}
+.p{background:#18181b;color:#fff}.g{border:1px solid #d4d4d8;color:#18181b}.t{font-size:12px;color:#71717a;letter-spacing:.06em;text-transform:uppercase}
+ul{padding-left:18px;color:#3f3f46}</style></head><body><main class="c">
+<p style="margin:0 0 14px;padding:10px 12px;border-radius:8px;background:#fef3c7;color:#92400e;font-size:13px"><b>Simulator, not the real ${esc(name)}.</b> Allowing creates a stand-in test account named after the client. No real account is connected and nothing is posted publicly.</p>
+<p class="t">${esc(name)} · simulated sign-in</p><h1 style="font-size:20px;margin:4px 0 12px">CreatorFlow wants to access your ${esc(name)} account</h1>
+<p>Account: <b>${esc(client?.name ?? 'Client')}</b></p><p>It will be able to:</p><ul>${scopes.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+<p style="font-size:13px;color:#71717a">This is a simulated platform: nothing is posted to the real ${esc(name)}. Real connections need the platform's app credentials.</p>
+<p><a class="b p" href="${allow}">Allow</a><a class="b g" href="${deny}">Cancel</a></p></main></body></html>`;
+  }
+
+  /** Step 2: the platform sends the browser back with a code; we store the account with encrypted tokens. */
+  async callback(a: AuthContext, platform: SocialPlatform, q: { state?: string; code?: string; error?: string }) {
+    const raw = q.state ? await this.redis.getdel(`cf:oauth:${q.state}`) : null;
+    if (!raw) return '/social?error=expired&message=' + encodeURIComponent('The sign-in request expired. Try connecting again.');
+    const s = JSON.parse(raw) as { workspaceId: string; userId: string; clientId: string; platform: SocialPlatform; returnTo: string };
+    const back = (params: string) => `${s.returnTo}${s.returnTo.includes('?') ? '&' : '?'}${params}`;
+    if (s.workspaceId !== a.workspaceId || s.userId !== a.userId || s.platform !== platform) return back('error=mismatch&message=' + encodeURIComponent('This sign-in was started by someone else.'));
+    if (q.error || !q.code) return back(`error=${encodeURIComponent(q.error ?? 'no_code')}&message=` + encodeURIComponent(`${PLATFORM_RULES[platform].name} access was not granted.`));
+    const client = await this.prisma.client.findFirstOrThrow({ where: { id: s.clientId, workspaceId: a.workspaceId } });
+    let got: Awaited<ReturnType<PlatformAdapter['exchangeCode']>>;
+    // A simulated code (sim-…) comes from the simulated consent screen; anything else from the real platform.
+    const adapter = q.code.startsWith('sim-') && publishSimulation ? this.simulatedAdapters[platform] : this.adapter(platform);
+    try { got = await adapter.exchangeCode(q.code, { clientName: client.name, clientId: client.id }); } catch (e) {
+      return back('error=exchange&message=' + encodeURIComponent((e as Error).message));
+    }
+    const existing = (await this.prisma.socialAccount.findUnique({ where: { platform_externalId: { platform, externalId: got.externalId } } }))
+      ?? (adapter.simulated ? await this.prisma.socialAccount.findFirst({ where: { workspaceId: a.workspaceId, clientId: client.id, platform, simulated: true }, orderBy: { connectedAt: 'desc' } }) : null);
+    if (existing && existing.workspaceId !== a.workspaceId) return back('error=taken&message=' + encodeURIComponent('This account is already connected to another workspace.'));
+    const data = {
+      clientId: client.id, displayName: got.displayName, handle: got.handle, ...this.tokenData(got.tokens),
+      status: 'connected', statusReason: null, simulated: adapter.simulated, connectedBy: a.userId, connectedAt: new Date(),
+    };
+    const acc = existing
+      ? await this.prisma.socialAccount.update({ where: { id: existing.id }, data: { ...data, version: { increment: 1 } } })
+      : await this.prisma.socialAccount.create({ data: { ...data, workspaceId: a.workspaceId, platform, externalId: got.externalId } });
+    // Posts paused for a reconnect resume now (FR-PUB-08).
+    await this.prisma.post.updateMany({ where: { accountId: acc.id, status: 'held', holdReason: { startsWith: 'Reconnect' } }, data: { status: 'queued', holdReason: null, nextTryAt: null, version: { increment: 1 } } });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: existing ? 'social_account.reconnect' : 'social_account.connect', targetType: 'social_account', targetId: acc.id, after: { platform, externalId: acc.externalId, clientId: client.id }, ip: a.ip });
+    this.changed(acc);
+    return back(`connected=${platform}&account=${acc.id}`);
+  }
+
+  private tokenData(t: Tokens) {
+    return { accessTokenEnc: encryptSecret(t.accessToken), refreshTokenEnc: t.refreshToken ? encryptSecret(t.refreshToken) : null, expiresAt: t.expiresAt, scopes: t.scopes };
+  }
+
+  async disconnect(a: AuthContext, id: string) {
+    const acc = await this.find(a, id);
+    const r = await this.prisma.socialAccount.update({ where: { id }, data: { status: 'disconnected', statusReason: 'Disconnected by the team', accessTokenEnc: null, refreshTokenEnc: null, version: { increment: 1 } } });
+    await this.prisma.post.updateMany({ where: { accountId: id, status: { in: ['scheduled', 'queued', 'held'] } }, data: { status: 'held', holdReason: `Reconnect ${acc.displayName} to publish`, nextTryAt: null, version: { increment: 1 } } });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'social_account.disconnect', targetType: 'social_account', targetId: id, ip: a.ip });
+    this.changed(r);
+    return (await this.views([r]))[0]!;
+  }
+
+  /** "Check connection": refresh now. */
+  async check(a: AuthContext, id: string) {
+    const acc = await this.find(a, id);
+    if (acc.status === 'disconnected') throw new AppError(409, 'INVALID_TRANSITION', 'This account is disconnected. Connect it again.');
+    await this.accessToken(acc, true);
+    return (await this.views([await this.prisma.socialAccount.findUniqueOrThrow({ where: { id } })]))[0]!;
+  }
+
+  /**
+   * A usable access token, refreshing when it is close to expiry. A failed refresh marks the account
+   * `needs_reconnect` (only this account: others are unaffected, TC-PUB-05) and returns null.
+   */
+  async accessToken(acc: SocialAccount, force = false): Promise<string | null> {
+    if (acc.status === 'needs_reconnect' || acc.status === 'disconnected' || !acc.accessTokenEnc) return null;
+    if (!force && acc.expiresAt && acc.expiresAt.getTime() - Date.now() > 5 * 60_000) return decryptSecret(acc.accessTokenEnc);
+    try {
+      const t = await this.adapterFor(acc).refresh(this.ref(acc), acc.refreshTokenEnc ? decryptSecret(acc.refreshTokenEnc) : null);
+      const status = t.expiresAt.getTime() - Date.now() < EXPIRING_MS && !t.refreshToken ? 'expiring' : 'connected';
+      await this.prisma.socialAccount.update({ where: { id: acc.id }, data: { ...this.tokenData(t), status, statusReason: null, version: { increment: 1 } } });
+      return t.accessToken;
+    } catch (e) {
+      const reason = `Token refresh failed: ${(e as Error).message}`;
+      const r = await this.prisma.socialAccount.update({ where: { id: acc.id }, data: { status: 'needs_reconnect', statusReason: reason, version: { increment: 1 } } });
+      await this.audit.record({ workspaceId: acc.workspaceId, actorKind: 'system', action: 'social_account.needs_reconnect', targetType: 'social_account', targetId: acc.id, after: { reason } });
+      this.realtime.workspace(acc.workspaceId, { type: 'alert', payload: { kind: 'account.needs_reconnect', accountId: acc.id, message: `${acc.displayName} needs to be reconnected; publishing to it is paused.`, at: new Date().toISOString() } });
+      this.changed(r);
+      logger.warn({ accountId: acc.id, err: (e as Error).message }, 'social token refresh failed');
+      return null;
+    }
+  }
+
+  // ───────────────────────── Meta data deletion callback (App Review requirement) ─────────────────────────
+
+  /**
+   * Meta calls this when a person removes the app or asks Meta to delete their data. The signed request is verified
+   * with the app secret (HMAC-SHA256); every Instagram / Facebook / Threads account of that person loses its tokens
+   * and is disconnected; scheduled posts to it are held. Meta shows the person the returned status URL and code.
+   */
+  async metaDataDeletion(signedRequest: string | undefined): Promise<{ url: string; confirmation_code: string }> {
+    const secret = config.META_APP_SECRET ?? (publishSimulation ? SIM_META_SECRET : null);
+    if (!secret) throw Errors.notFound('Data deletion callback');
+    const [sig, payload] = (signedRequest ?? '').split('.', 2);
+    if (!sig || !payload) throw Errors.validation([{ path: ['signed_request'], message: 'Missing or malformed signed_request' }]);
+    const expected = createHmac('sha256', secret).update(payload).digest();
+    const given = Buffer.from(sig, 'base64url');
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw Errors.validation([{ path: ['signed_request'], message: 'Signature does not match' }]);
+    let data: { algorithm?: string; user_id?: string | number };
+    try { data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch { throw Errors.validation([{ path: ['signed_request'], message: 'Payload is not JSON' }]); }
+    if (String(data.algorithm ?? '').toUpperCase() !== 'HMAC-SHA256' || !data.user_id) throw Errors.validation([{ path: ['signed_request'], message: 'Unexpected algorithm or no user_id' }]);
+    const userId = String(data.user_id);
+
+    const accounts = await this.prisma.socialAccount.findMany({ where: { platform: { in: ['instagram', 'facebook', 'threads'] }, externalId: userId } });
+    for (const acc of accounts) {
+      const r = await this.prisma.socialAccount.update({ where: { id: acc.id }, data: { status: 'disconnected', statusReason: 'The account owner asked Meta to delete their data', accessTokenEnc: null, refreshTokenEnc: null, version: { increment: 1 } } });
+      await this.prisma.post.updateMany({ where: { accountId: acc.id, status: { in: ['scheduled', 'queued', 'held'] } }, data: { status: 'held', holdReason: `${acc.displayName} was removed by its owner: reconnect to publish`, nextTryAt: null, version: { increment: 1 } } });
+      await this.audit.record({ workspaceId: acc.workspaceId, actorKind: 'system', action: 'social_account.data_deletion', targetType: 'social_account', targetId: acc.id, after: { platform: acc.platform, source: 'meta_data_deletion_callback' } });
+      this.changed(r);
+    }
+    const code = randomBytes(6).toString('hex').toUpperCase();
+    await this.prisma.dataDeletionRequest.create({ data: { platform: 'meta', platformUserId: userId, confirmationCode: code, status: accounts.length ? 'completed' : 'no_data', accounts: accounts.length, completedAt: new Date() } });
+    return { url: `${webPublicUrl}/data-deletion?code=${code}`, confirmation_code: code };
+  }
+
+  async deletionStatus(code: string): Promise<DataDeletionStatus> {
+    const r = /^[A-F0-9]{12}$/.test(code) ? await this.prisma.dataDeletionRequest.findUnique({ where: { confirmationCode: code } }) : null;
+    if (!r) throw Errors.notFound('Deletion request');
+    return { confirmationCode: r.confirmationCode, platform: r.platform, status: r.status as DataDeletionStatus['status'], accounts: r.accounts, requestedAt: r.requestedAt.toISOString(), completedAt: r.completedAt?.toISOString() ?? null };
+  }
+}
+
+/** Simulation only: the app secret the simulated Meta signs data-deletion requests with (tests and the docs example). */
+export const SIM_META_SECRET = 'sim-meta-app-secret';

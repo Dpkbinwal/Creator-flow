@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.next/
+# alternate Next dist dirs (NEXT_DIST_DIR=.next-prod)
+.next-*/
+.env
+.env.*
+!.env.example
+!.env.production.example
+*.log
+*.tsbuildinfo
+next-env.d.ts
+coverage/
+chaos.log
+voiceover.wav
+tts-cache.json
+spikes/s2-motion-render/out/
+apps/web/e2e/screenshots/
+apps/backend/chaos/logs/
+
+# Local model cache (Kokoro, Whisper) and voice smoke output
+.cache/

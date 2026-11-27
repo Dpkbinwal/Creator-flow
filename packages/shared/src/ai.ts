@@ -1,0 +1,159 @@
+// AI gateway contracts (docs/07 §7, docs/10). Shared by the backend router and the AI Model Settings page.
+// Prices and limits are data: they live in this catalog (seeded into provider_configs), never in adapter code.
+import { z } from 'zod';
+import type { NodeId } from './pipeline';
+
+export const CAPABILITIES = ['text', 'image', 'speech', 'transcribe', 'video', 'motion_html'] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+export const CAPABILITY_LABEL: Record<Capability, string> = {
+  text: 'Text (niche, research, script, storyboard)', image: 'Images', speech: 'Voice-over', transcribe: 'Captions and word timings',
+  video: 'Scene video', motion_html: 'Motion HTML writer',
+};
+
+export const TIERS = ['local', 'cloud_free', 'cloud_paid'] as const;
+export type Tier = (typeof TIERS)[number];
+/** A capability's mode is the most expensive tier it may use: local ⊂ cloud_free ⊂ cloud_paid. */
+export const MODES = TIERS;
+export type Mode = Tier;
+export const tierAllowed = (tier: Tier, mode: Mode) => TIERS.indexOf(tier) <= TIERS.indexOf(mode);
+
+export const PRESETS = ['all_local', 'hybrid', 'all_cloud'] as const;
+export type Preset = (typeof PRESETS)[number];
+
+/** Price per unit in USD. Text is per million tokens; the rest per unit named. 0 = local or free tier. */
+export type Price =
+  | { kind: 'free' }
+  | { kind: 'tokens'; inPerM: number; outPerM: number }
+  | { kind: 'per_image'; usd: number }
+  | { kind: 'per_1k_chars'; usd: number }
+  | { kind: 'per_second'; usd: number }
+  | { kind: 'per_minute'; usd: number };
+
+export interface ProviderDef {
+  id: string;
+  label: string;
+  vendor: string;
+  model: string;
+  capabilities: Capability[];
+  tier: Tier;
+  licence: { name: string; commercial: boolean };
+  price: Price;
+  /** Free-tier daily request cap (resets 00:00 UTC). */
+  limits: { rpd?: number };
+  /** Local engines that need an NVIDIA GPU (S1: this laptop has none). */
+  needsGpu?: boolean;
+  /** Relative speed for the simulator (1 = the node's base duration). */
+  speed: number;
+  /** Key format hint shown in the UI; cloud providers only. */
+  keyHint?: string;
+}
+
+// docs/10 §2. Claude model ids per docs/10 §6. Verify prices against each vendor before go-live.
+export const PROVIDERS: ProviderDef[] = [
+  // text + motion writer
+  { id: 'ollama-qwen', label: 'Ollama · Qwen 3 8B', vendor: 'Ollama (local)', model: 'qwen3:8b', capabilities: ['text', 'motion_html'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 1.6 },
+  { id: 'gemini-flash', label: 'Gemini Flash', vendor: 'Google AI Studio', model: 'gemini-flash-latest', capabilities: ['text', 'motion_html'], tier: 'cloud_free', licence: { name: 'Google API terms', commercial: true }, price: { kind: 'free' }, limits: { rpd: 1500 }, speed: 0.8, keyHint: 'AIza…' },
+  { id: 'groq-llama', label: 'Groq · Llama 3.3 70B', vendor: 'Groq', model: 'llama-3.3-70b-versatile', capabilities: ['text'], tier: 'cloud_free', licence: { name: 'Llama 3.3 licence', commercial: true }, price: { kind: 'free' }, limits: { rpd: 1000 }, speed: 0.4, keyHint: 'gsk_…' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', vendor: 'Anthropic', model: 'claude-haiku-5-5', capabilities: ['text', 'motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 0.1, outPerM: 0.5 }, limits: {}, speed: 0.7, keyHint: 'sk-ant-…' },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', vendor: 'Anthropic', model: 'claude-sonnet-5-5', capabilities: ['text', 'motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 2, outPerM: 10 }, limits: {}, speed: 1.1, keyHint: 'sk-ant-…' },
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', vendor: 'Anthropic', model: 'claude-opus-5-5', capabilities: ['motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 4, outPerM: 20 }, limits: {}, speed: 1.4, keyHint: 'sk-ant-…' },
+  // images
+  { id: 'comfyui-flux', label: 'ComfyUI · FLUX.1-schnell', vendor: 'ComfyUI (local)', model: 'flux1-schnell', capabilities: ['image'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 2 },
+  { id: 'cloudflare-flux', label: 'Cloudflare Workers AI · FLUX schnell', vendor: 'Cloudflare', model: '@cf/black-forest-labs/flux-1-schnell', capabilities: ['image'], tier: 'cloud_free', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 230 }, speed: 1, keyHint: 'Cloudflare API token' },
+  { id: 'fal-flux', label: 'fal · FLUX schnell', vendor: 'fal.ai', model: 'fal-ai/flux/schnell', capabilities: ['image'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_image', usd: 0.003 }, limits: {}, speed: 0.6, keyHint: 'fal key' },
+  // voice
+  { id: 'kokoro', label: 'Kokoro-82M', vendor: 'Kokoro (local, CPU)', model: 'kokoro-82m', capabilities: ['speech'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.5 },
+  { id: 'gemini-tts', label: 'Gemini TTS', vendor: 'Google AI Studio', model: 'gemini-tts', capabilities: ['speech'], tier: 'cloud_free', licence: { name: 'Google API terms', commercial: true }, price: { kind: 'free' }, limits: { rpd: 100 }, speed: 0.8, keyHint: 'AIza…' },
+  { id: 'google-tts', label: 'Google Cloud TTS', vendor: 'Google Cloud', model: 'standard', capabilities: ['speech'], tier: 'cloud_paid', licence: { name: 'Google Cloud terms', commercial: true }, price: { kind: 'per_1k_chars', usd: 0.004 }, limits: {}, speed: 0.6, keyHint: 'service-account key' },
+  { id: 'elevenlabs', label: 'ElevenLabs multilingual v2', vendor: 'ElevenLabs', model: 'eleven_multilingual_v2', capabilities: ['speech'], tier: 'cloud_paid', licence: { name: 'ElevenLabs commercial plan', commercial: true }, price: { kind: 'per_1k_chars', usd: 0.15 }, limits: {}, speed: 0.9, keyHint: 'sk_…' },
+  // captions
+  { id: 'whisper-cpp', label: 'whisper.cpp', vendor: 'whisper.cpp (local, CPU)', model: 'small.en', capabilities: ['transcribe'], tier: 'local', licence: { name: 'MIT', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.2 },
+  { id: 'groq-whisper', label: 'Groq Whisper', vendor: 'Groq', model: 'whisper-large-v3-turbo', capabilities: ['transcribe'], tier: 'cloud_free', licence: { name: 'MIT (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 2000 }, speed: 0.3, keyHint: 'gsk_…' },
+  // scene video
+  { id: 'comfyui-wan', label: 'ComfyUI · Wan 2.x 1.3B', vendor: 'ComfyUI (local)', model: 'wan2.1-t2v-1.3b', capabilities: ['video'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 4 },
+  { id: 'replicate-wan', label: 'Replicate · Wan 2.x', vendor: 'Replicate', model: 'wan-video/wan-2.1-t2v-480p', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_second', usd: 0.05 }, limits: {}, speed: 1, keyHint: 'r8_…' },
+  { id: 'ltx-fast', label: 'LTX-2.5 Fast', vendor: 'Lightricks', model: 'ltx-2.5-fast-720p', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'LTX commercial terms', commercial: true }, price: { kind: 'per_second', usd: 0.09 }, limits: {}, speed: 0.7, keyHint: 'ltx key' },
+];
+export const providerDef = (id: string) => PROVIDERS.find((p) => p.id === id);
+
+/**
+ * The main capability each pipeline node uses. null = internal work (no AI provider). The Voice step also makes a
+ * `transcribe` call (word timings for captions). Phase 5 splits video by video mode.
+ */
+export const NODE_CAPABILITY: Record<NodeId, Capability | null> = {
+  start: null, niche: 'text', research: 'text', script: 'text', story: 'text', voice: 'speech', image: 'image',
+  video: 'video', edit: null, qc: null, approval: null, publish: null, analytics: null,
+};
+
+/** docs/10 §3: ordered fallback list and mode per capability, for each preset. */
+export const PRESET_ROUTES: Record<Preset, Record<Capability, { mode: Mode; order: string[] }>> = {
+  all_local: {
+    text: { mode: 'local', order: ['ollama-qwen'] }, image: { mode: 'local', order: ['comfyui-flux'] }, speech: { mode: 'local', order: ['kokoro'] },
+    transcribe: { mode: 'local', order: ['whisper-cpp'] }, video: { mode: 'local', order: ['comfyui-wan'] }, motion_html: { mode: 'local', order: ['ollama-qwen'] },
+  },
+  hybrid: {
+    text: { mode: 'cloud_paid', order: ['gemini-flash', 'groq-llama', 'claude-haiku-5-5'] }, image: { mode: 'cloud_free', order: ['comfyui-flux', 'cloudflare-flux'] },
+    speech: { mode: 'cloud_free', order: ['kokoro', 'gemini-tts'] }, transcribe: { mode: 'local', order: ['whisper-cpp'] },
+    video: { mode: 'cloud_paid', order: ['replicate-wan'] }, motion_html: { mode: 'cloud_paid', order: ['claude-sonnet-5-5'] },
+  },
+  all_cloud: {
+    text: { mode: 'cloud_paid', order: ['gemini-flash', 'claude-haiku-5-5'] }, image: { mode: 'cloud_paid', order: ['cloudflare-flux', 'fal-flux'] },
+    speech: { mode: 'cloud_paid', order: ['gemini-tts', 'google-tts'] }, transcribe: { mode: 'cloud_free', order: ['groq-whisper'] },
+    video: { mode: 'cloud_paid', order: ['replicate-wan'] }, motion_html: { mode: 'cloud_paid', order: ['claude-sonnet-5-5'] },
+  },
+};
+
+/** Default budgets (docs/10 §4). */
+export const BUDGET_DEFAULTS = { workspaceMonthlyCap: 60, runCap: 6 };
+
+// ───────────────────────── API views ─────────────────────────
+
+export const HEALTH_STATUSES = ['up', 'degraded', 'down', 'unavailable', 'circuit_open', 'not_configured'] as const;
+export type HealthStatus = (typeof HEALTH_STATUSES)[number];
+export const SIM_FAULTS = ['none', 'down', 'rate_limited', 'auth', 'slow'] as const;
+export type SimFault = (typeof SIM_FAULTS)[number];
+
+export interface AiProviderView extends Omit<ProviderDef, 'speed'> {
+  /** null for local engines (no key). The key value itself is never returned. */
+  key: { configured: boolean; masked: string | null; simulated: boolean; updatedAt: string | null } | null;
+  health: { status: HealthStatus; reason: string | null; latencyMs: number | null; checkedAt: string };
+  breaker: 'closed' | 'open' | 'half_open';
+  quota: { used: number; limit: number | null; resetAt: string };
+  /** Simulation lab fault currently injected (simulation mode only). */
+  simFault: SimFault;
+}
+export interface AiRouteView { capability: Capability; mode: Mode; order: string[]; customized: boolean }
+export interface AiRoutesView { preset: Preset; simulation: boolean; machine: { gpu: boolean }; routes: AiRouteView[] }
+export interface AlertView { id: string; kind: string; message: string; at: string }
+export interface BudgetsView {
+  month: string;
+  workspace: { cap: number; spent: number; held: number };
+  runCap: number;
+  clients: { clientId: string; name: string; cap: number | null; spent: number }[];
+  alerts: AlertView[];
+}
+export interface UsageRow { key: string; label: string; calls: number; cost: number }
+export interface UsageView { month: string; groupBy: 'day' | 'provider' | 'client' | 'capability'; rows: UsageRow[]; total: { calls: number; cost: number } }
+export interface KeyTestResult { ok: boolean; latencyMs: number; errorClass?: string; message?: string; simulated: boolean }
+
+// ───────────────────────── request bodies ─────────────────────────
+
+export const SetKeyBody = z.object({ key: z.string().trim().min(8).max(500) }).strict();
+const providerId = z.string().refine((id) => !!providerDef(id), 'Unknown provider');
+export const PutRoutesBody = z.union([
+  z.object({ preset: z.enum(PRESETS) }).strict(),
+  z.object({ routes: z.array(z.object({ capability: z.enum(CAPABILITIES), mode: z.enum(MODES), order: z.array(providerId).max(8) }).strict()).min(1).max(6) }).strict(),
+]);
+const money = z.number().min(0).max(1_000_000);
+export const PutBudgetsBody = z
+  .object({
+    workspaceMonthlyCap: money.optional(),
+    runCap: money.optional(),
+    clientCaps: z.array(z.object({ clientId: z.string().uuid(), cap: money.nullable() }).strict()).max(500).optional(),
+  })
+  .strict();
+export const SimFaultBody = z.object({ fault: z.enum(SIM_FAULTS) }).strict();
+export const UsageQuery = z.object({ groupBy: z.enum(['day', 'provider', 'client', 'capability']).default('provider'), month: z.string().regex(/^\d{4}-\d{2}$/).optional() });
+
+/** Masks a key for display: first 4 + last 4 characters only. */
+export const maskKey = (k: string) => (k.length <= 12 ? `${k.slice(0, 2)}…${k.slice(-2)}` : `${k.slice(0, 4)}…${k.slice(-4)}`);

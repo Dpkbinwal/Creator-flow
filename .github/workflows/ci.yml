@@ -1,0 +1,89 @@
+name: ci
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or PR cancels the run in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip # CPU-only onnxruntime (Kokoro/Whisper); no 500 MB CUDA download
+
+jobs:
+  checks:
+    name: secrets, boundaries, typecheck, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Secret scan
+        run: node scripts/check-secrets.mjs
+      - uses: pnpm/action-setup@v4 # version from package.json "packageManager"
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Module boundaries
+        run: node scripts/check-boundaries.mjs
+      - run: pnpm --filter @cf/shared build
+      - run: pnpm --filter @cf/backend db:generate
+      - run: pnpm typecheck
+      - run: pnpm build
+
+  backend-tests:
+    name: backend tests (Postgres, Redis, S3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: creatorflow
+          POSTGRES_PASSWORD: creatorflow
+          POSTGRES_DB: creatorflow_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U creatorflow" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      # S3-compatible storage for media (voice tracks, timings). The app creates the bucket on startup.
+      # Pinned to the digest the suite was last run against locally (rustfs publishes only moving tags).
+      storage:
+        image: rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+        env:
+          RUSTFS_ACCESS_KEY: creatorflow
+          RUSTFS_SECRET_KEY: creatorflow-secret
+        ports: ["9000:9000"]
+    env:
+      DATABASE_URL: postgresql://creatorflow:creatorflow@localhost:5432/creatorflow_test
+      TEST_DATABASE_URL: postgresql://creatorflow:creatorflow@localhost:5432/creatorflow_test
+      REDIS_URL: redis://localhost:6379
+      S3_ENDPOINT: http://localhost:9000
+      S3_ACCESS_KEY: creatorflow
+      S3_SECRET_KEY: creatorflow-secret
+      S3_BUCKET: media
+      LOCAL_VOICE: sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @cf/shared build
+      - run: pnpm --filter @cf/backend db:generate
+      # Motion renders run in Playwright's Chromium (the production image gets it from the Playwright base image).
+      - name: Install Chromium for renders
+        run: pnpm --filter @cf/backend exec playwright install --with-deps chromium
+      - name: Generate a throwaway encryption key for this run
+        run: echo "ENCRYPTION_KEY=$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")" >> "$GITHUB_ENV"
+      - name: Wait for storage
+        run: for i in $(seq 1 30); do curl -s -o /dev/null http://localhost:9000 && exit 0; sleep 2; done; echo "storage did not start"; exit 1
+      - run: pnpm --filter @cf/backend test

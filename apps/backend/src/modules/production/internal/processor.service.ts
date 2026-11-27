@@ -1,0 +1,388 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma, type Scene } from '@prisma/client';
+import { createHash, randomUUID } from 'crypto';
+import { deflateSync } from 'zlib';
+import { BadOutputError, effectiveMode, nodeDef, PermanentError, TransientError, type NodeId, type VideoMode } from '@cf/shared';
+import { config } from '../../../platform/config';
+import { PrismaService } from '../../../platform/platform.module';
+import { AiGateway, GateRequired, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { ApprovalService } from '../../approval/public';
+import { MediaService } from '../../media/public';
+import { RenderService, type Palette, type WordTiming } from '../../render/public';
+import { MotionOutput, motionRepairUser, motionSystem, motionUser, MOTION_PROMPT_VERSION, simulateMotion, withPreviewDriver, type MotionFault, type MotionInput } from './motion';
+import { runQc } from './qc';
+
+export const PRODUCTION_NODES: NodeId[] = ['image', 'video', 'edit', 'qc'];
+const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
+const DEFAULT_PALETTE: Palette = { bg: '#14141a', fg: '#f5f3ee', accent: '#7c6cf0' };
+const FREE: Omit<UsageCall, 'latencyMs'> = { providerId: 'internal', model: 'local-render', costUsd: 0, units: { calls: 1 }, holdId: null, notes: [], simulated: false };
+
+/** Size of the output video (1080×1920@30 by default; tests shrink it for speed). */
+const size = () => ({ width: config.RENDER_WIDTH, height: config.RENDER_HEIGHT, fps: config.RENDER_FPS });
+
+interface SceneCtx {
+  req: NodeRequest; scope: CallScope; sourceKey: string; projectId: string; workspaceId: string; videoMode: VideoMode;
+  storyboard: { id: string; style: string; character: { description: string } | null }; scene: Scene; sceneStartMs: number;
+  palette: Palette; brandName: string; voiceWords: WordTiming[]; guidance: string | null;
+}
+
+/**
+ * Visual steps (docs/20 Phase 5): image → scene clip (by the scene's video mode) → final assembly → QC.
+ * Files go to S3 through MediaService; database rows are written in the step's own transaction (persist).
+ */
+@Injectable()
+export class ProductionProcessor {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly gateway: AiGateway,
+    private readonly media: MediaService,
+    private readonly render: RenderService,
+    private readonly approvals: ApprovalService,
+  ) {}
+
+  handles(node: string) {
+    return PRODUCTION_NODES.includes(node as NodeId);
+  }
+
+  // ───────────────────────── shared context ─────────────────────────
+
+  private async storyboardFor(runId: string, projectId: string) {
+    // The storyboard this run made, else the project's latest.
+    const story = await this.prisma.workflowStep.findFirst({ where: { runId, node: 'story', status: 'succeeded' }, select: { outputId: true } });
+    const out = story?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: story.outputId } }) : null;
+    const id = (out?.data as { storyboardId?: string } | null)?.storyboardId;
+    const sb = (id && (await this.prisma.storyboard.findUnique({ where: { id }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } })))
+      || (await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } }));
+    return sb;
+  }
+
+  private async brand(projectId: string) {
+    const p = await this.prisma.project.findUniqueOrThrow({ where: { id: projectId }, include: { client: { include: { brandKit: true } } } });
+    const colors = (p.client.brandKit?.colors ?? {}) as Record<string, string>;
+    const palette: Palette = { bg: colors.background ?? colors.bg ?? DEFAULT_PALETTE.bg, fg: colors.text ?? colors.fg ?? DEFAULT_PALETTE.fg, accent: colors.primary ?? colors.accent ?? DEFAULT_PALETTE.accent };
+    return { project: p, palette, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
+  }
+
+  private async voiceFor(projectId: string) {
+    const t = await this.prisma.voiceTrack.findFirst({ where: { projectId }, orderBy: { version: 'desc' } });
+    if (!t) return null;
+    const words = (JSON.parse((await this.media.getBuffer(t.timingsAssetId)).toString('utf8')) as { words: WordTiming[] }).words;
+    return { track: t, words };
+  }
+
+  /** The scene's mode override in the project's newest storyboard, when that is newer than `currentId` (undefined = no newer version). */
+  async latestOverride(projectId: string, sceneNo: number, currentId: string) {
+    const latest = await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { where: { sceneNo }, select: { videoModeOverride: true } } } });
+    if (!latest || latest.id === currentId || !latest.scenes[0]) return undefined;
+    return latest.scenes[0].videoModeOverride;
+  }
+
+  private async sceneCtx(req: NodeRequest): Promise<SceneCtx> {
+    const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
+    const sb = await this.storyboardFor(req.runId, run.projectId);
+    if (!sb) throw PermanentError('There is no storyboard for this project yet. Run the Storyboard step first.');
+    const found = sb.scenes.find((s) => s.sceneNo === req.sceneNo);
+    if (!found) throw PermanentError(`Scene ${req.sceneNo} is not in storyboard version ${sb.version}.`);
+    // A per-scene mode set after this run's storyboard (it saves a newer storyboard version) applies to regenerations here too.
+    const override = await this.latestOverride(run.projectId, found.sceneNo, sb.id);
+    const scene = override === undefined ? found : { ...found, videoModeOverride: override };
+    const { project, palette, brandName } = await this.brand(run.projectId);
+    const voice = await this.voiceFor(run.projectId);
+    const sceneStartMs = sb.scenes.filter((s) => s.sceneNo < scene.sceneNo).reduce((n, s) => n + s.durationMs, 0);
+    const task = await this.prisma.stepTask.findUniqueOrThrow({ where: { id: req.taskId! }, select: { regen: true, step: { select: { regen: true, guidance: true } } } });
+    return {
+      req, scope: { runId: req.runId, stepId: req.stepId, taskId: req.taskId, node: req.node, sceneNo: req.sceneNo, attempt: req.attempt, simulate: req.simulate },
+      sourceKey: `${req.taskId}:r${task.step.regen}.${task.regen}`, projectId: run.projectId, workspaceId: run.workspaceId,
+      videoMode: project.videoMode as VideoMode, storyboard: { id: sb.id, style: sb.style, character: sb.character as SceneCtx['storyboard']['character'] },
+      scene, sceneStartMs, palette, brandName, voiceWords: voice?.words ?? [], guidance: task.step.guidance,
+    };
+  }
+
+  /** Phase 2's failure injection still works on the visual steps (retry tests). */
+  private injectFailure(req: NodeRequest) {
+    const f = req.simulate?.failScene;
+    if (f && f.node === req.node && f.sceneNo === req.sceneNo && req.attempt <= f.times) {
+      throw f.kind === 'transient' ? TransientError(`Simulated provider timeout on scene ${req.sceneNo}`) : PermanentError(`Simulated content-policy rejection on scene ${req.sceneNo}`);
+    }
+  }
+
+  private result(data: Record<string, unknown>, calls: UsageCall[], persist?: NodeResult['persist']): NodeResult {
+    const main = calls[0];
+    return {
+      data, calls, persist, providerId: main.providerId, model: main.model, costUsd: Math.round(calls.reduce((s, c) => s + c.costUsd, 0) * 1e6) / 1e6,
+      latencyMs: calls.reduce((s, c) => s + c.latencyMs, 0), units: main.units, holdId: null, notes: calls.flatMap((c) => c.notes), simulated: calls.some((c) => c.simulated),
+    };
+  }
+
+  private async putThumb(ctx: { workspaceId: string; projectId: string; runId: string }, file: Buffer, key: string, atMs = 0) {
+    const jpg = await this.render.thumbnail(file, { atMs, maxWidth: 360 });
+    return this.media.put({ workspaceId: ctx.workspaceId, projectId: ctx.projectId, runId: ctx.runId, kind: 'thumbnail', body: jpg, mime: 'image/jpeg', idempotencyKey: key });
+  }
+
+  async process(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
+    switch (req.node) {
+      case 'image': return this.image(req, signal);
+      case 'video': return this.video(req, signal);
+      case 'edit': return this.edit(req, signal);
+      case 'qc': return this.qc(req, signal);
+      default: throw new Error(`not a production node: ${req.node}`);
+    }
+  }
+
+  // ───────────────────────── image (per scene) ─────────────────────────
+
+  private async image(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
+    this.injectFailure(req);
+    const c = await this.sceneCtx(req);
+    const mode = effectiveMode(c.scene.videoModeOverride, c.videoMode);
+    const t0 = Date.now();
+    if (mode === 'motion') {
+      // Motion scenes are drawn by HTML: no still needed.
+      return this.result({ sceneNo: c.scene.sceneNo, mode, skipped: 'Motion scene: no image needed' }, [{ ...FREE, latencyMs: Date.now() - t0 }]);
+    }
+    const prompt = c.scene.hasCharacter && c.storyboard.character ? `${c.scene.prompt} Character: ${c.storyboard.character.description}` : c.scene.prompt;
+    const { width, height } = size();
+    const call = await this.gateway.call<Buffer>({ ...c.scope, label: `Image generation, scene ${c.scene.sceneNo}` }, 'image', {
+      kind: 'image', prompt, caption: c.scene.caption, palette: c.palette, sceneNo: c.scene.sceneNo, seed: c.sourceKey, width, height,
+    }, signal);
+    const asset = await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, runId: req.runId, kind: 'image', body: call.data, mime: 'image/png', providerId: call.providerId, idempotencyKey: `${c.sourceKey}:image` });
+    const { data: _d, capability: _cap, ...usage } = call;
+    return this.result({ sceneNo: c.scene.sceneNo, mode, imageAssetId: asset.id, providerId: call.providerId, storyboardId: c.storyboard.id }, [usage]);
+  }
+
+  // ───────────────────────── video (per scene, by mode) ─────────────────────────
+
+  private async imageFor(req: NodeRequest): Promise<Buffer> {
+    const imageStep = await this.prisma.workflowStep.findFirst({ where: { runId: req.runId, node: 'image' }, select: { id: true, status: true } });
+    const task = imageStep ? await this.prisma.stepTask.findFirst({ where: { stepId: imageStep.id, sceneNo: req.sceneNo } }) : null;
+    const id = (task?.output as { imageAssetId?: string } | null)?.imageAssetId;
+    if (id) return this.media.getBuffer(id);
+    throw PermanentError(`Scene ${req.sceneNo} has no image. Run Image generation for this scene first (or switch the scene to Motion).`);
+  }
+
+  private async video(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
+    this.injectFailure(req);
+    const c = await this.sceneCtx(req);
+    const mode = effectiveMode(c.scene.videoModeOverride, c.videoMode);
+    const { width, height, fps } = size();
+    const meta = { workspaceId: c.workspaceId, projectId: c.projectId, runId: req.runId };
+    const t0 = Date.now();
+
+    if (mode === 'cheap') {
+      const png = await this.imageFor(req);
+      const mp4 = await this.render.kenBurns(png, { durationMs: c.scene.durationMs, width, height, fps, movement: c.scene.movement, seed: c.sourceKey }, signal);
+      const clip = await this.media.put({ ...meta, kind: 'clip', body: mp4, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: 'ffmpeg-kenburns', idempotencyKey: `${c.sourceKey}:clip` });
+      const thumb = await this.putThumb(meta, mp4, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
+      return this.result({ sceneNo: c.scene.sceneNo, mode, clipAssetId: clip.id, thumbAssetId: thumb.id, providerId: 'ffmpeg-kenburns' }, [{ ...FREE, providerId: 'ffmpeg-kenburns', model: 'zoompan', latencyMs: Date.now() - t0 }]);
+    }
+
+    if (mode === 'premium') {
+      const png = await this.imageFor(req);
+      const call = await this.gateway.call<Buffer>({ ...c.scope, label: `AI video generation, scene ${c.scene.sceneNo}` }, 'video', {
+        kind: 'video', png, prompt: c.scene.prompt, durationMs: c.scene.durationMs, seed: c.sourceKey, width, height, fps,
+      }, signal);
+      const clip = await this.media.put({ ...meta, kind: 'clip', body: call.data, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: call.providerId, idempotencyKey: `${c.sourceKey}:clip` });
+      const thumb = await this.putThumb(meta, call.data, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
+      const { data: _d, capability: _cap, ...usage } = call;
+      return this.result({ sceneNo: c.scene.sceneNo, mode, clipAssetId: clip.id, thumbAssetId: thumb.id, providerId: call.providerId }, [usage]);
+    }
+
+    return this.motion(c, signal);
+  }
+
+  /** Motion mode (docs/07 §8): writer → sandbox validation → one repair → checkpointed deterministic render. */
+  private async motion(c: SceneCtx, signal: AbortSignal): Promise<NodeResult> {
+    const { width, height, fps } = size();
+    const meta = { workspaceId: c.workspaceId, projectId: c.projectId, runId: c.req.runId };
+    const startS = c.sceneStartMs / 1000;
+    const endS = startS + c.scene.durationMs / 1000;
+    const words = c.voiceWords.filter((w) => w.s >= startS - 0.05 && w.s < endS).map((w) => ({ w: w.w, s: Math.max(0, w.s - startS), e: Math.max(0, w.e - startS) }));
+    const input: MotionInput = {
+      sceneNo: c.scene.sceneNo, caption: c.scene.caption, narration: c.scene.narration, durationS: c.scene.durationMs / 1000, width, height,
+      palette: c.palette, style: c.storyboard.style, brandName: c.brandName, words, instructions: c.guidance, seed: c.sourceKey,
+    };
+    const fault = c.req.simulate?.motionFault as MotionFault | undefined;
+    const user = motionUser(input);
+    const calls: UsageCall[] = [];
+    const write = async (prompt: string, broken: boolean, label: string) => {
+      const call = await this.gateway.call<string>({ ...c.scope, label }, 'motion_html', {
+        kind: 'text', promptId: 'motion', promptVersion: MOTION_PROMPT_VERSION, system: motionSystem, user: prompt, maxOutTokens: 16_000,
+        simulate: () => JSON.stringify(simulateMotion(input, broken ? fault : undefined)),
+      }, signal);
+      const { data, capability: _cap, ...usage } = call;
+      calls.push(usage);
+      let parsed: MotionOutput;
+      try { parsed = MotionOutput.parse(JSON.parse(data)); } catch { return { html: '', check: { ok: false, problems: ['The writer did not return {html, duration} JSON'], networkAttempts: [], duration: null, fps: null, probeFrames: [] }, writer: call.providerId }; }
+      const check = await this.render.validateMotion(parsed.html, { width, height }, signal);
+      return { html: parsed.html, check, writer: call.providerId };
+    };
+
+    let attempt = await write(user, !!fault, `Motion HTML, scene ${c.scene.sceneNo}`);
+    let status: 'valid' | 'repaired' | 'failed' = 'valid';
+    const firstProblems = attempt.check.problems;
+    if (!attempt.check.ok) {
+      attempt = await write(motionRepairUser(user, attempt.check.problems), !!c.req.simulate?.motionFaultTwice, `Motion HTML, scene ${c.scene.sceneNo} (repair)`);
+      status = attempt.check.ok ? 'repaired' : 'failed';
+      calls[calls.length - 1] = { ...calls[calls.length - 1], notes: [...calls[calls.length - 1].notes, `Motion HTML, scene ${c.scene.sceneNo}: the first file failed the contract (${firstProblems.join('; ').slice(0, 300)}); ${status === 'repaired' ? 'repaired' : 'the repair failed too'}`] };
+    }
+
+    // Keep the exact HTML (also the failed one, so it can be inspected) as a versioned motion asset.
+    const htmlAsset = attempt.html
+      ? await this.media.put({ ...meta, kind: 'motion_html', body: Buffer.from(attempt.html, 'utf8'), mime: 'text/html', providerId: attempt.writer, idempotencyKey: `${c.sourceKey}:motion:${status}` })
+      : null;
+    const preview = attempt.html && status !== 'failed'
+      ? await this.media.put({ ...meta, kind: 'motion_html', body: Buffer.from(withPreviewDriver(attempt.html), 'utf8'), mime: 'text/html', providerId: attempt.writer, idempotencyKey: `${c.sourceKey}:motion-preview` })
+      : null;
+    const motionId = randomUUID();
+    const persistMotion = async (tx: Prisma.TransactionClient) => {
+      if (!htmlAsset) return;
+      const v = (await tx.motionVersion.aggregate({ where: { projectId: c.projectId, sceneNo: c.scene.sceneNo }, _max: { version: true } }))._max.version ?? 0;
+      await tx.motionVersion.createMany({
+        data: [{ id: motionId, workspaceId: c.workspaceId, projectId: c.projectId, runId: c.req.runId, storyboardId: c.storyboard.id, sceneNo: c.scene.sceneNo, version: v + 1, htmlAssetId: htmlAsset.id, previewAssetId: preview?.id ?? null, writerProviderId: attempt.writer, status, problems: status === 'valid' ? [] : firstProblems.concat(status === 'failed' ? attempt.check.problems : []), sourceKey: `${c.sourceKey}:${status}` }],
+        skipDuplicates: true,
+      });
+    };
+    if (status === 'failed') {
+      // Record the failed version for inspection, then fail the scene for good (TC-MOT-04).
+      await this.prisma.$transaction((tx) => persistMotion(tx));
+      throw BadOutputError(`Scene ${c.scene.sceneNo}: the Motion HTML failed the contract checks twice (${attempt.check.problems.join('; ').slice(0, 300)}).`);
+    }
+
+    const out = await this.render.renderMotion(attempt.html, { width, height, fps, durationS: c.scene.durationMs / 1000, checkpointKey: `motion-${c.sourceKey.replace(/[^\w.-]/g, '_')}` }, signal);
+    const clip = await this.media.put({ ...meta, kind: 'clip', body: out.mp4, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: 'chromium-render', idempotencyKey: `${c.sourceKey}:clip` });
+    const thumb = await this.putThumb(meta, out.mp4, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
+    const renderNote = out.resumedFromSegment > 0 ? [`Motion render, scene ${c.scene.sceneNo}: resumed from checkpoint segment ${out.resumedFromSegment}`] : [];
+    calls.push({ ...FREE, providerId: 'chromium-render', model: 'frame-capture', units: { frames: out.frames }, latencyMs: 0, notes: renderNote });
+    return this.result(
+      { sceneNo: c.scene.sceneNo, mode: 'motion', clipAssetId: clip.id, thumbAssetId: thumb.id, motionVersionId: motionId, motionStatus: status, frames: out.frames, providerId: attempt.writer },
+      calls, persistMotion,
+    );
+  }
+
+  // ───────────────────────── edit (final assembly) ─────────────────────────
+
+  private async edit(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
+    const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
+    const step = await this.prisma.workflowStep.findUniqueOrThrow({ where: { id: req.stepId }, select: { regen: true } });
+    const sourceKey = `${req.stepId}:r${step.regen}`;
+    const { width, height, fps } = size();
+    const meta = { workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id };
+    const t0 = Date.now();
+
+    const videoStep = await this.prisma.workflowStep.findFirst({ where: { runId: run.id, node: 'video' }, include: { tasks: { orderBy: { sceneNo: 'asc' } } } });
+    const clipIds = (videoStep?.tasks ?? []).map((t) => (t.output as { clipAssetId?: string } | null)?.clipAssetId);
+    if (!clipIds.length || clipIds.some((x) => !x)) throw PermanentError('Some scenes have no video clip yet. Finish the AI video generation step first.');
+    const clips = await Promise.all(clipIds.map((id) => this.media.getBuffer(id!)));
+
+    const voice = await this.voiceFor(run.projectId);
+    const sb = await this.storyboardFor(run.id, run.projectId);
+    const totalMs = sb ? sb.scenes.reduce((n, s) => n + s.durationMs, 0) : 0;
+    let voiceWav = voice ? await this.media.getBuffer(voice.track.audioAssetId) : silenceWav(totalMs || 10_000);
+    const fault = req.simulate?.qcFault;
+    if (fault === 'silence') voiceWav = muteStart(voiceWav, 3500);
+    if (fault === 'black') clips[0] = await this.render.kenBurns(blackPng(), { durationMs: sb?.scenes[0]?.durationMs ?? 3000, width, height, fps, movement: 'static', seed: 'black' }, signal);
+
+    const captions = voice ? this.render.captionsAss({ words: voice.words, width, height, durationMs: voice.track.durationMs }) : null;
+    const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' ? null : 'ambient', width, height, fps }, signal);
+    const probe = await this.render.probe(mp4);
+    const digest = sha256(mp4);
+    const asset = await this.media.put({ ...meta, kind: 'render', body: mp4, mime: 'video/mp4', durationMs, providerId: 'ffmpeg-assembly', idempotencyKey: `${sourceKey}:render` });
+    const thumb = await this.putThumb(meta, mp4, `${sourceKey}:thumb`, Math.min(1500, durationMs / 3));
+    const captionsAsset = captions ? await this.media.put({ ...meta, kind: 'timings', body: Buffer.from(captions, 'utf8'), mime: 'text/x-ssa', idempotencyKey: `${sourceKey}:captions` }) : null;
+    const versionId = randomUUID();
+    return this.result(
+      { mediaVersionId: versionId, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16'] },
+      [{ ...FREE, providerId: 'ffmpeg-assembly', model: 'libx264+aac', units: { seconds: Math.round(durationMs / 100) / 10 }, latencyMs: Date.now() - t0, notes: voice ? [] : ['Edit & render: no voice-over yet, so the video has silence where the voice goes'] }],
+      async (tx) => {
+        if (await tx.mediaVersion.findUnique({ where: { sourceKey } })) return;
+        const v = (await tx.mediaVersion.aggregate({ where: { projectId: run.projectId, format: '9x16' }, _max: { version: true } }))._max.version ?? 0;
+        // FR-APR-05: a new render voids every earlier approval of this project, in the same transaction.
+        await this.approvals.voidForNewVersion(tx, run.projectId, versionId);
+        await tx.mediaVersion.create({
+          data: { id: versionId, workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id, version: v + 1, format: '9x16', assetId: asset.id, thumbAssetId: thumb.id, sha256: digest, durationMs, width: probe.width, height: probe.height, fps: Math.round(probe.fps), sizeBytes: probe.sizeBytes, sourceKey },
+        });
+      },
+    );
+  }
+
+  // ───────────────────────── QC ─────────────────────────
+
+  private async qc(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
+    const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
+    const t0 = Date.now();
+    const editStep = await this.prisma.workflowStep.findFirst({ where: { runId: run.id, node: 'edit', status: 'succeeded' }, select: { outputId: true } });
+    const editOut = editStep?.outputId ? ((await this.prisma.stepOutput.findUnique({ where: { id: editStep.outputId } }))?.data as { mediaVersionId?: string; captionsAssetId?: string | null } | null) : null;
+    const version = editOut?.mediaVersionId ? await this.prisma.mediaVersion.findUnique({ where: { id: editOut.mediaVersionId } }) : null;
+    if (!version) throw PermanentError('There is no final render to check. Run Auto edit & render first.');
+    const mp4 = await this.media.getBuffer(version.assetId);
+    const [probe, analysis] = [await this.render.probe(mp4), await this.render.analyze(mp4, signal)];
+    const { bannedWords } = await this.brand(run.projectId);
+    const voice = await this.voiceFor(run.projectId);
+    const captions = editOut?.captionsAssetId ? (await this.media.getBuffer(editOut.captionsAssetId)).toString('utf8') : null;
+    const { width, height, fps } = size();
+    const report = runQc({ probe, analysis, expected: { width, height, fps, voiceMs: voice?.track.durationMs ?? null }, words: voice?.words ?? [], captions, bannedWords });
+
+    const reportId = randomUUID();
+    const persist = async (tx: Prisma.TransactionClient) => {
+      // A re-run (Retry at the QC gate) replaces the report, unless someone already overrode it.
+      const existing = await tx.qcReport.findUnique({ where: { mediaVersionId: version.id } });
+      if (existing?.overriddenAt) return;
+      const data = { overall: report.overall, checks: report.checks as unknown as Prisma.InputJsonValue };
+      if (existing) await tx.qcReport.update({ where: { id: existing.id }, data });
+      else await tx.qcReport.create({ data: { id: reportId, workspaceId: run.workspaceId, mediaVersionId: version.id, ...data } });
+      await tx.mediaVersion.update({ where: { id: version.id }, data: { qcStatus: report.overall } });
+    };
+    if (report.overall === 'fail') {
+      // A failing render waits for a person: override with a reason, or fix and re-render (FR-QC-02).
+      await this.prisma.$transaction((tx) => persist(tx));
+      const failed = report.checks.filter((x) => x.result === 'fail').map((x) => `${x.label}: ${x.detail}`).join('; ');
+      throw new GateRequired('qc_review', `Quality control failed: ${failed}. Override with a reason, or fix and re-render.`);
+    }
+    const warnings = report.checks.filter((x) => x.result === 'warn').map((x) => `QC warning: ${x.label} (${x.detail})`);
+    return this.result(
+      { overall: report.overall, mediaVersionId: version.id, reportId, checks: report.checks },
+      [{ ...FREE, providerId: 'ffmpeg-qc', model: 'ffprobe+ebur128', latencyMs: Date.now() - t0, notes: warnings }],
+      persist,
+    );
+  }
+}
+
+// ───────────────────────── small audio/image helpers ─────────────────────────
+
+/** 16-bit mono 24 kHz silence. */
+function silenceWav(ms: number) {
+  const rate = 24_000;
+  const n = Math.round((rate * ms) / 1000);
+  const b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVE', 8); b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  return b;
+}
+
+/** QC fault injection: zero the first `ms` of a 16-bit PCM WAV. */
+function muteStart(wav: Buffer, ms: number) {
+  const out = Buffer.from(wav);
+  const rate = out.readUInt32LE(24);
+  const channels = out.readUInt16LE(22);
+  const dataAt = out.indexOf('data') + 8;
+  out.fill(0, dataAt, Math.min(out.length, dataAt + Math.round((rate * ms) / 1000) * 2 * channels));
+  return out;
+}
+
+/** A solid black 16×16 RGB PNG, built properly (signature, IHDR, IDAT, IEND with CRCs). QC fault injection. */
+function blackPng() {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => {
+    const t = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const sum = Buffer.alloc(4); sum.writeUInt32BE(crc(t));
+    return Buffer.concat([len, t, sum]);
+  };
+  const w = 16, h = 16;
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2; // 8-bit RGB
+  const raw = Buffer.alloc((w * 3 + 1) * h); // filter byte 0 + black pixels
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+export const productionLabel = (node: string) => nodeDef(node)?.label ?? node;

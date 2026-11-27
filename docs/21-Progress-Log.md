@@ -1,0 +1,765 @@
+# 21 · Progress Log
+
+| Field | Value |
+|---|---|
+| Product | CreatorFlow AI |
+| Document | Running record of build progress |
+| Started | 2026-11-25 |
+| Plan | [20-Build-Guide](20-Build-Guide.md) |
+
+How to use: update the **status board** when a step changes state, and add a dated entry to the **journal** (newest on top) for every work session: what was done, decisions, blockers, next step.
+
+Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
+
+---
+
+## 1. Status board
+
+### Phase 0: Setup and spikes
+| Step | Task | Status | Date | Notes |
+|---|---|---|---|---|
+| 0.0 | Docs pack (01–19) + Build Guide (20) + Progress Log (21) | ✅ | 2026-11-25 | Baseline docs ready |
+| 0.A | Submit YouTube API audit | ⬜ | | Day-1 task, long lead time |
+| 0.B | Submit Meta App Review (IG / FB / Threads) | ⬜ | | Day-1 task, long lead time |
+| 0.C | Provider keys (Gemini, Groq, Cloudflare, Anthropic, Pexels, Pixabay) | ⬜ | | |
+| 0.D | Install tools (Node, pnpm, Docker, FFmpeg, Ollama, Python) | ⬜ | | |
+| 0.1 | pnpm monorepo `creatorflow-app/` | ✅ | 2026-11-25 | apps/backend (NestJS, ROLE), apps/web (Next.js 15), packages/shared. Typecheck + build green |
+| 0.2 | Docker Compose (Postgres, Redis, S3 storage) | ✅ | 2026-11-25 | PG :5433, Redis :6380, RustFS :9000/9001, bucket `media`. `/health` → ok |
+| 0.3 | CI pipeline | 🟡 | 2026-11-26 | Two jobs: build (boundary check, typecheck, build) and backend tests with Postgres + Redis services. **Every step passes locally**; it runs on GitHub once the repo is pushed |
+| 0.4 | S1 GPU benchmark | ✅ | 2026-11-25 | **No NVIDIA GPU** (Intel Iris Xe, i5-1135G7, 32 GB). Local images, video and LLM not viable → **Hybrid default, cloud images/text**. Local: Kokoro voice, Whisper, render. Report: `spikes/s1-gpu-check/REPORT.md`. ⚠️ Confirm this is the production laptop |
+| 0.5 | S2 Motion HTML → MP4 | 🟡 | 2026-11-26 | Harness **done and passing** on a reference scene: determinism fixed, 60 s renders in 78–109 s (target ≤ 180), negative tests pass. ⛔ **Claude part blocked: API account has no credits.** `spikes/s2-motion-render/` |
+| 0.6 | S4 Crash-safe pipeline skeleton | ✅ | 2026-11-25 | **PASS** — CH-01, 04, 05, 05b, 06 all green. Exactly 8/8 outputs and charges every time. Code + REPORT.md in `creatorflow-app/spikes/s4-crash-safe/` |
+| 0.7 | S5 Publish to test accounts | ⬜ | | Go/no-go critical |
+| 0.8a | S6 voice alignment | ✅ | 2026-11-25 | **PASS** — drift 6 ms, worst 10 ms after onset snapping (raw Whisper: 102 ms drift, 335 ms worst). Kokoro 1.47× real time on CPU. `spikes/s6-voice-alignment/` |
+| 0.8b | S3 script quality | ⬜ | | Needs Gemini, Groq, Anthropic keys |
+| M0 | Go / no-go decision | ⬜ | | |
+
+### Phases 1–9
+| Phase | Name | Status | Started | Finished | Milestone |
+|---|---|---|---|---|---|
+| 1 | Foundation | ✅ | 2026-11-26 | 2026-11-26 | **Exit criteria met:** login → create project works in a real browser (12/12 smoke steps); RBAC and security tests green (27/27, stable over repeated runs) |
+| 2 | Orchestration core | ✅ | 2026-11-26 | 2026-11-26 | **M1 crash-safe pipeline met:** TC-ORC-01…10 green (43/43 API tests, 3 runs in a row); chaos CH-01/02/04/05/05b/06 pass twice in a row against the real app; Automation Studio browser test 9/9 |
+| 3 | AI gateway | ✅ (simulation) | 2026-11-26 | 2026-11-26 | **Done in simulation mode:** TC-AI-01…07, TC-BUD-01…04, CH-07/08/10 green (63/63 API tests, repeated runs); AI models browser test 11/11. Live adapters wait for real keys |
+| 4 | Content steps | ✅ | 2026-11-26 | 2026-11-26 | **Done:** a Hybrid run produces niches, ideas, a script, a storyboard and a **real local voice track** (Kokoro + Whisper timings) in the browser. 97/97 API tests (repeated runs), browser tests 50/50. Text is still simulated until keys |
+| 5 | Visuals and render | ✅ | 2026-11-26 | 2026-11-26 | **M2 first real video met:** a Motion video written, rendered at 1080×1920, assembled with captions, QC-checked, approved and played in the browser. **138/138 API tests** (Phases 1–5, media, render) and **browser tests 67/67** (smoke 12, AI settings 11, automation 9, content 18, video 17), all after the app-shell redesign. Text and video providers still simulated until keys |
+| 6 | Approval portal | ✅ | 2026-11-26 | 2026-11-26 | **M3 met:** on a phone, a client commented at a timestamp, requested changes, the team re-rendered, and the client approved the new version; the run continued and completed (approval browser test 22/22). TC-APR-01..04 and E2E-05 green; **151/151 API tests**. Review emails not sent yet (copy link) |
+| 7 | Publishing | ✅ (simulated platforms) | 2026-11-26 | 2026-11-26 | **M4 met on simulated platforms:** a client approved, the run's Publish step posted to YouTube + Instagram, both reached Published only with the platform id, and the permalinks opened (publishing browser test 20/20). TC-PUB-01..06, CH-09, CH-12 and E2E-06 green; **API tests 166/166** (Phases 1–7). Real platforms wait for app credentials |
+| 8 | Analytics | ✅ (simulated platforms) | 2026-11-26 | 2026-11-26 | **Done:** daily pulls per published post for 30 days (idempotent upsert, backfill after downtime), Analytics page (KPIs vs previous period, daily views by platform with tooltips + table view, campaigns with views per $, top content, CSV), cost vs performance on the project page. **174/174 API tests in one run**; analytics browser test 14/14 |
+| 9 | Hardening and Beta | 🟡 built (simulation) | 2026-11-26 | | **Hardening done, Beta not started:** alerts (email/Telegram, simulated without keys), Ops page, audit log, encrypted backups + a passed restore drill, CH-13/14, health probes, review e-mails + reminders, security fixes (Next 15.5.29, headers, limits), WCAG AA on 28 screens × 2 themes, **Billing & usage** (simulated payments). API: Phase 9 14/14, billing 11/11. Chaos 9/9. **M5 Beta waits for** real keys, 2 pilot clients and UAT |
+| SaaS-A | Multi-tenant foundation | ✅ | 2026-11-27 | 2026-11-27 | **Done:** self sign-up with email verification, password reset, 72 h email invites, one account in many workspaces with a switcher, Owner role, per-workspace deactivation, suspended-workspace and no-workspace screens, Bull Board for platform super admins only. API 221/221 (incl. new tenancy suite 15/15); browser smoke (sign-up → 2nd workspace → switch → verify → invite → accept) passes with no console errors |
+| SaaS-B | Admin Panel | ✅ | 2026-11-27 | 2026-11-27 | **Done:** `/admin` for the platform operator. Overview KPIs and 30-day charts; workspaces (search, filters, detail with usage vs limits, members, runs, billing, audit, Manage: plan, trial, limit overrides, AI caps); create customer + owner invite; suspend / reactivate / soft delete; users (ban, sign out everywhere, reset link, platform role, reset 2FA); cross-tenant runs, usage, billing, ops (system alerts, queues, backups, drills, platform e-mails) and audit with CSV; read-only 30-min support view; TOTP for staff (required in production). API 231/232 in one run (the one miss was the Phase 3 CH-07 timing test, which passed 20/20 on re-run), incl. new platform suite 11/11; browser smoke over every Admin page incl. support view, suspend, TOTP setup + gate on phone width ([ADR-010](16-ADRs.md)) |
+| SaaS-C | Plan enforcement + fairness | ✅ | 2026-11-27 | 2026-11-27 | **Done:** soft block at 100% (402 `PLAN_LIMIT` with resource, used, limit and upgrade) for new videos, clients, social accounts and seats; super-admin `limitOverrides`; 7-day past-due grace; running work never stopped; per-workspace `maxConcurrentRuns` fairness in the orchestration worker; Billing shows the effective limits (`GET /billing/limits`). phase11 **7/7 ×3**, regression **54/54**, ADR-011 |
+| SaaS-E | Docs and bookkeeping | ✅ | 2026-11-27 | 2026-11-27 | **Done:** BRD/PRD scope (v1 SaaS), FRD +31 requirements (TEN, BIL, ENT, PLAT, GA) and 4 new business rules, data model (0013–0017), API spec (§2.1 rewritten, §2.9–2.11 new, error codes, rate limits), security (RBAC with Owner and platform roles, SaaS threat model, audit), traceability (130 FRs, 129 with tests). ADR-010/011 |
+| F1 | Onboarding + lifecycle emails | ✅ | 2026-11-27 | 2026-11-27 | **Done:** Get started checklist (8 steps from real data, hide) on the dashboard; lifecycle emails (welcome, first-run nudge, trial ending, payment reminders days 0/3/6, weekly digest with opt-out + preview), each sent once. API phase13 **6/6**, phase9 + billing **25/25**, browser onboarding **6/6** |
+| F4 | Git + CI safety net | ✅ (no commits yet: owner's OK pending) | 2026-11-27 | 2026-11-27 | **Done:** the existing repo (created 2026-11-25, 0 commits) reviewed. `.gitignore` was letting 550 files / ~250 MB of `.next-prod` cache and any `.env.*` through: fixed (948 → 399 files). New `scripts/check-secrets.mjs`. CI hardened: secret scan, Playwright Chromium for render tests, RustFS pinned by digest, concurrency, timeouts, least-privilege token. Locally: secrets clean, boundaries OK, typecheck OK, lockfile frozen OK, full backend suite **268/269** (1 load flake, see journal) |
+| F3 | Real payments (Razorpay) | ✅ (needs Razorpay keys) | 2026-11-27 | 2026-11-27 | **Done:** Razorpay Payment Links provider (card, UPI, netbanking), signed browser return + webhook applied once, amount check, renewals as invoices paid by link, "Pay now" wording on Billing and in reminder emails. **5/5** against a local fake of the Payment Links API; billing + phase13 + launch + phase11 **32/32**; browser billing **10/10** |
+| F2 | Real Claude adapter | ✅ (needs a funded key) | 2026-11-27 | 2026-11-27 | **Done:** official `@anthropic-ai/sdk` 1.8.0 adapter for Claude Haiku/Sonnet/Opus 5.5; the gateway text path now reaches live adapters (content steps + Motion HTML); streaming, adaptive thinking, cacheable system prompt, cache-aware billing, error mapping. **8/8** against a local fake of the Messages API (incl. end to end with `AI_SIMULATE=false`); phase3 + phase4 **37/37**. Goes live with a key that has credits |
+| GA | Go-live | 🟡 ready to sign | 2026-11-27 | | **Software done; sign-offs pending:** Admin › Launch measures and records the go-live checklist (25 items) and the Business Owner's decision (refused while anything required blocks); UAT feedback per video; AI-content labels on posts (NFR-CMP-04); draft privacy/terms/data deletion pages + Meta deletion callback; production stack (Docker images, Cloudflare Tunnel, Redis password) and a start-up guard. GA API 8/8, GA browser 8/8. **M6 waits for** platform approvals, real keys, pilots/UAT and the sign-offs |
+
+---
+
+## 2. Decisions log
+| Date | Decision | Why | Ref |
+|---|---|---|---|
+| 2026-11-25 | Start with Phase 0 spikes before any feature work | De-risk Motion render, crash safety, publishing first | [05-POC §4](05-POC.md) |
+| 2026-11-25 | Code lives in `AI-Agent/creatorflow-app/` (sibling of `creatorflow/`) | Keeps docs and prototype separate from production code | [07 §1](07-Technical-Design.md) |
+| 2026-11-25 | RustFS instead of MinIO for local S3 storage | MinIO images are no longer publicly pullable (Docker Hub and quay.io both refuse); RustFS speaks the same S3 API. Prod target is still Cloudflare R2 | [06 §8](06-Solution-Architecture.md) |
+| 2026-11-25 | Host ports: Postgres 5433, Redis 6380 | 5432 used by a native Windows Postgres; 6379 used by another project's container (`tfs_redis`) | — |
+| 2026-11-25 | Raw `pg` + `ioredis` for the health check; Prisma comes in Phase 1 | Keep the scaffold minimal | — |
+| 2026-11-25 | One monorepo (web + backend + shared) | Shared types, one PR per feature, one CI; fits the modular monolith | [ADR-001](16-ADRs.md) |
+| 2026-11-26 | Start **Phase 1 before M0** go/no-go | All remaining spikes wait on external inputs (credits, keys, test accounts). Phase 1 (auth, workspace, projects) is needed whatever the spike outcome, so there is no risk of wasted work | [13](13-Project-Plan.md) |
+| 2026-11-26 | Prisma **6.19** + NestJS **10** (not the newest majors) | Stable, well-known APIs; Prisma 7+/8 and Nest 11+/12 changed a lot | — |
+| 2026-11-26 | Sessions: opaque 256-bit token in an HttpOnly, SameSite=Lax cookie; only its SHA-256 is stored; CSRF token bound to the session; 7-day sliding expiry | Matches docs/11 §3.1. A database leak does not expose live sessions | [11](11-Security-Privacy.md) |
+| 2026-11-26 | Audit log made append-only with a **database trigger** (rejects UPDATE/DELETE) | Enforced even if app code has a bug; simpler than a separate DB role for v1 | [08 §3.8](08-Data-Model.md) |
+| 2026-11-26 | Emails stored lowercase, enforced by a CHECK constraint (migration 0002) | A test showed mixed-case emails would never match at login | — |
+| 2026-11-26 | Team invites return a **one-time password** shown once to the admin | There's no email delivery yet (that comes with the notifications module) | [09 §2.1](09-API-Spec.md) |
+| 2026-11-26 | Web calls the API **same-origin** via a Next.js rewrite (`/api/v1` → :4000) | Keeps the session cookie first-party and needs no CORS; production uses a reverse proxy the same way | — |
+| 2026-11-26 | Module boundary rule enforced by `scripts/check-boundaries.mjs` in CI (not an ESLint plugin) | Zero config; fails CI on any import into another module's internals | [ADR-001](16-ADRs.md) |
+| 2026-11-26 | Spikes use their own database `creatorflow_spikes`; tests use `creatorflow_test` (reset each run) | Spike tables in the app database blocked Prisma's first migration | — |
+| 2026-11-26 | Render worker: Chromium `--disable-partial-raster --force-color-profile=srgb`; CDP JPEG q90 capture; 150-frame segments rendered by 3 parallel pages, joined with `-c copy` | Without the flag frames differed by seek history; PNG capture was 6× slower; segments give parallelism **and** checkpoint/resume (TC-MOT-07) with one mechanism | S2 |
+| 2026-11-26 | Determinism is defined on the real render path (full re-render, any parallel layout, every frame bit-identical); random backward scrubbing is not required to be bit-exact | Long backward-jump chains can differ slightly on text scaled by transforms; only preview scrubbing does that | S2 |
+| 2026-11-25 | Default preset **Hybrid**; images, text and premium video go to the cloud; the All Local preset is disabled when there's no GPU | S1: no NVIDIA GPU on the laptop | [05 §4](05-POC.md), S1 |
+| 2026-11-25 | Voice: keep **Kokoro local first** even though it misses the 30 s target (86 s) | Free, background work, fine at 10–30 videos/week; Gemini TTS remains the fallback | S1/S6 |
+| 2026-11-25 | Captions = **script text + Whisper timings + onset snapping** (alignment, not recognition) | Raw Whisper starts words up to 335 ms early after pauses and misspells some words; snapping brings drift to 6 ms | S6 |
+| 2026-11-25 | Steps carry `job_id` (owning job); only that job may execute or finish the step | Lets the reconciler safely supersede a lost job; stale jobs become no-ops. Carry into the Phase 2 data model | S4 |
+| 2026-11-25 | BullMQ pinned to 5.x (~5.81) | Stable, well-known API; 6.x evaluated later | S4 |
+| 2026-11-25 | Scalability strategy: scale processes, not services | Load is background work; stateless API + per-queue workers + multi-tenant scale far; extract modules only on measured need | [ADR-009](16-ADRs.md) |
+| 2026-11-26 | Scene fan-out goes through the **outbox**, one job per scene; no BullMQ Flows | Same crash-safety path as every step; a per-scene retry is just a new job; Flows' parent/child state lives only in Redis, so a Redis wipe (CH-05) would lose it | [07 §2](07-Technical-Design.md) |
+| 2026-11-26 | Pipeline templates (full, scriptvoice, topic, custom) live in code (`packages/shared/src/pipeline.ts`), not the database | Shared by web and API, type-checked; a DB table only when users can make templates | — |
+| 2026-11-26 | Interim **internal approval** endpoint (admin only, `ALLOW_INTERNAL_APPROVAL`, off in production) | Lets the full pipeline be tested before the Phase 6 client portal; removed then | [09](09-API-Spec.md) |
+| 2026-11-26 | Live status: Socket.IO at `/ws` (websocket only, Origin allow-list, session-cookie auth); each API instance subscribes to Redis pub/sub; no Socket.IO Redis adapter | Workers publish to Redis, so every API instance already sees every event; the UI refetches authoritative state from Postgres after events and on reconnect | [09 §4](09-API-Spec.md) |
+| 2026-11-26 | Bull Board at `/api/v1/admin/queues`, admin session only | Queue visibility for operators without another service | — |
+| 2026-11-26 | Workers close the Redis connections they open on shutdown | BullMQ does not close connections passed in; leaked one per restart and hung Jest | — |
+| 2026-11-26 | **Retry and Resume re-issue jobs for deferred scenes** (`queued` / `failed_retryable`) with a fresh job id | The Studio browser test showed scenes queued when the run failed were left waiting ~45 s for the reconciler; a new job id makes any old job unable to claim the task, so there is no double execution | TC-ORC-03 |
+| 2026-11-26 | **The real web app must match, then beat, the prototype on every screen** | The prototype is what stakeholders saw; the production app cannot look like a step back. Parity table in the Build Guide | [20 §4.1](20-Build-Guide.md) |
+| 2026-11-26 | Tailwind colours defined with `color-mix(… <alpha-value> …)` | Opacity modifiers (`border-bad/40`) silently produced nothing with plain `var()` colours | — |
+| 2026-11-26 | **Phase 3 built in simulation mode first** (`AI_SIMULATE=true`): the whole gateway is real; only the provider call itself is simulated, with realistic latency, usage and prices. A provider without a key uses an automatic dummy key | Owner's request: run everything on dummy keys now, add real keys later. Live adapters plug into `LIVE_ADAPTERS` with no other changes | [10 §8](10-AI-Model-Strategy.md) |
+| 2026-11-26 | Provider catalog (capability, tier, price, limits, licence) is code in `packages/shared/src/ai.ts`, not a `provider_configs` table | One source for router and UI; editable prices (FR-AI-07, a "should") deferred until someone needs to edit them | [08 §3.6](08-Data-Model.md) |
+| 2026-11-26 | API keys are **per workspace** (`provider_keys`, AES-256-GCM), not on the global provider config | Multi-tenant: one agency's key must never pay for another's calls. Circuit breakers and quotas are per workspace for the same reason | [11](11-Security-Privacy.md) |
+| 2026-11-26 | A capability's **mode is the most expensive tier allowed** (local ⊂ cloud free ⊂ cloud paid); the ordered list sets priority | Matches docs/10 §3 presets (e.g. Hybrid text: Gemini → Groq → Haiku); "no paid unless allowed" is a single comparison | [10 §3](10-AI-Model-Strategy.md) |
+| 2026-11-26 | No provider / budget blocked → the step **waits at a gate** (`no_provider`, `budget_reached`) and Retry continues it; when every allowed provider keeps failing, the retries run first and then the step waits instead of failing | A provider outage or a budget is fixed by a person, not by retrying content; the run must never spend past a cap or silently go paid | TC-AI-03, FR-BUD-02 |
+| 2026-11-26 | Budget holds are settled **in the same transaction as the `ai_usage` row**; every budget-row lock is taken in id order | Budget spend always equals the ledger; one global lock order removes the reserve/settle deadlock seen under load | TC-BUD-02 |
+| 2026-11-26 | Captions (`transcribe`) are routed for the Edit step; the Video step uses the `video` capability for every video mode for now | Phase 5 splits Video by mode (Cheap → local Ken Burns, Motion → `motion_html` + render, Premium → `video`) | [10 §2](10-AI-Model-Strategy.md) |
+| 2026-11-26 | One `ai-cloud` queue for all provider calls in Phase 3 (no `ai-local` queue yet) | Real local engines arrive in Phase 5; until then the split adds nothing | [07 §7.2](07-Technical-Design.md) |
+| 2026-11-26 | **Content rows are written in the step's own transaction** (`NodeResult.persist`), keyed by `<stepId>:r<regen>` | A script, scenes, usage rows and budget settlement commit together or not at all; a retried or duplicate job never makes a second version | [07 §3](07-Technical-Design.md) |
+| 2026-11-26 | Versioned prompts in code (`niche@1`, `research@1`, `script@1`, `storyboard@1`, `scene@1`), each with a Zod schema, **one repair attempt**, then `BadOutputError`; a deterministic simulator answers while there are no keys | docs/10 §6. Real models plug in behind the same prompts | [10 §6](10-AI-Model-Strategy.md) |
+| 2026-11-26 | Research text is fenced in `<untrusted_data>` (tags inside it neutralised) and the system rule says "data only"; a simulated injection signal runs on every research step | FR-RES-02 / TC-SEC-04 | [11](11-Security-Privacy.md) |
+| 2026-11-26 | Scripts, storyboards and voice tracks are **immutable versions**; editing a scene makes a new storyboard version; downstream items show "out of date" when their source changed | History, compare and restore for free; later steps can't silently use mismatched inputs | [08 §3.4](08-Data-Model.md) |
+| 2026-11-26 | **Voice is real now, with no key:** local Kokoro-82M + Whisper (`onnx-community/whisper-base_timestamped`) in a long-lived **worker thread**; captions keep the script words, Whisper gives only the timings | Free and private; the worker thread keeps the BullMQ lock renewals running during ~90 s of synthesis | S6, [10 §2](10-AI-Model-Strategy.md) |
+| 2026-11-26 | Whisper runs in **20 s windows with a 3 s stride** (not 30/5), with an automatic retry on 15 s windows if timings look collapsed | transformers.js 3.8 dropped the first window's word timestamps on a 57 s track (83 words stuck at 29.98 s); 20/3 timed all 152 words | — |
+| 2026-11-26 | Voice step timeout 20 min | Kokoro runs ~1.6× real time on this CPU; a 3-minute script needs ~5 min plus alignment | [07 §6](07-Technical-Design.md) |
+| 2026-11-26 | Media in S3 (RustFS locally, R2 later) with content-addressed keys `ws/<ws>/<kind>/<sha256>`; the UI uses a same-origin `/media/:id/file` that redirects to a 5-minute signed URL | Workspace check on every access; no public objects | [11](11-Security-Privacy.md) |
+| 2026-11-26 | Video by mode: **Cheap** = local Ken Burns (FFmpeg zoompan), **Motion** = AI-written HTML validated in a locked-down Chromium page, one repair, then frame-by-frame render with checkpoints, **Premium** = gateway `video` call | Cheap is free; Motion gives crisp brand text at low cost; Premium buys realism | [07 §8](07-Technical-Design.md) |
+| 2026-11-26 | QC failures stop the run at a `qc_review` gate; an override needs a reason (≥ 10 chars) and is audited | A bad render never reaches the client silently, but a person can accept an intended result | FR-QC-01 |
+| 2026-11-26 | Regenerating a scene's image or clip resets Edit and QC, so the final video is re-rendered and re-checked automatically | The final video can never be older than its scenes | FR-REN-03 |
+| 2026-11-26 | Captions end at the voice length | The last caption lingered 0.4 s past the video and failed QC | — |
+| 2026-11-26 | Orchestration tests (Phase 2) run with `simulate.fakeMedia` (instant media fakes); real rendering is covered by phase5/render specs | Real renders made 13-step orchestration tests slow and starved each other | — |
+| 2026-11-26 | App shell follows the prototype: Workspace / Create / Deliver / Admin sidebar with icons, top bar (search Ctrl K, New automation, theme, avatar), 24 px page titles, content left-aligned to the sidebar up to 1440 px. Create studios open for the current project; later-phase screens show as "Soon" | User review: the real app must look like the prototype, with no centring gap | [18](18-UI-Design.md) |
+| 2026-11-26 | Dashboard KPIs come from `GET /dashboard` (real counts); published/scheduled show "—" until Phase 7 | Never show fake numbers | — |
+| 2026-11-26 | Review links are 256-bit random tokens; only their SHA-256 is stored and the scope (approval → one media version) comes from the database row | Same strength as an HMAC token, plus revocation, expiry and "last opened" for free; the raw link is shown once | [11 §3.2](11-Security-Privacy.md) |
+| 2026-11-26 | Approval module never imports orchestration: orchestration registers a decision handler at start-up; production voids approvals inside the same transaction that creates a media version | Keeps module boundaries acyclic; an approval can never outlive its version | [07 §5.3](07-Technical-Design.md) |
+| 2026-11-26 | "Request changes" keeps the run at the approval gate with reason `changes_requested`; regenerating scenes or re-rendering resets Edit → QC → Client approval, which opens a new approval for the new version | The run never continues on a version the client did not approve | FR-APR-04/05 |
+| 2026-11-26 | Review emails are not sent yet; the API returns `emailed: false` and the UI makes "Copy link" the main action | No mail provider until the notifications work (Phase 9); never pretend a mail was sent | FR-APR-01 |
+| 2026-11-26 | Publishing uses simulated YouTube / Instagram / Facebook / Threads (simulated OAuth consent, uploads, containers, daily limits) that keep their own records in `sim_platform_posts` | No platform app credentials yet; chaos tests can count real "platform" posts; real adapters plug in behind the same interface | [06 §7](06-Solution-Architecture.md) |
+| 2026-11-26 | Postgres is the publish queue: posts are claimed with a lease (`FOR UPDATE SKIP LOCKED`), one per account at a time; an expired lease is how a crashed worker shows | Simpler than another BullMQ lane and exactly what crash recovery (CH-09) needs; state survives in the same rows | [07 §7.3](07-Technical-Design.md) |
+| 2026-11-26 | Publish attempt rows: one per (version, platform, account), reused by retries; the durable handle is saved before bytes are sent; "published" only with the platform id; partial unique index on published attempts; recovery checks the handle, then a hidden `cf:` tag | No double posts across retries, timeouts and crashes (FR-PUB-06, TC-PUB-04) | [07 §7.3](07-Technical-Design.md) |
+| 2026-11-26 | The approval and the SHA-256 of the exact bytes are re-checked right before upload | TC-PUB-06; a changed file never goes out under an old approval | [11 §3.3](11-Security-Privacy.md) |
+| 2026-11-26 | The run's Publish step finishes with a "nothing published" note when the client has no connected accounts | Runs for clients that publish manually (or not yet connected) still complete; nothing is faked | — |
+| 2026-11-26 | Analytics stores the platforms' lifetime totals per post per UTC day (unique post+day, upserted); daily numbers are differences | Re-pulls never duplicate (FR-ANL-01); a missed day is filled by the next catch-up; finished days are stable | [08](08-Data-Model.md) |
+| 2026-11-26 | The "nightly" pull is a catch-up every 10 min that fills every finished day without a snapshot, plus an admin "Sync now" that also refreshes today (partial) | Survives downtime without a cron; data shows the day after publishing, or at once with Sync now | FR-ANL-01 |
+| 2026-11-26 | Views per $ uses the project's run costs (sum of `cost_actual`) | FR-ANL-03 without a second cost model | — |
+| 2026-11-26 | Interactive AI edits (scene regenerate, voice preview) go through the same router and budgets without a run (workspace and client caps apply, no run cap) | One path for every AI call: routing, fallback, budgets and usage stay consistent | — |
+| 2026-11-26 | Alerts are rules evaluated from the database every minute (failed runs, stuck gates, queue backlog, open AI circuits, disk, backups, publish problems), deduplicated by key (the count goes up) and resolved automatically when the condition clears | No alert storms; the bell shows what is wrong now | [15 §5](15-Operations-Runbook.md) |
+| 2026-11-26 | Email goes through Resend's HTTP API and Telegram through the Bot API; with no key set, every message is recorded as "Simulated" in Ops → Messages instead | Same simulation-first rule as AI and publishing; nothing pretends to be sent | — |
+| 2026-11-26 | Backups: `pg_dump` (through `docker exec` here) → AES-256-GCM → S3 bucket `backups` (RustFS now, R2 later); keep 30 daily + 12 monthly; a restore drill restores into a throwaway database and compares row counts per table | A backup only counts when it has been restored (docs/15 §4) | [15 §4](15-Operations-Runbook.md) |
+| 2026-11-26 | Renders are refused (retryable, alert raised) below `DISK_MIN_FREE_PCT` free space, after purging temp files | CH-13: a full disk delays work instead of corrupting it | [14](14-Testing-Strategy.md) |
+| 2026-11-26 | Jobs carry a `schemaVersion`; a worker that is older than the job leaves it delayed for a compatible worker | CH-14: rolling deploys never run a job with the wrong code | — |
+| 2026-11-26 | Analytics stores daily deltas next to the lifetime totals; reads aggregate in SQL and are cached for 60 s (cleared by every pull); the dashboard is one query | Load test: dashboard and analytics were 5–25× over NFR-PERF-02 because rows were materialised in Node | NFR-PERF-02 |
+| 2026-11-27 | Review portal: an IP that sends 20 invalid tokens in a minute gets 429 before any lookup; every 429 has `Retry-After`; API responses are `no-store`; simulated publishing is off by default in production | Security check findings 6–11 | [11](11-Security-Privacy.md) |
+| 2026-11-27 | Billing uses the prototype's plans (Free $0 / Starter $29 / Creator $79 / Agency $249 / Enterprise custom) on a **simulated payment provider**: a checkout page with test cards (•••• 4242 is charged, •••• 0002 is declined), the same flow a real provider's hosted checkout + return URL will use | Simulation-first, like AI and publishing; BRD §6.2 keeps real subscription payments out of v1, so Stripe/Razorpay plug in behind `PaymentsProvider` later | [01 §6.2](01-BRD.md) |
+| 2026-11-27 | New workspaces get a 14-day Agency trial. Upgrades are immediate and prorated for the time left; downgrades and cancellations wait for the end of the period; ending a trial moves to Free | Standard SaaS behaviour that never charges twice for the same days | — |
+| 2026-11-27 | Renewals run from the database every minute: one invoice per period (idempotency key = the period's end), several missed periods are caught up, each invoice = next period's plan + the ending period's overage | Survives downtime; a renewal can never bill twice | — |
+| 2026-11-27 | A declined renewal (or a trial ending without a card) → **past due** + a `payment_failed` alert; adding a card retries every unpaid invoice and makes it active again. Nothing is blocked while past due | Plan limits and payment state are shown and alerted, never enforced (BRD §6.2) | — |
+| 2026-11-27 | "Videos" for plan limits = projects that produced a final video in the period (re-renders of the same project count once) | Client-requested changes must not use up the plan | — |
+| 2026-11-27 | Client cost statements: AI spend per client through its runs, with videos and posts, a markup % and CSV; spend outside runs is shown as "not tied to a client" | Agencies rebill their clients; totals reconcile with the ai_usage ledger | — |
+| 2026-11-27 | GA readiness is a live page (Admin › Launch), not a document: 25 items from docs/15 §8 and test strategy §6/§8. Automatic items are measured on every load; manual items need a note (waivers a reason of 10+ characters). The go-live decision is refused while anything required blocks, and reopening an item withdraws it | A checklist that can drift from reality is not evidence; the M6 sign-off must be traceable | [15 §8](15-Operations-Runbook.md) |
+| 2026-11-27 | Posts carry an `aiDisclosure` flag, on by default, sent to the platform as its AI-content label (YouTube "altered or synthetic content", Meta "AI info"). Editors can turn it off per post with a warning | NFR-CMP-04: our videos use AI voices and generated scenes, which count as realistic synthetic content | NFR-CMP-04 |
+| 2026-11-27 | Meta data deletion callback: verify `signed_request` (HMAC-SHA256, app secret), delete that person's tokens, disconnect the accounts, hold their scheduled posts, return a status URL + confirmation code | Meta App Review requirement; deletion is immediate and auditable | NFR-CMP-01 |
+| 2026-11-27 | v1 production = `docker-compose.prod.yml` on the laptop with a **Cloudflare Tunnel** for HTTPS (no open ports, outbound only) instead of a reverse proxy with a public IP | Clients must reach review links from the internet; a laptop should not expose ports | [06 §8.1](06-Solution-Architecture.md) |
+| 2026-11-27 | In production the backend refuses to start on HTTP, weak/default secrets, internal approval or simulated AI/publishing (`ALLOW_SIMULATION_IN_PRODUCTION` for staging only) | NFR-SEC-08: misconfiguration fails loudly at start instead of silently in front of clients | NFR-SEC-08 |
+| 2026-11-27 | **CreatorFlow becomes a multi-tenant SaaS** (ADR-010, supersedes BRD §6.2 "no public sign-up"): customers self-sign-up (own workspace + trial) or are created by the platform super admin; one login can belong to many workspaces | Owner asked to onboard many customers and track them from an admin panel | plan file |
+| 2026-11-27 | Roles: workspace `owner > admin > editor` (rank check, so every existing `@Roles('admin')` admits owners unchanged) + a separate **platform role** (`none / support / superadmin`) on the user for the SaaS operator | Keeps tenant RBAC and operator access apart; no controller had to change | [11 §2](11-Security-Privacy.md) |
+| 2026-11-27 | Deactivation moved from the user to the membership; `users.deactivated_at` is now a platform ban only | Removing a freelancer from agency A must not lock them out of agency B | — |
+| 2026-11-27 | Invites are 72 h single-use email links (only the SHA-256 is stored, link redacted in the outbox); the link is also shown to the inviting admin so it can be shared while email is simulated. Accepting with an existing account needs its password (or a live session) | FR-AUTH-03 as written; replaces the one-time password | FR-AUTH-03 |
+| 2026-11-27 | Self sign-ups can explore immediately but must verify their email before starting runs, inviting, or connecting social accounts. Admin-created and invited accounts count as verified (column default) | Stops throwaway sign-ups from spending AI budget; no friction for invited people | — |
+| 2026-11-27 | Switching workspace re-points the session and rotates its CSRF token; the web app then reloads on the dashboard | No cached data, socket room or "last project" can leak across tenants | — |
+| 2026-11-27 | The ops outbox list shows only the workspace's own messages; null-workspace messages (verify/reset emails) are platform-only | Those rows belong to no tenant | — |
+
+## 3. Blockers / open questions
+| Date | Item | Owner | Status |
+|---|---|---|---|
+| 2026-11-27 | Docker Compose publishes Postgres, Redis (no password) and RustFS on 0.0.0.0 with default credentials. Fix: bind to `127.0.0.1` and set a Redis password, which means recreating the shared containers (data volumes stay) | Owner | Open: needs a go-ahead, must be done before hosting (NFR-SEC-08) |
+| 2026-11-27 | Real keys for Beta: AI providers, YouTube/Meta app credentials (and app review), Resend, Telegram bot, Cloudflare R2 | Owner | Open |
+| 2026-11-27 | Beta needs 2 pilot clients and UAT | Owner | Open |
+| 2026-11-26 | Anthropic API account has **no credits** ("credit balance is too low"); blocks the Claude part of S2 and S3 | Owner | ⛔ Open: add ~$5 in Console → Billing |
+| 2026-11-25 | Is this dev laptop the production laptop? (affects S1) | Owner | Open |
+
+---
+
+## 4. Journal (newest first)
+
+### 2026-11-27 (session 11, continued): Phase F4, git + CI safety net ✅ (no commits yet)
+- **Found:** `creatorflow-app` was already a git repo (initialised 2026-11-25 on `master`, **zero commits**, no remote), with a CI workflow from 2026-11-26. F4 therefore reviewed and hardened what existed instead of starting over.
+- **.gitignore gaps fixed:**
+  - `apps/web/.next-prod` (the production build dir, `NEXT_DIST_DIR`) was not ignored: 550 files including ~250 MB of webpack cache would have gone into the first commit. Added `.next-*/`.
+  - Only `.env` was ignored; `.env.production` or `.env.local` would have been committed. Added `.env.*` with `!.env.example` and `!.env.production.example`.
+  - Result: 948 → 399 files would be committed; the largest is `pnpm-lock.yaml` (265 KB).
+  - Lesson: gitignore has no trailing comments; `.next-*/   # note` silently matched nothing.
+- **Secret scan** (`scripts/check-secrets.mjs`): scans every file git would commit (tracked + untracked-not-ignored, so it works before the first commit) for Anthropic, OpenAI, Razorpay, AWS, GitHub, Slack, Resend, Google, Telegram keys and private keys; fails if `.env` is tracked. `apps/backend/test/` is allowed (obviously fake fixtures). It was proved with a planted AWS-style key (exit 1), then the probe was removed. Clean: 399 files.
+- **CI** (`.github/workflows/ci.yml`):
+  - **Gap fixed:** render tests launch Playwright's Chromium, which the CI job never installed (the production image gets it from the Playwright base image). Added `playwright install --with-deps chromium`.
+  - The storage service was `rustfs/rustfs:latest`; it is now pinned to the digest the suite runs against locally.
+  - Added a secret-scan step, `permissions: contents: read`, `concurrency` (a newer push cancels the old run), job timeouts (20 / 45 min), `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`, and push triggers limited to main/master (PRs still run).
+- **Checked locally, as CI would run it:**
+  - secret scan clean; boundaries OK; typecheck of all packages OK;
+  - `pnpm install --frozen-lockfile --lockfile-only` passes and leaves the lockfile unchanged;
+  - full backend suite **268/269**, about 20 minutes, jest turn coordinated with ai-agent-ee and ai-agent-46.
+- **Known flake:**
+  - phase2 `TC-ORC-01` (full run, asserts every scene `attempt === 1` and exactly 28 usage rows) failed once in the full suite. It took 131 s there against 66 s alone. It passed in three later runs (phase2 alone ×2, phase5 → phase2).
+  - The error text was not captured (the run's output was filtered).
+  - Suspect: under load, `WORKER_STALLED_MS=2000` marks a busy scene job stalled and runs it again.
+  - The test was not changed without evidence. If CI hits it, read the assertion message first.
+- **Not done (needs the owner):**
+  - the first commit (only with the owner's OK);
+  - a GitHub remote and branch protection requiring CI;
+  - image publishing on tags (the runbook now says "planned").
+- **Also noticed:** three `ts-node-dev` backends watch `apps/backend` and race for :4000 (reported by ai-agent-46). Left for the owner; they are not this session's processes.
+
+### 2026-11-27 (session 11, continued): Phase F3, real payments with Razorpay ✅ (needs Razorpay keys)
+- **Decision:** the owner chose Razorpay. It uses Payment Links through plain REST, with renewals paid by link; automatic mandates are deferred (ADR-012).
+- **Provider** (`billing/internal/razorpay.ts`):
+  - `createLink` POSTs `/v1/payment_links` with Basic auth; 5xx or network → TransientError, other errors → PermanentError.
+  - `verifyReturn` checks `razorpay_signature` = HMAC-SHA256(key secret, `link_id|reference_id|status|payment_id`). It was checked against the test vector in Razorpay's docs.
+  - `verifyWebhook` checks `X-Razorpay-Signature` over the raw body (timing-safe).
+  - The provider is active when `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` are set; otherwise billing stays simulated.
+- **Billing service:**
+  - Checkout creates a link for the plan quote or the unpaid total; the link lives 24 hours.
+  - The return and the webhook both call `applyHostedPayment`, which takes the session once (GETDEL) and otherwise finds the invoice `checkout:<token>`, so one payment gives one invoice.
+  - A different paid amount → `billing.amount_mismatch` audit, nothing applied.
+  - A renewal → open invoice "Awaiting payment by link", past due, alert "Invoice due".
+  - The summary reports `provider`.
+- **Web and email:**
+  - Billing shows a Razorpay note.
+  - The past-due banner says "Invoice due" with **Pay now**.
+  - The payment method row reads "Razorpay: card, UPI or netbanking, paid by link".
+  - Reminder emails say "Your CreatorFlow invoice is due".
+- **Fixes on the way:**
+  - The webhook returned 500 "stream is not readable" because Nest's JSON parser had already consumed the body. Switched to Nest `rawBody: true`.
+  - The test sent a Buffer that supertest serialised as JSON; it now sends the string.
+- **Tests:**
+  - `test/razorpay.spec.ts` **5/5** against a local fake: signed return, forged signature, webhook + replay, amount mismatch, renewal by link.
+  - Regression: billing + phase13 + launch + phase11 **32/32**; browser billing **10/10** (simulated mode unchanged).
+- **Open:** Razorpay test keys, a webhook pointed at the public API URL, the FX rate, and KYC before live keys.
+- **Next:** F4, git + CI safety net (no commits without the owner's OK).
+
+### 2026-11-27 (session 11, continued): Phase F2, real Claude adapter ✅ (needs a funded key)
+- **Gap found first:** the gateway only sent `node` requests to live adapters, but every content step (niche, research, script, storyboard, scene edits) and Motion HTML make `text` requests. A live adapter would never have been used. The gateway now sends text requests to a live adapter's `text()` when one exists, AI_SIMULATE is off and a real key is stored.
+- **Adapter** (`ai-gateway/internal/claude.ts`):
+  - Uses the official `@anthropic-ai/sdk`, pinned to **1.8.0**, the newest release over two weeks old (1.14.0 was 2 days old).
+  - Registered for `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5`.
+  - Request: `messages.stream(...).finalMessage()`; adaptive thinking left on (the 5.5 default) with 8K tokens of room on top of the prompt's output budget; a cacheable system prompt (top-level system block with `cache_control`).
+  - Output: ```json fences and surrounding prose are stripped; the step's own schema validation and single repair still apply.
+  - Usage: billed with cache writes counted at 1.25× and reads at 0.1×, so the existing price × units formula stays correct.
+  - Errors: 401/403 → AuthError; 429 → QuotaError with Retry-After; 5xx, overloaded or network → TransientError; other 4xx → PermanentError; refusal or cut-off → BadOutputError, after which the gateway tries the next provider.
+  - "Test key" makes one `models.list({limit:1})` call.
+  - `maxRetries: 0`, because the gateway owns retries, fallback and circuit breakers.
+  - `ANTHROPIC_BASE_URL` (optional) supports a proxy.
+- **Prices checked** against the Claude API reference (not from memory): Haiku 5.5 $0.10/$0.50, Sonnet 5.5 $2/$10 and Opus 5.5 $4/$20 per million tokens all match `packages/shared/src/ai.ts`. Haiku's price above 100K-token prompts ($0.50/$2.50) is not modelled; our prompts are far smaller.
+- **Tests:**
+  - **Harness:** `test/fake-anthropic.ts` is a local HTTP fake of the Messages API speaking the real wire format: JSON errors and the SSE event sequence. The real SDK is exercised end to end without network or credits.
+  - **Adapter 6/6:** fence stripping and request shape; cache-aware units; refusal and cut-off; 401/429/529/400 mapping; abort; key test.
+  - **App with `AI_SIMULATE=false` 2/2:** store a key, Test key, route text to Claude, then a call through `AiGateway.call` is answered by Claude and billed $0.0007 for 2K in + 1K out; a rejected key shows AuthError.
+  - **Regression:** phase3 + phase4 37/37.
+- **Learned:** SDK 1.x sends the key as `Authorization: Bearer`, not `x-api-key`. I checked it in the SDK source; the fake accepts both.
+- **Open:**
+  - A real call needs an Anthropic key **with credits**. The earlier blocker, "credit balance is too low", still applies.
+  - The prompts have not been tuned against real Claude output yet.
+- **Next:** F3, real payments (Razorpay).
+
+### 2026-11-27 (session 11, continued): Phase F1, onboarding + lifecycle emails ✅
+- **Why:** the user chose the next phase from a ranked list, in this order: onboarding + emails, a real Claude adapter, real payments, then git + CI. They also approved the purge job, which the parallel session built (FR-PLAT-06 is now done; docs updated).
+- **Built:**
+  - **Backend:**
+    - a new `lifecycle` module and migration `0018_lifecycle` (`lifecycle_emails`, `workspaces.onboarding_dismissed_at`);
+    - `GET /onboarding`, `PUT /onboarding/dismissed`, `GET /lifecycle/digest-preview`;
+    - a worker tick every `LIFECYCLE_TICK_MS`. Each email is claimed by a unique key before it is sent and goes through MessagesService, simulated until Resend is set up;
+    - `weeklyDigest` added to notification settings (default on).
+  - **Web:** the `GetStartedCard` on the dashboard (progress, next step highlighted, resend verification, Hide), plus the weekly digest switch and preview dialog in Settings → Notifications.
+- **Verified:**
+  - phase13 6/6: checklist from data; welcome only to verified owners and never to suspended workspaces; nudge only without runs; trial ending to owners and admins, not editors, and not when a card exists; reminders on days 0/3/6 once each and none after the block; digest once per ISO week after Monday 08:00, honouring the opt-out.
+  - phase9 + billing 25/25. One phase9 exact-equality assertion now includes `weeklyDigest`.
+  - Browser onboarding 6/6: a real sign-up, the card, resend, links, phone width, Hide persists, digest preview.
+- **Coordination:** migration numbers were agreed (0018 mine, 0019 the purge), and test runs taken in turns.
+- **Next:** F2, a real Claude adapter for text steps.
+### 2026-11-27 (session 13, continued): 30-day purge of deleted workspaces ✅ (FR-PLAT-06)
+- **Built:**
+  - **`PurgeService` (platform-admin):** runs every `PURGE_TICK_MS` (6 h) on worker processes. It purges workspaces that are `deleted` and older than `WORKSPACE_RETENTION_DAYS` (30).
+    1. Stored files go first: `MediaService.deleteWorkspaceObjects`, everything under `ws/<id>/`.
+    2. Then every table with a `workspace_id`, in one transaction. The children-first order is computed from the live foreign keys, so tables added later are covered automatically.
+    3. The workspace row stays as an anonymised tombstone (`purged_at`). The subscription, invoices and the append-only audit log are kept; people keep their accounts.
+    4. A Redis lock prevents two purges of the same workspace at once. Failures are retried on the next tick. Each purge is audited as `platform.workspace_purged`, with row and file counts.
+  - **Migration `0019_workspace_purge`** (`workspaces.purged_at`), applied to the dev DB.
+  - **Restore rules:** restore is refused after a purge and after the retention window.
+  - **Admin Panel:** shows "Restorable until <date>" or "Data permanently erased on <date>", and hides Restore once purged.
+- **Verified:** `workspace-purge.spec.ts` 2/2:
+  - files and rows are erased while tombstone, billing and audit stay;
+  - workspaces inside the window and live ones are untouched;
+  - a second pass does nothing;
+  - a purged workspace can't be restored, and one inside the window can.
+  - The platform suite stays at 11/11.
+
+### 2026-11-27 (session 13, continued): Real YouTube adapter + clear "simulated" labels 🟡 (waits for Google credentials)
+- **Why:** the owner saw "Connect" link an account instantly without knowing whose it was. Every platform was simulated: a stand-in account named after the client, and nothing posted.
+- **Built:**
+  - **`modules/publishing/internal/youtube.ts`:** a real YouTube adapter on the YouTube Data API v3 and Google OAuth, using plain `fetch`.
+    - Sign-in uses Google's own consent screen (`access_type=offline`, `prompt=consent select_account`), so the person picks the Google account and channel. Scopes: `youtube.upload` and `youtube.readonly`.
+    - Code exchange reads the channel name and handle. A Google account without a channel, or without the upload permission, is refused. Refresh keeps the refresh token; `invalid_grant` means reconnect.
+    - Upload is resumable: the session URL is the durable handle, then the bytes are PUT, the status is polled (`uploaded` → processing, `processed` → ready), and the video id is recovered from the session after a crash.
+    - Privacy comes from the post and `containsSyntheticMedia` from the AI label. Crash recovery finds the hidden tag in the channel's uploads. Statistics give views, likes and comments.
+    - The daily cap is the Google project quota (`YOUTUBE_DAILY_UPLOADS`, default 6), counted across real accounts. Quota and permission errors are permanent; 429 and 5xx are retried.
+  - **Per-platform mode:**
+    - YouTube is live when `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` are set; the others stay simulated.
+    - `adapterFor(account)` keeps every existing simulated account on the simulator and sends real accounts to the real API. A simulated `sim-` code is accepted only while simulation is on.
+    - `GET /social-accounts/modes` tells the UI which mode each platform is in.
+  - **Analytics:** real accounts snapshot only today, because the platform reports totals as of now.
+  - **UI:**
+    - The Social Accounts page shows a "Simulation mode for …" banner, a "Simulated: not a real account" or "Real account" badge on each account, "Connect test YouTube" vs "Connect YouTube" (which says it opens Google sign-in), and "Not set up" when neither mode is available.
+    - The simulated consent page carries a yellow "Simulator, not the real YouTube" warning.
+- **Also fixed (from the docs session's review):**
+  - The publisher no longer claims posts of suspended or deleted workspaces.
+  - Billing renewals skip them.
+  - Restoring a deleted workspace is refused after 30 days.
+- **Verified:**
+  - `youtube.spec.ts` 9/9 against a scripted fake of Google's APIs (no network).
+  - Phases 7 and 8, launch and the platform suite: 51/51 together.
+  - Browser: the banner, the badges, the simulated consent warning, then connect, with no page errors.
+- **Not verified yet:** a real upload to YouTube. It needs the owner's Google Cloud OAuth client: a project, the YouTube Data API v3, a consent screen with test users, and redirect URI `<web URL>/api/v1/social-accounts/callback/youtube`.
+- **Next:** the owner creates the Google credentials, then a live test on their own channel (unlisted). After that, Meta (Instagram, Facebook, Threads) once its app review starts.
+
+### 2026-11-27 (session 11, continued): Multi-tenant SaaS, Phase E (docs) ✅
+- **Split:** this session wrote the docs. The parallel session fixed the gaps they surfaced and is building a real YouTube adapter.
+- **Method:** a read-only inventory of the code (every route with its guard, migrations 0013–0017, error codes, TTLs and rules). The docs describe what the code does, and every test name cited in the traceability matrix was checked against the specs (41 of 41 found).
+- **Updated:**
+  - **01-BRD:** §6.1a adds the SaaS scope. §6.2 now keeps only a real payment provider, organisations and row-level security for later.
+  - **02-PRD:** PR-23 is in scope; new PR-25 to PR-28, user stories US-14 to US-18, and a "v1 SaaS" release row.
+  - **03-FRD:** Owner and platform roles; FR-AUTH-02/03 and FR-OPS-01/02 revised; new modules TEN (7), BIL (7), ENT (5), PLAT (6), GA (6); business rules BRL-07 to BRL-10.
+  - **08-Data-Model:** new and changed columns on users, sessions, workspaces and members; invites, auth_tokens, subscriptions, invoices, launch_items, uat_feedback and data_deletion_requests; ER diagram; retention.
+  - **09-API-Spec:** error codes 402/403/410; §2.1 auth and team rewritten (sign-up, verify, reset, switch, workspaces, invites, transfer); new §2.9 billing, §2.10 platform administration (PSU/PSA, TOTP, support view) and §2.11 go-live and compliance; `/health/version`; rate limits.
+  - **11-Security:** RBAC with Owner, support and super admin; guard order; support-view and TOTP rules; §3.7 SaaS threat model; audited events.
+  - **17-Traceability:** PR-23 and PR-25 to PR-28 map to their requirements, and 31 new requirements map to tests.
+- **Found while documenting:**
+  - Suspended or deleted workspaces kept publishing queued posts and renewing subscriptions. The parallel session fixed both, and also made reactivation refuse deleted workspaces older than 30 days.
+  - A suspected missing email-verification gate on runs and social connections was a false alarm.
+- **Open:**
+  - FR-PLAT-06: purging deleted workspaces after 30 days is not built (it waits for the owner's go-ahead).
+  - Invoice retention period: to be confirmed by the owner.
+  - The real payment provider.
+
+### 2026-11-27 (session 11, continued): Multi-tenant SaaS, Phase C (plan enforcement + fairness) ✅
+- **Split:** this session built C while the parallel session built B + D2. Both share the `LimitOverrides` contract in `packages/shared/src/billing.ts`, which the Admin Panel writes and the entitlements read. Decision record: ADR-011.
+- **Built:**
+  - **Plans:** `seats` and `maxConcurrentRuns` per plan (Free 1/1, Starter 3/2, Creator 5/3, Agency ∞/5, Enterprise ∞/10), plus `LIMIT_RESOURCES`, `PAST_DUE_GRACE_DAYS` = 7 and the `EffectiveLimits` / `LimitsView` / `PlanLimitDetails` types.
+  - **`EntitlementsService`** (billing module, its own `EntitlementsModule`, which depends only on Prisma):
+    - The light public entry `billing/public/entitlements` avoids import cycles from auth, workspace, publishing and orchestration.
+    - `assert()` throws 402 `PLAN_LIMIT` with `{resource, used, limit, plan, upgradeTo}`, the format the existing web upgrade dialog reads.
+    - It covers: starting a run (re-running a project already counted this period is free), creating a client, connecting a new social account (reconnecting is free) and inviting (re-inviting the same email is free; platform-created owner invites are exempt).
+    - Runs are refused when payment is past due after the 7-day grace.
+    - Also `limits()`, `usage()`, `snapshot()` and `maxConcurrentRuns()`.
+  - **Fairness:** before claiming a step, the orchestration worker counts the workspace's runs that have a running step.
+    - At the cap, a step from another run is re-delayed (`FAIR_DELAY_MS` plus jitter, no retry attempt used). Its own run's next steps and fan-outs always proceed.
+    - A Redis lock per workspace serialises check and claim, and fails open if Redis is down.
+  - **Billing:** `GET /billing/limits`. Billing → Plan and payment now shows the effective limits (videos, clients, accounts, team seats, runs at once), a "custom limits set by support" note when there are overrides, and the soft-block rule. Plan cards say overage applies only to videos finished past the limit.
+- **Verified:**
+  - `phase11-entitlements` 7/7, three runs in a row: all four resources, upgrade suggestions, overrides (higher limit and unlimited), past-due grace, running work untouched, a cap of 1 with a second run waiting, and another tenant not delayed.
+  - Regression: phase1 + phase2 + billing 54/54. The parallel session's full suite (without phase11) passed 231/232; the one failure was a load-flaky phase3 timing test that passes 20/20 alone.
+  - Browser: billing 10/10. a11y: no serious violations on 32 screens × 2 themes, including the parallel session's two fixes.
+- **Fixed on the way:**
+  - `return promise` inside try with an async finally left the `DelayedError` rejection briefly unhandled, and Jest blamed the test. It's now `return await`.
+  - The fairness test first asserted a hold the test watchdog legitimately breaks; it now checks the invariant on one SQL snapshot.
+- **Coordination:** two sessions running Jest at once wreck each other, because `global-setup` drops the test schema, so test runs were taken in turns. The production web build is served from `NEXT_DIST_DIR=.next-prod`.
+- **Next:** Phase D items that remain after B + D2 (see the plan), Phase E docs (FRD, data model, API spec, security RBAC matrix), and a load test of the per-tenant cap with several tenants.
+
+### 2026-11-27 (session 13, continued): Multi-tenant SaaS, Phase B (Admin Panel) ✅
+- **Split with the parallel session:** this session built B + D2 (Admin Panel); the other built C (plan enforcement). They share one contract: `LimitOverrides` in `packages/shared/src/billing.ts` (missing key = plan default, number = limit, null = unlimited).
+- **Built (backend):**
+  - **Migration `0017_platform_admin`:** `users.totp_secret_enc` and `totp_enabled_at`; `sessions.platform_verified_at`. Applied to the dev DB.
+  - **`modules/platform-admin`:** the only code that queries across tenants on purpose.
+    - Reads: overview, workspaces (list and detail), users, runs (failed, stuck, active), usage by workspace, provider or day, billing (MRR/ARR, past due, trials ending), audit with CSV export, system alerts, platform e-mails.
+    - Changes (super admin only): create a tenant with an owner invite, patch a tenant (plan, state, trial end, `limitOverrides`, AI caps), suspend, reactivate, soft delete, ban and unban, sign out everywhere, send a reset link, set a platform role, reset two-factor.
+    - Two safeguards: you cannot act on yourself, and the platform always keeps at least one super admin.
+  - **Support view:**
+    - `POST /platform/workspaces/:id/impersonate` opens a read-only session for 30 minutes that never slides, with a required reason.
+    - The admin's own cookie is parked, and `POST /platform/impersonation/end` restores it.
+    - Both the start and the end are written to the customer's own audit log as actor `platform`, shown there as "(CreatorFlow support)".
+  - **TOTP:**
+    - RFC 6238 on `node:crypto`, checked against the RFC test vectors; the secret is AES-GCM encrypted.
+    - A session must be verified within the last 12 hours. Required in production, optional elsewhere (`PLATFORM_TOTP`). Optional `PLATFORM_ADMIN_IPS` allowlist.
+    - Bull Board needs it too.
+  - **Installation-wide data is platform-only:**
+    - `ops/backups` and restore drills are behind `@PlatformAdmin`.
+    - Alerts with no workspace are hidden from workspace admins.
+    - The Ops summary counts them only for platform staff.
+  - **Suspension:** suspended or deleted workspaces publish nothing; the publisher skips them.
+  - **Billing:** `BillingService.adminSetPlan` (no payment, audited) and `usageFor`.
+- **Built (web):**
+  - `/admin` shell with its own sidebar and a "Platform" bar.
+  - Pages: overview, workspaces (+ detail), users (+ detail), runs, usage, billing, ops & alerts, audit, security.
+  - Two-factor gate and setup; support-view and suspend/delete dialogs with reasons.
+  - Tenant Ops page hides the backups card from non-staff.
+  - The audit page understands the `platform` actor.
+- **Docs:** [ADR-010](16-ADRs.md) records the whole multi-tenant decision. Code comments now cite ADR-010 (they used to say ADR-014).
+- **Verified:**
+  - **API:** 231/232 in one full solo run. `phase12-platform.spec.ts` (11 tests) covers access per role, TOTP vectors and gate, reads, tenant creation through owner acceptance, plan and overrides, suspension, support view, bans and system alerts. The one miss was the Phase 3 CH-07 timing test, which passed 20/20 on re-run.
+  - **Browser smoke:** overview, list and detail, create, Manage save, support view (enter and end), suspend, all panel pages, TOTP setup, then the code gate in a new session at phone width. No page errors.
+  - Test runs from the two sessions must not overlap, because global-setup drops the test schema. We now take turns.
+- **Dev data:** `admin@creatorflow.local` is a platform super admin (granted at the owner's request with `platform:grant`). Smoke-test accounts `*@test.local` and the workspaces "Smoke Studio", "Second Brand", "Operator Home" and "Northwind Media" (suspended) are in the dev DB.
+- **Next:**
+  - A retention job to purge workspaces deleted more than 30 days ago.
+  - A real payment provider.
+  - Optionally, an organisation level above workspaces and Postgres row-level security (ADR-010 alternatives).
+
+### 2026-11-27 (session 13): Multi-tenant SaaS, Phase A (identity + tenancy) ✅
+- **Why:** the owner wants many customers to sign up and run their own workflows, with an admin panel to view and track them all. The full plan (phases A–E) is in `~/.claude/plans/now-ok-i-want-giggly-crane.md`.
+- **Built (backend):**
+  - Migrations `0015_owner_role` (enum value on its own, because Postgres cannot use a new enum value in the same transaction) and `0016_multitenant`:
+    - platform role, email verified, last workspace on users;
+    - status, suspension, `created_via` and limit overrides on workspaces;
+    - per-member deactivation;
+    - nullable session workspace plus impersonation fields;
+    - `invites` and `auth_tokens`.
+  - Backfill: the earliest admin of each workspace became its owner, and user deactivation moved onto memberships.
+  - **Applied to the dev DB** with `prisma db execute`, because the dev DB has no migration history. This unblocked dev sign-in for the parallel session.
+  - **Guard:** role rank (owner ≥ admin ≥ editor); `@AllowNoWorkspace`, `@PlatformAdmin`, `@RequireVerifiedEmail` and `@ReadOnlyAllowed`; `NO_WORKSPACE`, `WORKSPACE_SUSPENDED`, `EMAIL_UNVERIFIED` and `READ_ONLY` errors.
+  - **Auth:** sign-up, verify and resend, forgot and reset (signs out all devices), switch workspace, create workspace. Login opens the last-used active workspace. `/me` lists every workspace.
+  - **Team:** token invites (create, list, resend, revoke), public preview and accept, owner-only ownership transfer, last-owner protection.
+  - **Other:**
+    - Bull Board is open to `platformRole=superadmin` only.
+    - Sockets refuse sessions with no workspace or an inactive one.
+    - The seed grants `SEED_PLATFORM_ADMIN_EMAIL`, and there is a new `pnpm --filter @cf/backend platform:grant <email>` command.
+    - The outbox redacts tokens.
+- **Built (web):**
+  - `/signup`, `/verify-email`, `/forgot-password`, `/reset-password` and `/invite/[token]`, all on a shared `AuthShell` (the login page uses it too).
+  - Sidebar workspace menu is now a real switcher, with a "Create workspace" dialog and an Admin Panel link for platform admins.
+  - Shell states: no-workspace screen, suspended screen, banners for support view and unverified email.
+  - Team page: Owner role, pending invites (resend, revoke, expiry), invite-link dialog, transfer-ownership dialog, "last active".
+  - Global handling of `PLAN_LIMIT` (upgrade dialog, ready for Phase C).
+  - Every `role === 'admin'` check is now `atLeast(role, 'admin')`.
+- **Verified:**
+  - API 221/221 across all 14 suites. The new `phase10-tenancy.spec.ts` (15 tests) covers sign-up, verification gate, reset, cross-workspace 404s after a switch, CSRF rotation, per-workspace deactivation, the owner hierarchy, suspension, platform-only Bull Board, and platform admins with no workspace.
+  - Phase 1 and Phase 9 tests were updated for invites by link and Bull Board for super admins only.
+  - Real-browser smoke passes end to end with no console or hydration errors. Screenshots were checked at desktop and phone width.
+- **Next:** Phase B, the Admin Panel (`/admin`: overview KPIs, workspaces, users, runs, usage, billing, ops, audit), read-only support view, TOTP for platform admins, and moving backups/system alerts behind it. Then Phase C, plan soft-block plus per-tenant run fairness.
+
+### 2026-11-27 (session 11, continued): GA go-live readiness 🟡 (software done, sign-offs pending)
+- **Built:**
+  - **Admin › Launch:** the go-live checklist as a live page (25 items in 6 groups).
+    - Automatic checks: production config, AI/platform/payment simulation, a really delivered test alert, a backup in the last 26 h, off-site storage, a restore drill in the last 30 days, budgets plus alert recipients, AI labels and UAT counts.
+    - Manual sign-offs need a note; a waiver needs a reason. Reopening an item withdraws the decision.
+    - The Business Owner's go-live decision is refused (409, naming the blocking items) until nothing required blocks.
+    - Also shows the running version and is audited.
+  - **UAT feedback (test strategy §8):** a card under each finished video (AI Video Studio → Render) with the four questions, one answer per person, plus a summary on Launch (usable %, average minutes, approval clear %, errors, per-client progress to 10 videos, recent error reports).
+  - **NFR-CMP-04:** posts carry the AI-content label by default. There is a toggle per platform on the Publish page, and the label is shown in the post dialog, sent to the platform and shown on the simulated live post.
+  - **Legal and Meta:** draft `/privacy` (YouTube API Services disclosure, Google/Meta policy links, DPDP/GDPR, retention from docs/08), `/terms` and `/data-deletion` (instructions plus a confirmation-code status lookup), linked from login and the review portal. Also Meta's signed data deletion callback.
+  - **Production:**
+    - `apps/backend/Dockerfile` and `apps/web/Dockerfile` (both run as non-root users);
+    - `docker-compose.prod.yml` (no exposed ports, a Redis password, release-tagged images, a Cloudflare Tunnel with `/ws` routed to the backend for live updates) and `.env.production.example`;
+    - a start-up guard that refuses unsafe production configs;
+    - `GET /health/version`;
+    - runbook §3 for first start, deploy and rollback.
+- **Verified:**
+  - **API:** GA 8/8 (checklist, sign-off rules, refused decision, UAT, disclosure, Meta callback, production checks, version).
+  - **Browser:** GA 8/8 (Launch page, sign-off/reopen/waiver, UAT card → summary, the AI-label toggle on Publish, public legal pages without sign-in, the login footer, dark theme and phone width).
+  - **Images:** both production images build. The web image serves `/login` and `/privacy`.
+  - **Backend image:** runs as `pwuser`, has pg_dump 16 and ffmpeg, and launches Chromium. Started in production with dev-style settings, it refused and listed 5 problems (exit 1).
+  - **Compose and Dockerfiles:** `docker compose config` is valid and `docker build --check` reports no warnings.
+- **Fixed on the way:**
+  - the backend image needed pnpm from npm (no corepack in the Playwright image) and `ONNXRUNTIME_NODE_INSTALL_CUDA=skip`, because the CUDA download returns 404;
+  - the web image's WebSocket address must be the public URL behind the tunnel.
+- **Parallel work (resolved):**
+  - Another session's multi-tenancy migrations (`0015_owner_role`, `0016_multitenant`) briefly broke dev sign-in; that session applied them. The admin is now `owner`, and invites are 72 h email links.
+  - Re-verified on top of it: API billing + launch + Phase 9 **33/33**, browser GA **8/8** and billing **10/10**. The billing editor step now uses the invite link.
+  - The a11y sweep now covers **32 screens × 2 themes**, and the 4 new GA screens pass. Two remaining violations are on the dashboard and run detail that another session redesigned today; reported to that session.
+  - Fixed: the UAT card no longer flashes an empty form before earlier answers load.
+  - The production web build on :3000 is served from `NEXT_DIST_DIR=.next-prod`, because a parallel `next dev` uses `.next`.
+- **Next (people, not code):**
+  - submit the YouTube audit and Meta App Review, using `/privacy` and the deletion callback;
+  - counsel reviews the legal drafts;
+  - real keys, R2, and a Cloudflare tunnel for the first production start;
+  - Beta with 2 pilots, UAT answers on 10 videos each, then the sign-offs on Admin › Launch.
+
+### 2026-11-27 (session 11, continued): Phase 9 hardening + Billing & usage 🟡
+- **Built (Phase 9):**
+  - **Alerts and notifications:** alert rules with dedupe and auto-resolve, delivery by email (Resend) and Telegram according to the notification settings, simulated delivery when no keys are set. The bell, the Alerts page and Settings → Notifications show them.
+  - **Ops and audit:** the Ops page (health, queues, pipeline, providers, engines, disk, backups, alerts, messages) and the audit log with filters and CSV.
+  - **Backups:** encrypted backups to S3 with 30 daily + 12 monthly kept, and a restore drill that compares row counts. A real backup and drill passed against the dev database.
+  - **Chaos guards:** CH-13 (a nearly full disk pauses renders) and CH-14 (a worker leaves jobs from a newer version).
+  - **Health probes and review e-mails:** `/health/live` and `/health/ready`; review e-mails plus FR-APR-07 reminders.
+- **Billing & usage (new, the prototype's Admin › Billing):** `/billing` and printable `/billing/invoices/[id]`, built on a new `billing` module (migration `0013_billing`: `subscriptions`, `invoices` and an invoice-number sequence).
+  - **Like the prototype:** spend this month with projection, cost per video vs last month, plan usage, the next invoice, monthly AI spend (6 months, keyboard tooltips), usage by category, client budgets with editable limits, and the five plan cards.
+  - **Beyond the prototype:**
+    - a working simulated checkout: a declined card changes nothing, a successful one pays an invoice, and upgrades are prorated;
+    - downgrades and cancellation at renewal, with Resume;
+    - past-due recovery by updating the card;
+    - invoices with lines, card, status and print to PDF;
+    - client cost statements with markup and CSV;
+    - live updates through the `billing.updated` event, and `payment_failed` / `plan_limit` alerts in the bell.
+  - The sidebar's Billing item is now a real link, for admins only.
+- **QA results:**
+  - **Chaos:** 9/9 (CH-01/02/03/03b, two rounds).
+  - **Load:** analytics and the dashboard were rebuilt on SQL aggregates, stored deltas and short caches, which brought the idle dashboard from about 4 s to 272 ms and analytics to 98 ms. `/posts` (536 ms idle) and the dashboard or approvals during renders (615–840 ms) are still over target on this busy laptop: re-measure on a quiet machine.
+  - **Security:** 11 findings; 9 are now fixed.
+    - The 5 critical advisories in `next@15.1.3` were fixed by upgrading to Next 15.5.29 and React 19.0.9; the upgrade also needed an `app/not-found.tsx`.
+    - Also fixed: security headers, `no-store`, `Retry-After`, a per-IP limit for invalid review tokens, no `X-Powered-By` on Bull Board, OAuth callback queries redacted in logs, simulated publishing and billing off by default in production, and a simulated account id collision.
+    - Still open: the Compose ports and Redis password (they need the shared containers recreated), and high advisories in multer/body-parser (Nest 10), sharp and zod 3.
+  - **Accessibility:** axe finds no serious or critical issues on 28 screens × 2 themes, including Billing. Scroll areas that fill with data are now keyboard-reachable, and the deactivated team-member card is no longer faded below contrast.
+- **Tests:**
+  - **API:** Phase 9 14/14 and billing 11/11.
+  - **Browser:**
+
+    | Suite | Result |
+    |---|---|
+    | billing | 10/10 |
+    | ops | 16/16 |
+    | analytics | 14/14 |
+    | AI settings | 11/11 |
+    | publish | 20/20 |
+    | a11y | clean |
+    | approval | 12/13: the re-render step timed out at 10 min while renders ran 4–10× slower than normal on this machine |
+    | smoke | 12/12 before tonight's parallel UI redesign of Clients, Projects and the project page; it now stops at "edit and save the project" because the project page has no Status dropdown any more, so the test needs updating to the new design |
+
+  - **Not re-run:** the full backend suite and Phase 7 (render-heavy) wait for a quiet machine.
+- **Next:**
+  - Re-run the render-heavy suites and the load test on a quiet machine.
+  - Owner decisions: the container hardening, and real keys (AI, platforms, Resend, Telegram, R2, a payment provider).
+  - Then Beta with 2 pilot clients and UAT.
+
+### 2026-11-27: UI polish, pinned sidebar header + Team grid
+- **Sidebar:** the brand ("CreatorFlow AI") and the workspace switcher stay pinned at the top, and the profile card stays at the bottom. Only the nav groups (Workspace → Admin) scroll.
+- **Team page:** the member list now fills the page width as a responsive card grid (3 columns on wide screens) instead of a narrow list with empty space on the right.
+
+### 2026-11-26 (session 11, continued): Phase 8 Analytics ✅ (simulated platforms)
+- **Work split:** I built the contract, migration `0010_analytics`, simulated platform metrics (deterministic growth curves), the analytics module (catch-up pull, Sync now, summary, per-post / per-project analytics, CSV, the run's Track performance step) and the dashboard views tile. A web subagent built `/analytics` (hand-rolled SVG line chart with keyboard + hover tooltips and a table view, KPI cards, campaigns, top content), the project Cost vs performance card, per-post stats in the calendar dialog and the dashboard tile.
+- **Fixed during integration:** the browser test hovered the chart below the fold (now hovers the element); the coverage note repeated the pending-posts sentence.
+- **Tests:** Phase 8 API 8/8 (backfill, idempotent re-pull, gap fill, KPIs reconcile with snapshots, previous period, cost per view, CSV, admin-only sync, isolation). Full backend **174/174** in one run. Browser: analytics 14/14.
+- **Open:** real platform metric APIs (need credentials), a PDF campaign report (CSV export covers the data for now).
+- **Next:** Phase 9, hardening and Beta.
+
+### 2026-11-26 (session 11, continued): Phase 7 Publishing ✅ (simulated platforms)
+- **Work split:** I built the contract, migration `0009_publishing` (social_accounts with encrypted tokens, posts, publish_attempts, sim_platform_posts, leases), the publishing module (OAuth with a simulated consent page, accounts, posts, the lease-based publisher state machine, the run's Publish step, simulated platforms and permalink pages) and the dashboard numbers. A web subagent built Social Accounts, the Publish page (per-platform fields, phone previews), the Content Calendar (month/week, drag to reschedule, post dialog with attempts) and post status on the run page; it was cut off by a network error after finishing, before its report.
+- **Fixed during integration:** a browser test lookup matched two "Title" labels (scoped to the platform panel).
+- **Tests:** Phase 7 API 15/15 (OAuth, E2E-06 via the run, TC-PUB-01..06, CH-09, CH-12, limits, retry with the same key, reschedule/cancel, isolation, no-accounts run). Full backend 166/166 (Phase 5 re-run alone after a run that overlapped another test process). Browser: publish 20/20, approval 22/22.
+- **Environment note:** the user's backend dev server runs with default speeds (real-time simulated AI steps, real voice), so the long content/video browser suites need the fast test settings to finish in their time limits.
+- **Open:** real platform adapters (need app credentials), YouTube resumable byte offsets, FR-PUB-07 quota reads from real APIs, reminders/alerts by email (Phase 9).
+- **Next:** Phase 8, analytics.
+
+### 2026-11-26 (session 11, continued): Phase 6 Approval portal ✅
+- **Work split:** I built the shared contract, migration `0008_approvals` (approvals, review_links, review_comments; one live approval per version enforced by a partial unique index), the approval module (send for review, links, comments, portal, decisions, void-on-new-version, rate limit, audit), the approval step processor and the orchestration wiring. A web subagent built `/approvals`, Send for review (Video Studio + run page), the run-page approval / changes-requested cards and the public portal `/review/<token>`.
+- **Dev DB note:** the dev database has no Prisma migration history; migrations are applied with `prisma db execute` there. Tests use `migrate deploy` on the test database.
+- **Tests:** Phase 6 API 13/13 (E2E-05, TC-APR-01..04, revoke/expiry, isolation, rate limit); full backend 151/151. Browser: approval 22/22 on the first run (phone portal, request changes, re-render, approve the new version, revoke, invalid link, dark theme, 390 px).
+- **Open:** review emails and reminders (FR-APR-07) wait for notifications (Phase 9); pagination for the approval queue.
+- **Next:** Phase 7, publishing.
+
+### 2026-11-26 (session 12): Login not working, fixed
+- **Cause 1:** the backend API on :4000 was not running (web on :3000 was up and proxies `/api/v1` to it, so every login failed). Restarted with `pnpm dev:backend`; `/health` reports db and redis up.
+- **Cause 2:** the `creatorflow` database had **no users** (also no workspaces or projects), so it had been reset since the last session. Re-ran the seed (`pnpm --filter @cf/backend seed`) and it created the admin from `.env`.
+- **Verified:** login through the web proxy returns 200 and `/me` returns the admin profile.
+- **Open question:** what emptied the app database? Tests are meant to use `creatorflow_test` only. Worth checking.
+
+### 2026-11-26 (session 11): Phase 5 Visuals and render ✅
+- **Work split (subagents):** a render subagent built the render engine (Chromium Motion validation and rendering with checkpoints, FFmpeg Ken Burns, assembly, captions, probes, QC analysis; 26 tests). A web subagent built the AI Video Studio and the Media Library. I built the production module (image, video, edit and QC processors), gateway image/video kinds, media uploads, QC override and the orchestration wiring. The render subagent stopped at the usage limit while tuning full-size render speed (about 16 fps); its work was complete and green.
+- **Fixed during integration:** captions ran 0.3 s past the video (QC fail); runs without a Storyboard step fanned out 8 scenes instead of the storyboard's count; a per-scene mode override did not apply to the current run; clips did not report the mode they were made with; scene regeneration left a stale final video.
+- **Web fixes:** form fields are labelled with `htmlFor` (a wrapping label folded the selected option and hint into the accessible name); the New run mode picker updates instantly.
+- **UI review from the user:** login redesigned (brand panel + card, show password, Caps Lock); app shell rebuilt to the prototype's navigation and top bar; content no longer centred with a gap; dashboard rebuilt like the prototype with real KPIs.
+- **Tests:** full backend suite 138/138 in one run (render 26, Phase 5 15, Phase 2 16 with `fakeMedia`, Phases 1/3/4, media). Browser 67/67 after the shell redesign (tests updated for the renamed nav links, the top-bar theme button and real-render timings).
+- **Next:** Phase 6, the client approval portal.
+- **Open:** CI needs Chromium and ffmpeg for render tests; prototype extras not built yet (export formats 1:1/16:9, top-bar client filter, notifications).
+
+### 2026-11-26 (session 10): Phase 4 Content steps ✅
+- **Work split (subagents):** I built the gateway changes, prompts, processors, content API and tests. A backend subagent built media storage and the local voice engines; a web subagent built the five content screens. File ownership was strict, so no one edited the same files.
+- **Backend built:**
+  - **Gateway:** a typed `call()` (text with prompt and schema, speech, transcription). Each call carries its own budget hold and usage row, and the run is optional, so interactive edits are billed too.
+  - **Content module:**
+    - Processors for niche, research, script, storyboard and voice.
+    - Versioned prompts with Zod validation and one repair attempt.
+    - Script checks: length against the target (±10%), hook ≤ 3 s, banned words.
+    - Storyboard scene durations fitted to the script length (±0.5 s); the run's scene fan-out follows the storyboard.
+  - **Content API:**
+    - Niches (with versions), ideas and choosing one.
+    - Script versions: save (412 on conflict), restore, first version in a new language.
+    - Storyboard: edit a scene, regenerate a scene.
+    - Voice: track, voices, project voice, preview.
+  - **Media:** S3 module and the `/media/:id/file` redirect.
+  - **Migration:** `0005_content`.
+- **Web built (subagent, then fixed and verified by me):**
+  - Project content tabs, plus Niche Discovery, Content Research, Script Studio (edit, versions, compare, restore, live checks), Storyboard Studio (scene edit and regenerate, timeline) and Voice Studio (voice picker, preview, waveform, word-by-word highlighting).
+  - Topic and target length on the project and New run pages.
+- **Exit criterion met:** a Hybrid run in the browser produced a script, a storyboard and a **real Kokoro voice track** with word timings; clicking a word seeks to it and playback moves the highlight.
+- **Tests:**
+  - **API:** 97/97, several full runs in a row: phase 1 27, phase 2 16, phase 3 20, phase 4 17 (including TC-SEC-04, repair, Hindi, isolation), media 17.
+  - **Browser:** content 18/18 (real voice for the voice steps), Automation Studio 9/9, smoke 12/12, AI models 11/11.
+- **Bugs found and fixed:**
+  1. **Real Whisper word timings collapsed** (83 words at 29.98 s) because of a transformers.js chunk-merge bug. Switched to 20 s windows plus a collapse check.
+  2. **The 5-minute default timeout was too short** for real voice on this CPU. Voice now has 20 minutes.
+  3. **The simulated script missed its own rules:** Hindi ran to 77 s against a 60 s target, and hooks ran over 3 s. The simulator now fits length and keeps hooks short.
+  4. **Regenerate could repeat a hook**, because the starting choice was seeded with the take number.
+  5. **The Script Studio scrolled sideways on phones.**
+     - Responsive grids had no base column.
+     - Screen-reader-only tab labels (`position: absolute`) escaped the tab strip's clipping. The strip is now `position: relative`.
+  6. **Script versions showed the editor's user id**; they now show the name.
+  7. **The project create API ignored topic and target length.**
+  8. **CI had no object storage.** Added a RustFS service and simulated voice to the CI test job.
+- **Known gaps (follow-ups):**
+  - Script: no per-section regenerate; no record of which idea a script came from (`ideaId`/`ideaStale`).
+  - History: no version list for storyboard or voice, and no voice takes or per-line regenerate (FR-VO-03).
+  - No live "content changed" event when someone else edits.
+  - Hindi word timings are approximate (whisper-base), and Hindi pronunciation uses a rule-based converter.
+- **Next:** Phase 5, visuals and render: images, scene video by video mode (Cheap Ken Burns, Motion HTML, Premium), Motion HTML rendering, edit and render with captions, QC, and the Media Library.
+
+### 2026-11-26 (session 9): Phase 3 AI gateway ✅ (simulation mode)
+- **Approach (owner's request):** build everything now on dummy keys; plug in real keys later. Only the provider call is simulated. Routing, fallback, breakers, quotas, budgets, keys, alerts and the UI are the real thing.
+- **Backend built:**
+  - **Provider catalog:** 18 providers across 6 capabilities, with prices, limits and licences from docs/10.
+  - **Presets:** All Local, Hybrid and All Cloud, plus custom per-capability routes. All Local is refused because this laptop has no GPU (S1).
+  - **Router:** checks mode and tier, the "no free tiers" project flag, engine and key availability, daily quota and circuit breaker, then makes a budget reservation before any paid call. On failure it falls back to the next provider and logs "Used backup provider X".
+  - **Circuit breakers:** in Redis, per workspace and provider; 5 failures in 2 minutes opens one, followed by a single half-open probe.
+  - **Daily quotas:** in Postgres, so they survive a Redis wipe.
+  - **Budgets:** workspace monthly, client monthly and per run. Holds are row-locked, settled together with `ai_usage`, released on failure, and stale holds are released by the reconciler. Alerts fire once each at 80% and 100%.
+  - **Keys:** encrypted, write-only per-workspace keys, with Test and Remove.
+  - **Simulation lab:** inject down, rate-limited, bad-key or slow faults per provider.
+  - **New APIs:** `/ai/providers`, `/ai/routes`, `/budgets`, `/usage`; run estimates now come from the routes.
+  - **Migration:** `0004_ai_gateway`, with CHECK constraints.
+- **Web built (subagent, then verified by me in a browser):**
+  - **AI models page (`/ai`):** presets, route cards, providers and keys, simulation lab, and budget and spend.
+  - **Studio:** gate cards for "No AI provider" and "Budget reached".
+  - **Quality:** parity with the prototype is met and exceeded; see the Build Guide §4.1 table.
+- **Tests:**
+  - **API:** 63/63 (phase 1: 27; phase 2: 16; phase 3: 20), many runs in a row.
+  - **Browser:** AI models 11/11, Automation Studio 9/9, smoke 12/12.
+- **Bugs found and fixed:**
+  1. Reserve and settle locked budget rows in different orders, which could deadlock under parallel scenes. Fixed with one global lock order.
+  2. When every provider kept failing, a step could end failed instead of waiting. Fixed: it now waits after its retries (TC-AI-03).
+  3. At phone width the AI page was 136 px too wide. Fixed by giving the route grid a `minmax(0, 1fr)` column.
+  4. "Remove key" was shown for automatic dummy keys.
+  5. A stray test loop left over from an interrupted session was running in parallel and resetting the test DB under other runs. Killed by PID.
+  6. Test assertions that assumed exact timing were replaced with invariants: spend ≤ cap, and spend = charged scenes × price.
+- **Next:** Phase 4, the content steps (niche, research, script, storyboard with real prompts, Zod-validated JSON and the step pages), still on the simulated gateway. When keys arrive: add live adapters (Claude first), contract tests, then set `AI_SIMULATE=false`.
+
+### 2026-11-26 (session 8): Phase 2 Orchestration core ✅
+- **Backend built:**
+  - **State machine:** runs, steps and scene tasks. Every transition is a conditional update, the lock order is run → step → task, and one active run is allowed per project (partial unique index).
+  - **Job delivery:** a transactional outbox with a relay (`FOR UPDATE SKIP LOCKED`). The outbox id is the BullMQ job id, and each step/task records the `job_id` that owns it.
+  - **Retries and timeouts:** BullMQ `orchestration` and `ai-cloud` queues; the 10 s / 30 s / 2 m / 10 m / 30 m backoff schedule; a watchdog timeout per node through `AbortSignal`.
+  - **Recovery:** a reconciler re-queues work whose job has disappeared.
+  - **Fan-out:** one job per scene through the outbox.
+  - **Commands:** Pause, Resume and Stop for a run (Stop aborts in-flight work through Redis pub/sub); Retry (per scene), Skip and Regenerate for a step.
+  - **Gates:** pick a niche; client approval, with an interim admin-only internal approve.
+  - **Live status:** Socket.IO at `/ws`; Bull Board for admins.
+  - **Fake AI provider:** realistic outputs and costs, plus failure and hang simulation.
+  - **Spend:** per-step cost read from the `ai_usage` ledger.
+- **Web built:**
+  - **Automation Studio** (`/runs/[id]`), rebuilt to beat the prototype:
+    - A run bar with live elapsed time, cost against the estimate, Pause/Resume/Stop, and Retry/Skip when a step fails.
+    - The 13-step **pipeline canvas**, with a single-column layout on mobile.
+    - A **step inspector**: attempts, timing, provider, latency, per-step cost, scene chips with per-scene retry, output preview and follow mode.
+    - A filterable **run log**.
+  - **Other pages:** a New run page with templates and failure simulation, the Automation list, and active runs on the dashboard and project page.
+- **Tests:**
+  - **API:** 43/43 (phase 1: 27; phase 2: 16), three runs in a row.
+  - **Chaos (subagent):** `apps/backend/chaos/run-chaos.mjs` runs the real app with the API and worker as separate processes. CH-01/02/04/05/05b/06 pass twice in a row. Each run has 11/11 outputs and 25/25 `ai_usage` rows, no duplicate charges, and finished scenes are never re-run. CH-05 recovers in 4–10 s.
+  - **Browser:** Automation Studio 9/9 and smoke 12/12.
+- **Bugs found and fixed:**
+  1. Worker Redis connections leaked on shutdown.
+  2. Scenes deferred while the run was failed waited ~45 s for the reconciler after Retry. Now Retry and Resume re-issue their jobs. Video retry went from 47.6 s to 3.4 s, with a regression test proven to fail without the fix.
+  3. Tailwind opacity modifiers produced no CSS.
+  4. TC-ORC-03 was flaky because it waited for deferred scenes that never settle on their own.
+- **Not covered yet:** CH-03 (laptop sleep or worker paused for 3 min); a hard `docker kill` of Redis; CH-07 onward.
+- **Next:** Phase 3, the AI gateway (provider registry, routing and fallback, budget reservations, encrypted keys, the AI Model Settings page). Real Claude calls still need API credits.
+
+### 2026-11-26 (session 7): Fixes + Phase 1 Foundation ✅
+- **Issues fixed:**
+  1. `.env` had lost the S3 storage variables → restored.
+  2. Adding `ENCRYPTION_KEY` got appended onto the Anthropic key line (the file had no trailing newline) → split back; both keys verified intact without printing them.
+  3. The S2 network test was failing for the wrong reason (a layout error) → it now checks a script-initiated request, which is blocked and recorded correctly.
+  4. CI steps verified locally.
+  5. S4 spike tables blocked Prisma → spikes moved to their own database.
+- **Phase 1 built:**
+  - **Backend:** Prisma schema (8 tables, uuid v7, `workspace_id` everywhere); Argon2id; sessions, CSRF, lockout and per-IP rate limit; RBAC guard (deny by default); workspace isolation (404 across workspaces); If-Match/ETag; append-only audit; AES-256-GCM helper; Pino logs with request ids; optional Sentry; seed script.
+  - **Web:** login, app shell (light/dark tokens from prototype v2, theme saved to the profile), dashboard, clients + brand kit, projects, team (admin), settings.
+  - **Shared:** Zod contracts used by both.
+- **Tests:** 27 API integration tests (TC-SEC-01 RBAC, isolation, CSRF, lockout, rate limit, If-Match, audit immutability, crypto) → 27/27, three runs in a row. 12-step browser smoke test → 12/12, with screenshots in light and dark.
+- **Bugs the tests caught and I fixed:**
+  1. Mixed-case emails could never log in → lowercase CHECK constraint.
+  2. Rate-limit counters leaked between test runs → keys cleared and IPs randomised.
+  3. Platform buttons were wrapped in a `<label>` (an accessibility bug: clicking the label toggled YouTube) → now `role="group"`.
+  4. A `postinstall` Prisma generate broke `pnpm install` on Windows while the API was running → moved to an explicit CI step.
+- **Environment notes:** a test run failed once because the laptop slept (Docker paused), not because of the code. Another project's Next.js server (`TFS-Admin-ops-dashboard`) runs on this machine, and I left it untouched.
+- **Still blocked:** S2 (Claude) needs API credits; S3 needs Gemini/Groq keys; S5 needs test accounts; M0 go/no-go waits on those.
+- **Next:** Phase 2, the orchestration core (state machine, outbox, BullMQ, reconciler, commands, live status), building on the S4 spike.
+
+### 2026-11-25/26 (session 6): Spike S2, render harness
+- **Key:** found a typo in the `.env` variable name (`ANTHRPOIC_API_KEY`) and fixed it. The key is valid (HTTP 200 on the models endpoint), but the account has **no credits**, so Claude can't write scenes yet.
+- **Built** `spikes/s2-motion-render/`: a Sonnet 5.5 writer (structured JSON, one repair turn with probe frames, refusal fallback on), a sandboxed validator, a segment renderer and FFmpeg encoding, plus a hand-written reference scene.
+- **Problems found and fixed (without Claude):**
+  1. Non-deterministic frames → `--disable-partial-raster`.
+  2. Render too slow (14 min per 60 s) → JPEG capture + parallel 150-frame segments → **78–109 s per 60 s**.
+  3. Checked that parallel segments are bit-identical to a single forward pass (1800/1800).
+- **Next:** add credits → run `node src/run.mjs` (5 scenes, about $0.3–1) → finish S2 → S3.
+
+### 2026-11-25 (session 5): Spikes S1 + S6
+- **Agreed order for the rest of Phase 0:** S1 → S6 (no keys needed) → S2 (Anthropic key) → S3 (Gemini, Groq, Anthropic keys) → S5 (YouTube/IG test accounts) → M0 go/no-go.
+- **S1:** no NVIDIA GPU → Hybrid default; local images, video and LLM ruled out; LLM speed is *estimated*, not measured (Ollama not installed). Open question: is this the production laptop?
+- **S6:** built in Node (kokoro-js + transformers.js), no system installs. The first run showed raw Whisper starting words after pauses ~140 ms early. Added **onset snapping** → drift 6 ms, worst 10 ms. Also switched matching to script-aware alignment after Whisper wrote "Fones" for "phones". **PASS**, with a caveat: mid-sentence words aren't independently measured.
+- **Blocked next:** S2 needs an **Anthropic API key**; S3 needs Gemini + Groq + Anthropic keys; S5 needs test accounts.
+
+### 2026-11-25 (session 4): Spike S4, crash-safe core — PASS
+- **Built** (`creatorflow-app/spikes/s4-crash-safe/`): an 8-step pipeline with a transactional outbox + relay, BullMQ worker (locks and stalled-job recovery), conditional state updates, job ownership (`job_id`), idempotent outputs and charges, and a reconciler. Plus a chaos harness that injects real faults against the Docker stack.
+- **Results:**
+
+  | Test | Fault | Result | Notes |
+  |---|---|---|---|
+  | CH-01 | kill -9 worker mid-step | ✅ | Stalled job re-ran; 1 re-execution, still 8/8 outputs and charges |
+  | CH-04 | Redis restart | ✅ | AOF restore, no re-execution |
+  | CH-05 | Redis FLUSHALL | ✅ | In-flight job had already committed in Postgres; next step relayed normally |
+  | CH-05b | kill worker + FLUSHALL (job truly lost) | ✅ | **Reconciler** detected the lost job and re-queued it; 8/8 |
+  | CH-06 | Postgres restart | ✅ | Workers reconnected, nothing lost |
+
+- **Finding:** the plain CH-05 didn't exercise the reconciler, so I added CH-05b to prove it. Recommend adding CH-05b to the official chaos catalogue ([12](12-Test-Strategy.md)).
+- **Not covered yet:** CH-02 (no API process yet) and CH-03 (laptop sleep); they go to Phase 2.
+- **Next:** Spike S2 (Motion HTML → MP4), which needs an Anthropic API key, or S5 (publishing), which needs YouTube and Instagram test accounts. Owner tasks 0.A–0.C are still open.
+
+### 2026-11-25 (session 3): Scalability decision
+- **Done:** Wrote **ADR-009 Scalability strategy** in [16-ADRs](16-ADRs.md) and referenced it in the README's key decisions. Confirmed the one-repo (monorepo) approach.
+- **Impact on upcoming work:** from Phase 1, every tenant table gets `workspace_id`; the API stays stateless; boundary lint goes into CI; observability (OpenTelemetry) is set up early.
+- **Next:** Spike S4 (outbox + BullMQ + kill -9 tests).
+
+### 2026-11-25 (session 2): Scaffold, steps 0.1–0.2
+- **Done:**
+  - Created the `creatorflow-app/` pnpm monorepo with `git init`: root config, `.env.example`, a CI workflow and a README.
+  - `packages/shared`: pipeline steps, step states, roles and video modes as typed constants.
+  - `apps/backend`: NestJS with a Zod-validated config and a `ROLE` switch (api / worker / all), plus a `/health` endpoint that checks Postgres and Redis.
+  - `apps/web`: Next.js 15 page that renders the pipeline steps from `@cf/shared`.
+  - `docker-compose.yml`: Postgres 16, Redis 7 (AOF, noeviction), RustFS and a one-shot bucket-init job.
+- **Verified:** `pnpm install`, typecheck and build all pass. All containers are healthy and the `media` bucket was created. `GET /health` → `{"status":"ok","db":"up","redis":"up"}`.
+- **Issues hit:** MinIO images can't be pulled → switched to RustFS. Ports 5432 and 6379 were already taken → remapped to 5433 and 6380.
+- **Next:** Spike **S4** (outbox + BullMQ + kill -9 tests) in the backend. In parallel, the owner submits the YouTube and Meta approvals and collects the provider keys (0.A–0.C).
+
+### 2026-11-25
+- **Done:** Reviewed full docs pack (01–19) and prototype. Wrote [20-Build-Guide](20-Build-Guide.md) (phase-by-phase build order). Created this progress log. Linked both in [README](README.md).
+- **Decisions:** Begin at Phase 0; build against fake providers first.
+- **Next:** Submit YouTube + Meta approvals; get provider keys; scaffold `creatorflow-app/` monorepo + Docker Compose (steps 0.1–0.2).
+
+- 2026-11-26 — Theme reduced to two modes (Light / Dark). Sidebar toggle flips light/dark; legacy `system` prefs resolve to the OS preference. Files: apps/web/lib/theme.ts, apps/web/app/(app)/layout.tsx, settings/page.tsx.
+- 2026-11-26 — Project settings: Language is now a dropdown (English / Hindi from SCRIPT_LANGUAGES) instead of a free-text code field.
+- 2026-11-26 — Client edit page: Language is now a dropdown (English / Hindi).
+- 2026-11-26 — Navigation and UX pass (web):
+  - **Breadcrumbs** on every detail page via `PageHeader crumbs` / `Breadcrumbs` (components/ui.tsx): Project, New run, Run, Client, Projects-for-client, and the content studios (Projects / Client / Project / Studio).
+  - **Workspace card** in the sidebar is now a menu (components/shell.tsx `WorkspaceMenu`): role, client and project counts, links to Workspace settings, Clients, Team, Social accounts, AI settings.
+  - **Create-section project switcher** (`ProjectSwitcher`): search and pick the project the studios open; keeps you on the same studio when switching.
+  - **New automation** now opens a dialog (`NewAutomationDialog`): step 1 pick an existing project (search + client filter) or create one (client + title + mode), then on to the run setup page. Also used by Automation Studio's header and empty state.
+  - **Custom confirm dialog** (components/confirm.tsx, `confirmDialog()`): replaces every `window.confirm`. The unsaved-changes guard uses it for in-app links and for F5 / Ctrl+R; the browser reload button and tab close still show the browser's own prompt (browsers do not allow custom UI there).
+  - **Loaders**: new `Spinner` (accent ring), `AppLoader` (branded boot screen), `Skeleton` (shimmer).
+  - **Settings redesigned**: profile hero, section nav, Light/Dark theme cards with previews, unsaved/saved states, unsaved-changes guard.
+- 2026-11-27 — Directory pages redesigned + resizable sidebar (web):
+  - **Clients, Projects, Team** rebuilt on a shared kit (components/list-kit.tsx: colour avatars, stat tiles, search, segmented filters, grid/list toggle remembered per page, illustrated empty states, skeleton loading).
+  - Clients: stat row, Active/Archived/All filter, cards (projects, language, timezone, platforms, quick links) or table; "New client" in a dialog that opens the new client.
+  - Projects: stat row (runs in progress, waiting gates), search, client + status filters, cards with the latest run's status and progress, or table; "New project" dialog with a video-mode picker.
+  - Team: stat row, role/deactivated filters, member rows with presence dot, last sign-in, inline Admin/Editor switch (confirm on promote), confirm before deactivate, roles explainer; "Add member" dialog shows the one-time password with Copy.
+  - **Sidebar resizable** like VS Code: drag the edge (200–420 px), drag past 150 px to collapse to a 64 px icon rail, double-click to reset, Ctrl+B / header button to toggle, arrow keys on the focused handle; remembered in localStorage (`cf:sidebar`).
+  - next.config: `distDir` can be overridden with `NEXT_DIST_DIR` (default `.next`) so a preview server doesn't clobber a running build.
+- 2026-11-27 — Client + Project detail redesigned; wide-screen and sidebar fixes (web):
+  - **Client detail**: hero (avatar, status, contact, language, timezone, platforms), stat row (projects, live runs, completed, AI spend), projects list with latest run status, brand kit with colour pickers + live 9:16 preview + banned-word chips, sticky Details card, Archive card with confirm, "New project" dialog for this client.
+  - **Project detail**: hero with chips (mode, language, length, publish date, platforms) and a run strip (latest run, progress, runs, spend vs cap), "run in progress" banner, Content tiles, cost vs performance, runs list; settings moved to a sticky right card grouped Basics / Video / Publishing / Budget & privacy with mode cards and a confidential switch.
+  - **UnsavedBar** (list-kit): floating Save/Reset pill while a form is dirty (project settings, client details/brand kit).
+  - **Wide screens**: content cap raised to 1760 px (was 1440, Settings 1040), so 1920 px screens have no empty band; Settings sections become label-left / card-right rows on xl.
+  - **Sidebar resize edge**: sidebar scrollbar is thin and only visible on hover; the drag zone moved to sit on and just outside the border so the scrollbar no longer covers it.
+- 2026-11-27 — Run detail (Automation Studio) + New run redesigned (web):
+  - **Run detail**: hero with a progress ring, status, live badge, template/start/finish/run-id chips and Pause / Resume / Stop / Open project / New run; a **stage ribbon** (Plan · Produce · Deliver, one clickable segment per step); a numbers row (progress, elapsed, AI spend vs estimate, current step); failed and paused banners.
+  - **Canvas** (components/pipeline-canvas.tsx): status-tinted step cards with done ticks, animated flow on active connectors, a **Finish line** tile in the empty slots (run complete → content/posts/analytics links; failed/stopped → where it stopped; running → steps to go, up next, gates ahead). The 5-5-3 snake follows the canvas's own width, so it adapts to the sidebar width.
+  - **Wide screens (content ≥ 1340 px)**: the step inspector docks to the right of the canvas (sticky, scrolls inside), with the run log under the canvas; narrower: canvas full width, inspector and log side by side.
+  - **Inspector**: previous/next step buttons, status band, detail tiles (attempt, start, duration, cost, provider, versions, latency), output panel with "Open in … Studio".
+  - **Run log**: timeline with step tags (click to inspect), provider/latency/cost, filters All / Problems / This step.
+  - **New run page**: breadcrumbs (Projects / client / project / New run), hero with the 3-step progress (Choose project ✓ → Set up the run → Watch it build); numbered sections: template cards (with 13-dot step ribbon), custom step picker grouped by stage, brief (topic textarea + length presets), video mode, test scenarios as switches; sticky summary with estimated cost, project cap bar, steps/length/language/gates, a "What will run" timeline (skipped steps struck through, gates marked) and Start automation. Enter in a field no longer starts a run.
+  - fmtDuration shows hours/days for long waits (was "494m 56s").
+  - e2e: template is now a radio group (`radiogroup "Template"` → `input[value=…]`), updated in automation/content/approval/publish/video; smoke.mjs updated for the project page's Status / Video mode buttons (broken by the earlier project-detail redesign).
+- 2026-11-27 — Dashboard + Automation Studio list redesigned (web):
+  - **Shared run kit** (components/run-kit.tsx): `runNeed()` (what a run needs from a person: pick a niche, client changes, QC review, no provider, budget, failed), segmented step progress, `LiveRunRow` cards (current step icon, status, need, elapsed timer, cost, template), and `RunActivityChart` (runs started per day for 14 days, stacked Completed / In progress / Failed / Stopped in the status colours, legend with totals, hover tooltip, screen-reader table).
+  - **Dashboard**: hero with greeting, workspace/month, live-runs pill, Start new automation, the 10-step pipeline as icons, quick links; the 9 KPI tiles now carry icons (label/value markup kept for publish.mjs); a **Needs you** panel (runs blocked on a person, failures in the last 7 days, approvals with clients, next scheduled post) with an "All clear" state; Active runs as live cards; Recent projects with client avatar, updated-ago and a Running marker.
+  - **Automation Studio list** (/runs, h1 now "Automation Studio"): stat tiles (running now, needs you, completed + success rate + average duration, AI spend), in-progress and needs-attention cards first, run activity chart + templates-used breakdown, and a History table (project + client, template, status, step segments, started, duration, cost) with search, client filter and All / Completed / Failed / Stopped counts.
+  - Verified in the browser (1920 / 1366 / 390 px, light + dark, no page errors, no horizontal scroll) once 0015_owner_role / 0016_multitenant were in the dev DB (applied outside this session; the dev DB has no _prisma_migrations table, so `migrate deploy` would restart from 0001). Fixes from the check: live-run grids got an explicit minmax(0,1fr) column (they overflowed at 390 px), the History client filter is a fixed 200 px, and fmtDuration floors seconds (no more "5m 60s").
+- 2026-11-27 — a11y fixes from the axe run (reported by the parallel session): Dashboard pipeline strip (`ol`, scrolls on narrow screens) is now focusable (`tabIndex=0`, label "Pipeline steps", inset focus ring); pipeline canvas "Off" / cancelled steps use `bg-surface-2 [&_*]:!text-fg-3` instead of opacity, so the step number and pill keep AA contrast. Confirmed: `e2e/a11y.mjs` on the rebuilt :3000 copy reports no serious or critical violations across 32 screens × 2 themes.
+- 2026-11-27 — Client Approval + Content Calendar redesigned (web):
+  - **Client Approval**: header with live pill; stat tiles (with the client + not opened yet, overdue, changes requested, approved + average turnaround); queue card with search, status chips with counts, larger 9:16 thumbnails with version tag, open-comment badge, sent → opened progress per row and a red edge when overdue. Detail: breadcrumbs (Projects / client / project / vN review), hero tinted by status with client avatar, due date, version/duration/sha and actions; a **review timeline** (sent → opened → client commented → decision or "waiting / overdue"); decision note and link message; player (sticky) beside comments with a team-note composer; review links with active count.
+  - **Content Calendar**: header with live pill; stat tiles for the visible period (scheduled + next post, published, publishing now, needs attention); toolbar card (period nav, Today, Month/Week, client/platform/status filters with Clear, legend, timezone note); weekend and out-of-month tints, today highlighted, day numbers select a day; post chips carry a status edge. Wide screens add a side panel: the chosen day's posts, "Coming up" and "Needs attention". Phone agenda unchanged. Drag-to-reschedule and all test hooks (data-post/-status/-platform/-locked, li[data-today], "Posts on the chosen day") kept.
+  - Verified in the browser at 1920 / 1366 / 390 px (no page errors, no horizontal scroll, post dialog opens, published posts locked). Fixed from the check: the approval header squeezed the title at phone width (title now has a 240 px basis), stat tiles are two per row on phones.
+- 2026-11-27 — Dev environment: three `ts-node-dev --respawn` backends were watching apps/backend at once (PIDs 32740, 7012 and a leftover 6488 from this session), racing for :4000 on every save (intermittent 500s / API down, duplicate workers). Run exactly one backend. Root .env now sets `WEB_ORIGINS=http://localhost:3000,http://localhost:3005` so live updates also work from the :3005 dev server (needs a backend restart). :3000 serves a production build from 10:04; rebuild it (`NEXT_DIST_DIR=.next-prod`) to see later UI changes.
+- 2026-11-27 — Admin Panel two-factor setup redesigned (web, `components/admin-mfa.tsx`): /admin/security no longer nests a card inside a card or repeats the page title; setup is two numbered steps — (1) a **QR code** rendered in the browser with `qrcode@1.5.4` (new dep in apps/web; the secret never goes to a third-party service; always black-on-white so it scans in dark mode) beside a "Can't scan?" setup key shown as a 4-column group grid with a copy button, (2) the 6-digit code + "Turn on two-factor". The full-screen gate (when TOTP is required) uses the same steps, with "Back to the app" / "Sign out" below the card. Verified at 1440 / 390 px, light + dark, with /platform/mfa mocked so no real secret was rotated. Access review: the Admin Panel is enforced server-side (`guards.ts` platform role check on every /platform route, plus TOTP and the optional `PLATFORM_ADMIN_IPS` allowlist); roles are only granted by `SEED_PLATFORM_ADMIN_EMAIL` + seed, `platform:grant`, or an existing super admin.

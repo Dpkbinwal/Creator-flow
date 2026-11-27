@@ -1,0 +1,51 @@
+import { readFileSync } from 'fs';
+import path from 'path';
+import { aiSimulation, config, cookieSecure, internalApprovalAllowed, publishSimulation, webPublicUrl } from './config';
+
+export interface ConfigCheck { key: string; label: string; ok: boolean; detail: string }
+
+/** Values from .env.example, docker-compose.yml and common defaults: never acceptable as production secrets. */
+const WEAK = new Set(['creatorflow', 'creatorflow-secret', 'postgres', 'password', 'changeme', 'admin', 'secret', 'root', 'redis', 'minioadmin', 'rustfsadmin']);
+const parse = (u: string) => { try { return new URL(u); } catch { return null; } };
+const strong = (s: string | null | undefined) => !!s && s.length >= 16 && !WEAK.has(s.toLowerCase());
+
+/**
+ * Production configuration checks (go-live checklist, docs/15 §8; NFR-SEC-08). The API and worker refuse to start in
+ * production while any of these fail; the Launch page shows the same list in every environment.
+ * `ALLOW_SIMULATION_IN_PRODUCTION=true` is for a staging stack only: it lets simulated AI / platforms run there.
+ */
+export function productionChecks(): ConfigCheck[] {
+  const db = parse(config.DATABASE_URL);
+  const redis = parse(config.REDIS_URL);
+  const sims = [aiSimulation && 'AI', publishSimulation && 'publishing'].filter(Boolean) as string[];
+  const allowSim = process.env.ALLOW_SIMULATION_IN_PRODUCTION === 'true';
+  return [
+    { key: 'https', label: 'HTTPS', ok: cookieSecure && webPublicUrl.startsWith('https://'), detail: 'Secure session cookies on and WEB_PUBLIC_URL starts with https://' },
+    { key: 'db_password', label: 'Database password', ok: strong(db ? decodeURIComponent(db.password) : null), detail: 'DATABASE_URL has a non-default password of 16+ characters' },
+    { key: 'redis_password', label: 'Redis password', ok: strong(redis ? decodeURIComponent(redis.password) : null), detail: 'REDIS_URL carries a password of 16+ characters (requirepass)' },
+    { key: 's3_secret', label: 'Storage secret', ok: strong(config.S3_SECRET_KEY), detail: 'S3_SECRET_KEY is not a default and has 16+ characters' },
+    { key: 'internal_approval', label: 'Client approval required', ok: !internalApprovalAllowed, detail: 'ALLOW_INTERNAL_APPROVAL is off: only clients approve their videos' },
+    {
+      key: 'simulation', label: 'Real providers', ok: sims.length === 0 || allowSim,
+      detail: sims.length ? `Simulated: ${sims.join(', ')}${allowSim ? ' (allowed: staging)' : ''}. Set AI_SIMULATE=false / PUBLISH_SIMULATE=false with real keys` : 'AI and publishing use real providers',
+    },
+  ];
+}
+
+/** Called at start-up: in production, any failed check stops the process with the list of problems. */
+export function assertProductionReady(): void {
+  if (config.NODE_ENV !== 'production') return;
+  const bad = productionChecks().filter((c) => !c.ok);
+  if (!bad.length) return;
+  // eslint-disable-next-line no-console
+  console.error(`Refusing to start in production. Fix:\n${bad.map((c) => `  - ${c.label}: ${c.detail}`).join('\n')}`);
+  process.exit(1);
+}
+
+let pkgVersion = '0.0.0';
+try {
+  pkgVersion = (JSON.parse(readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8')) as { version: string }).version;
+} catch { /* bundled without package.json */ }
+const startedAt = new Date().toISOString();
+/** What is running: shown by GET /health/version and on the Ops / Launch pages (deploy + rollback checks). */
+export const buildInfo = () => ({ version: pkgVersion, commit: process.env.GIT_SHA ?? null, environment: config.NODE_ENV, role: config.ROLE, startedAt });

@@ -1,0 +1,105 @@
+// The pipeline definition (docs/02 PR-02, docs/07 §2). Shared by the orchestrator and the Automation Studio.
+import { z } from 'zod';
+
+export const NODES = [
+  { id: 'start', label: 'Start project' },
+  { id: 'niche', label: 'Niche discovery', gate: 'pick_niche' },
+  { id: 'research', label: 'Content research' },
+  { id: 'script', label: 'Script generation' },
+  { id: 'story', label: 'Storyboard' },
+  { id: 'voice', label: 'Voice generation' },
+  { id: 'image', label: 'Image generation', fanOut: true },
+  { id: 'video', label: 'AI video generation', fanOut: true },
+  { id: 'edit', label: 'Auto edit & render' },
+  { id: 'qc', label: 'Quality control' },
+  { id: 'approval', label: 'Client approval', gate: 'client_approval' },
+  { id: 'publish', label: 'Publish everywhere' },
+  { id: 'analytics', label: 'Track performance' },
+] as const satisfies readonly { id: string; label: string; gate?: string; fanOut?: boolean }[];
+
+export type NodeId = (typeof NODES)[number]['id'];
+
+/** Why a run is waiting. no_provider / budget_reached come from the AI gateway (docs/07 §7.2, FR-BUD-02). */
+export const GATE_REASONS = ['pick_niche', 'client_approval', 'changes_requested', 'no_provider', 'budget_reached', 'qc_review'] as const;
+export type GateReason = (typeof GATE_REASONS)[number];
+export const NODE_IDS = NODES.map((n) => n.id) as [NodeId, ...NodeId[]];
+export const nodeDef = (id: string) => NODES.find((n) => n.id === id) as { id: NodeId; label: string; gate?: string; fanOut?: boolean } | undefined;
+
+export const TEMPLATES = {
+  full: { label: 'Full pipeline (13 steps)', off: [] as NodeId[] },
+  scriptvoice: { label: 'Script + voiceover only', off: ['story', 'image', 'video', 'edit', 'qc', 'approval', 'publish', 'analytics'] as NodeId[] },
+  topic: { label: 'Bring your own topic', off: ['niche', 'research'] as NodeId[] },
+  custom: { label: 'Custom', off: null },
+} as const;
+export type TemplateKey = keyof typeof TEMPLATES;
+
+/**
+ * Enabled nodes for a template (FR-ORC-02). `start` is always on, and
+ * turning Publish on always turns Approval on (TC-ORC-08).
+ */
+export function resolveEnabledNodes(template: TemplateKey, customNodes?: readonly NodeId[]): NodeId[] {
+  const t = TEMPLATES[template];
+  const on = new Set<NodeId>(t.off === null ? customNodes ?? NODE_IDS : NODE_IDS.filter((n) => !t.off.includes(n)));
+  on.add('start');
+  if (on.has('publish')) on.add('approval');
+  return NODE_IDS.filter((n) => on.has(n));
+}
+
+export const STEP_STATUSES = ['pending', 'queued', 'running', 'waiting_gate', 'failed_retryable', 'succeeded', 'failed', 'skipped', 'disabled', 'cancelled'] as const;
+export const TASK_STATUSES = ['pending', 'queued', 'running', 'failed_retryable', 'succeeded', 'failed', 'cancelled'] as const;
+export const RUN_STATUSES = ['running', 'paused', 'waiting', 'completed', 'failed', 'cancelled'] as const;
+export type StepStatus = (typeof STEP_STATUSES)[number];
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export type RunStatus = (typeof RUN_STATUSES)[number];
+export const ACTIVE_RUN_STATUSES: RunStatus[] = ['running', 'paused', 'waiting'];
+
+/** Error classes and their retry policy (docs/07 §6). */
+export const ERROR_CLASSES = ['TransientError', 'ResourceError', 'QuotaError', 'BadOutputError', 'AuthError', 'PermanentError'] as const;
+export type ErrorClass = (typeof ERROR_CLASSES)[number];
+
+// ---------- API contracts (docs/09 §2.3) ----------
+const NodeIdSchema = z.enum(NODE_IDS);
+
+export const StartRunBody = z
+  .object({
+    templateKey: z.enum(['full', 'scriptvoice', 'topic', 'custom']),
+    nodes: z.array(NodeIdSchema).min(1).optional(), // custom template only
+    topic: z.string().trim().min(3).max(300).optional(), // 'Bring your own topic' (and any run without research)
+    targetSeconds: z.number().int().min(15).max(180).optional(), // video length; defaults to the project's
+    // Fake providers only (Phase 2): inject a scene failure to exercise retry paths.
+    simulate: z
+      .object({
+        failScene: z
+          .object({
+            node: z.enum(['image', 'video']),
+            sceneNo: z.number().int().min(1).max(20),
+            kind: z.enum(['permanent', 'transient']).default('permanent'),
+            times: z.number().int().min(1).max(10).default(1),
+          })
+          .strict()
+          .optional(),
+        hangNode: NodeIdSchema.optional(), // a step that never finishes (watchdog test)
+        badOutput: NodeIdSchema.optional(), // the simulated model returns invalid JSON once on this step (repair test)
+        motionFault: z.enum(['network', 'no_cf', 'loop', 'blank']).optional(), // the simulated Motion writer's first HTML breaks the contract (repair test)
+        motionFaultTwice: z.boolean().optional(), // …and the repair is broken too (fails for good)
+        qcFault: z.enum(['black', 'silence']).optional(), // inject a QC failure into the final render
+        fakeMedia: z.boolean().optional(), // image/video/edit/qc use the instant gateway fakes, not real renders (orchestration tests)
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .refine((v) => v.templateKey !== 'custom' || !!v.nodes?.length, { message: 'Custom template needs a list of nodes', path: ['nodes'] });
+
+export const RunCommandBody = z.object({ command: z.enum(['pause', 'resume', 'stop']) }).strict();
+export const StepCommandBody = z
+  .object({
+    command: z.enum(['retry', 'skip', 'regenerate']),
+    sceneNo: z.number().int().min(1).max(99).optional(),
+    guidance: z.string().max(1000).optional(),
+  })
+  .strict();
+export const NicheGateBody = z.object({ nicheIndex: z.number().int().min(0).max(9) }).strict();
+export const ApprovalGateBody = z.object({ decision: z.literal('approved') }).strict();
+
+export type StartRunInput = z.input<typeof StartRunBody>;

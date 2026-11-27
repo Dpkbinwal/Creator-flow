@@ -1,0 +1,16 @@
+{
+  "name": "@cf/spike-s6",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "POC-2 spike S6: Kokoro TTS -> Whisper word timings, measure caption drift over ~60 s",
+  "scripts": {
+    "build": "node --check src/align.mjs",
+    "typecheck": "node --check src/align.mjs",
+    "align": "node src/align.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.5.1",
+    "kokoro-js": "1.2.1"
+  }
+}

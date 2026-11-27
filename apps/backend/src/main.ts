@@ -1,0 +1,34 @@
+import 'reflect-metadata';
+import * as Sentry from '@sentry/node';
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module';
+import { configureHttp } from './bootstrap';
+import { startChaosHooks } from './platform/chaos';
+import { config } from './platform/config';
+import { logger } from './platform/logger';
+import { assertProductionReady } from './platform/production';
+
+if (config.SENTRY_DSN) Sentry.init({ dsn: config.SENTRY_DSN, environment: config.NODE_ENV });
+assertProductionReady(); // NFR-SEC-08: no dev secrets, plain HTTP or simulated providers in production
+startChaosHooks(); // no-op unless CHAOS_FREEZE_FILE is set (chaos harness CH-03)
+
+// One image, three roles (ADR-001): api | worker | all.
+async function bootstrap() {
+  const runApi = config.ROLE === 'api' || config.ROLE === 'all';
+  const runWorker = config.ROLE === 'worker' || config.ROLE === 'all';
+
+  if (runApi) {
+    // rawBody: payment webhooks (Razorpay) are verified against the exact bytes they were signed over.
+    const app = await NestFactory.create(AppModule, { logger: ['error', 'warn'], rawBody: true });
+    configureHttp(app);
+    await app.listen(config.PORT);
+    logger.info(`[api] listening on :${config.PORT}`);
+  } else {
+    await NestFactory.createApplicationContext(AppModule);
+  }
+  if (runWorker) {
+    // BullMQ processors, outbox relay and reconciler start here (Phase 2).
+    logger.info('[worker] started (no processors yet)');
+  }
+}
+bootstrap();

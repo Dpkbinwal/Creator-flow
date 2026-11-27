@@ -1,0 +1,1273 @@
+// CreatorFlow data model — Phase 1 (identity, workspace, clients, projects, audit).
+// Source of truth: creatorflow/docs/08-Data-Model.md §3.1, §3.8. Later phases add tables.
+// Conventions: uuid v7 keys; workspace_id on every tenant table; version for optimistic concurrency.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ThemePref {
+  system
+  light
+  dark
+}
+
+enum MemberRole {
+  owner
+  admin
+  editor
+}
+
+// Platform-level role (the SaaS operator), separate from the per-workspace MemberRole.
+enum PlatformRole {
+  none
+  support
+  superadmin
+}
+
+enum WorkspaceStatus {
+  active
+  suspended
+  deleted
+}
+
+enum VideoMode {
+  cheap
+  motion
+  premium
+}
+
+enum RunMode {
+  all_local
+  hybrid
+  all_cloud
+}
+
+enum Platform {
+  youtube
+  instagram
+  facebook
+  threads
+}
+
+enum ProjectStatus {
+  draft
+  active
+  archived
+}
+
+model User {
+  id               String            @id @default(uuid(7)) @db.Uuid
+  email            String            @unique
+  passwordHash     String            @map("password_hash")
+  name             String
+  locale           String            @default("en")
+  themePref        ThemePref         @default(system) @map("theme_pref")
+  lastLoginAt      DateTime?         @map("last_login_at") @db.Timestamptz(3)
+  failedLoginCount Int               @default(0) @map("failed_login_count")
+  lockedUntil      DateTime?         @map("locked_until") @db.Timestamptz(3)
+  deactivatedAt    DateTime?         @map("deactivated_at") @db.Timestamptz(3) // platform ban (super admin only); per-workspace removal is WorkspaceMember.deactivatedAt
+  platformRole     PlatformRole      @default(none) @map("platform_role")
+  emailVerifiedAt  DateTime?         @default(now()) @map("email_verified_at") @db.Timestamptz(3) // self-signup sets null until the link is clicked
+  lastWorkspaceId  String?           @map("last_workspace_id") @db.Uuid // workspace picked at next login
+  totpSecretEnc    String?           @map("totp_secret_enc") // platform admins: AES-GCM encrypted TOTP secret
+  totpEnabledAt    DateTime?         @map("totp_enabled_at") @db.Timestamptz(3)
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+  memberships      WorkspaceMember[]
+  sessions         Session[]
+  authTokens       AuthToken[]
+
+  @@map("users")
+}
+
+model Session {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  tokenHash   String    @unique @map("token_hash") // sha256 of the cookie token; the token itself is never stored
+  csrfToken   String    @map("csrf_token")
+  userId      String    @map("user_id") @db.Uuid
+  workspaceId String?   @map("workspace_id") @db.Uuid // null: platform admin outside any workspace
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  ip          String?
+  userAgent   String?   @map("user_agent")
+  impersonatorUserId  String?    @map("impersonator_user_id") @db.Uuid // support mode: the platform admin behind this session
+  readOnly            Boolean    @default(false) @map("read_only")
+  impersonationReason String?    @map("impersonation_reason")
+  platformVerifiedAt  DateTime?  @map("platform_verified_at") @db.Timestamptz(3) // TOTP checked on this session (Admin Panel)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([workspaceId])
+  @@map("sessions")
+}
+
+model Workspace {
+  id                   String            @id @default(uuid(7)) @db.Uuid
+  name                 String
+  timezone             String            @default("UTC")
+  defaultVideoMode     VideoMode         @default(cheap) @map("default_video_mode")
+  defaultRunMode       RunMode           @default(hybrid) @map("default_run_mode")
+  publishGraceMin      Int               @default(60) @map("publish_grace_min")
+  notificationSettings Json?             @map("notification_settings")
+  aiMonthlyCap         Decimal           @default(60) @map("ai_monthly_cap") @db.Decimal(12, 2)
+  aiRunCap             Decimal           @default(6) @map("ai_run_cap") @db.Decimal(12, 2)
+  status               WorkspaceStatus   @default(active)
+  suspendedAt          DateTime?         @map("suspended_at") @db.Timestamptz(3)
+  suspendReason        String?           @map("suspend_reason")
+  createdVia           String            @default("seed") @map("created_via") // seed | signup | platform | member
+  limitOverrides       Json?             @map("limit_overrides") // super-admin overrides of plan limits
+  onboardingDismissedAt DateTime? @map("onboarding_dismissed_at") @db.Timestamptz(3)
+  purgedAt             DateTime?         @map("purged_at") @db.Timestamptz(3) // deleted + 30 days: tenant data erased, tombstone kept
+  version              Int               @default(1)
+  createdAt            DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+  members              WorkspaceMember[]
+  sessions             Session[]
+  clients              Client[]
+  projects             Project[]
+  subscription         Subscription?
+  invoices             Invoice[]
+  invites              Invite[]
+
+  lifecycleEmails LifecycleEmail[]
+  assistantConversations AssistantConversation[]
+  supportTickets         SupportTicket[]
+
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  workspaceId   String     @map("workspace_id") @db.Uuid
+  userId        String     @map("user_id") @db.Uuid
+  role          MemberRole
+  deactivatedAt DateTime?  @map("deactivated_at") @db.Timestamptz(3) // removed from THIS workspace only
+  invitedById   String?    @map("invited_by_id") @db.Uuid
+  lastActiveAt  DateTime?  @map("last_active_at") @db.Timestamptz(3)
+  createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace     Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, userId])
+  @@index([userId])
+  @@map("workspace_members")
+}
+
+// Email invite to a workspace (FR-AUTH-03): 72 h single-use token; only its SHA-256 is stored.
+model Invite {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  workspaceId String     @map("workspace_id") @db.Uuid
+  email       String
+  name        String?
+  role        MemberRole
+  tokenHash   String     @unique @map("token_hash")
+  invitedById String?    @map("invited_by_id") @db.Uuid
+  expiresAt   DateTime   @map("expires_at") @db.Timestamptz(3)
+  acceptedAt  DateTime?  @map("accepted_at") @db.Timestamptz(3)
+  revokedAt   DateTime?  @map("revoked_at") @db.Timestamptz(3)
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@index([email])
+  @@map("invites")
+}
+
+// Single-use email tokens: verify_email | reset_password. Only the SHA-256 is stored.
+model AuthToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  purpose   String
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@map("auth_tokens")
+}
+
+model Client {
+  id               String     @id @default(uuid(7)) @db.Uuid
+  workspaceId      String     @map("workspace_id") @db.Uuid
+  name             String
+  contactEmail     String?    @map("contact_email")
+  language         String     @default("en")
+  timezone         String     @default("UTC")
+  defaultPlatforms Platform[] @map("default_platforms")
+  aiMonthlyCap     Decimal?   @map("ai_monthly_cap") @db.Decimal(12, 2)
+  archivedAt       DateTime?  @map("archived_at") @db.Timestamptz(3)
+  version          Int        @default(1)
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace        Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  brandKit         BrandKit?
+  projects         Project[]
+
+  @@index([workspaceId])
+  @@map("clients")
+}
+
+model BrandKit {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  clientId     String   @unique @map("client_id") @db.Uuid
+  logoAssetId  String?  @map("logo_asset_id") @db.Uuid // media_assets arrives in Phase 5
+  colors       Json     @default("{}")
+  fonts        Json     @default("{}")
+  tone         String?
+  bannedWords  String[] @default([]) @map("banned_words")
+  defaultVoice String?  @map("default_voice")
+  musicStyle   String?  @map("music_style")
+  version      Int      @default(1)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  client       Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("brand_kits")
+}
+
+model Project {
+  id            String        @id @default(uuid(7)) @db.Uuid
+  workspaceId   String        @map("workspace_id") @db.Uuid
+  clientId      String        @map("client_id") @db.Uuid
+  title         String
+  videoMode     VideoMode     @default(cheap) @map("video_mode")
+  platforms     Platform[]
+  language      String        @default("en")
+  publishAt     DateTime?     @map("publish_at") @db.Timestamptz(3)
+  status        ProjectStatus @default(draft)
+  noFreeTiers   Boolean       @default(false) @map("no_free_tiers")
+  budgetCap     Decimal?      @map("budget_cap") @db.Decimal(12, 6)
+  topic         String?
+  targetSeconds Int           @default(60) @map("target_seconds")
+  voice         String?
+  voiceSpeed    Decimal       @default(1) @map("voice_speed") @db.Decimal(3, 2)
+  version       Int           @default(1)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace     Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client        Client        @relation(fields: [clientId], references: [id], onDelete: Restrict)
+
+  uatFeedback UatFeedback[]
+
+  @@index([workspaceId])
+  @@index([clientId, status])
+  @@map("projects")
+}
+
+// Append-only: a trigger in the init migration rejects UPDATE and DELETE.
+model AuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String?  @map("workspace_id") @db.Uuid // null for events before a workspace is known (e.g. failed login)
+  actorKind   String   @map("actor_kind") // user | system | anonymous | client
+  actorId     String?  @map("actor_id")
+  action      String
+  targetType  String?  @map("target_type")
+  targetId    String?  @map("target_id")
+  before      Json?
+  after       Json?
+  ip          String?
+  at          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([workspaceId, at])
+  @@map("audit_logs")
+}
+
+// ───────────────────────── Phase 2: orchestration (docs/08 §3.2, docs/07 §2–5) ─────────────────────────
+
+enum RunStatus {
+  running
+  paused
+  waiting
+  completed
+  failed
+  cancelled
+}
+
+enum StepStatus {
+  pending
+  queued
+  running
+  waiting_gate
+  failed_retryable
+  succeeded
+  failed
+  skipped
+  disabled
+  cancelled
+}
+
+enum TaskStatus {
+  pending
+  queued
+  running
+  failed_retryable
+  succeeded
+  failed
+  cancelled
+}
+
+/// One run of the pipeline for a project. At most one active run per project (partial unique index in SQL).
+model WorkflowRun {
+  id          String         @id @default(uuid(7)) @db.Uuid
+  workspaceId String         @map("workspace_id") @db.Uuid
+  projectId   String         @map("project_id") @db.Uuid
+  templateKey String         @map("template_key")
+  runMode     RunMode        @map("run_mode")
+  videoMode   VideoMode      @map("video_mode")
+  status      RunStatus      @default(running)
+  gateReason  String?        @map("gate_reason")
+  options     Json           @default("{}") // e.g. simulate settings for fake providers
+  costActual  Decimal        @default(0) @map("cost_actual") @db.Decimal(12, 6)
+  createdBy   String         @map("created_by") @db.Uuid
+  startedAt   DateTime       @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt  DateTime?      @map("finished_at") @db.Timestamptz(3)
+  version     Int            @default(1)
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  steps       WorkflowStep[]
+  commands    RunCommand[]
+
+  @@index([workspaceId, status])
+  @@index([projectId])
+  @@map("workflow_runs")
+}
+
+model WorkflowStep {
+  id           String      @id @default(uuid(7)) @db.Uuid
+  runId        String      @map("run_id") @db.Uuid
+  workspaceId  String      @map("workspace_id") @db.Uuid
+  node         String
+  position     Int
+  status       StepStatus  @default(pending)
+  attempt      Int         @default(0)
+  regen        Int         @default(0) // bumped by Regenerate → new input hash → new output version
+  version      Int         @default(1)
+  jobId        String?     @map("job_id") @db.Uuid // the ONLY job allowed to execute this step (S4)
+  gateReason   String?     @map("gate_reason")
+  selection    Json? // human choice at a gate (e.g. picked niche)
+  guidance     String? // optional instructions given with Regenerate (FR-NIC-03)
+  errorClass   String?     @map("error_class")
+  errorMessage String?     @map("error_message")
+  outputId     String?     @map("output_id") @db.Uuid
+  startedAt    DateTime?   @map("started_at") @db.Timestamptz(3)
+  finishedAt   DateTime?   @map("finished_at") @db.Timestamptz(3)
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  run          WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  tasks        StepTask[]
+
+  @@unique([runId, node])
+  @@index([status, updatedAt])
+  @@map("workflow_steps")
+}
+
+/// Per-scene fan-out of image / video steps (docs/07 §2.4).
+model StepTask {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  stepId      String       @map("step_id") @db.Uuid
+  runId       String       @map("run_id") @db.Uuid
+  workspaceId String       @map("workspace_id") @db.Uuid
+  sceneNo     Int          @map("scene_no")
+  status      TaskStatus   @default(pending)
+  attempt     Int          @default(0)
+  regen       Int          @default(0)
+  version     Int          @default(1)
+  jobId       String?      @map("job_id") @db.Uuid
+  output      Json?
+  errorClass  String?      @map("error_class")
+  error       String?
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  step        WorkflowStep @relation(fields: [stepId], references: [id], onDelete: Cascade)
+
+  @@unique([stepId, sceneNo])
+  @@index([status, updatedAt])
+  @@map("step_tasks")
+}
+
+/// Immutable step outputs. Regenerate adds version n+1; old versions are kept (TC-ORC-04).
+model StepOutput {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  stepId      String   @map("step_id") @db.Uuid
+  runId       String   @map("run_id") @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  node        String
+  version     Int
+  inputHash   String   @unique @map("input_hash") // same inputs ⇒ reuse, never recompute
+  data        Json
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([stepId])
+  @@map("step_outputs")
+}
+
+/// Append-only run log (docs/08 §3.2).
+model StepEvent {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  runId       String   @map("run_id") @db.Uuid
+  stepId      String?  @map("step_id") @db.Uuid
+  taskId      String?  @map("task_id") @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  type        String
+  message     String
+  provider    String?
+  costUsd     Decimal? @map("cost_usd") @db.Decimal(12, 6)
+  latencyMs   Int?     @map("latency_ms")
+  payload     Json?
+  at          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([runId, at])
+  @@map("step_events")
+}
+
+model RunCommand {
+  id          String      @id @default(uuid(7)) @db.Uuid
+  runId       String      @map("run_id") @db.Uuid
+  workspaceId String      @map("workspace_id") @db.Uuid
+  command     String
+  targetNode  String?     @map("target_node")
+  sceneNo     Int?        @map("scene_no")
+  actorId     String      @map("actor_id") @db.Uuid
+  at          DateTime    @default(now()) @db.Timestamptz(3)
+  handledAt   DateTime?   @map("handled_at") @db.Timestamptz(3)
+  run         WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, handledAt])
+  @@map("run_commands")
+}
+
+/// Transactional outbox (docs/07 §3). id doubles as the BullMQ jobId, so re-relaying is a no-op.
+model OutboxEvent {
+  id        String    @id @db.Uuid
+  queue     String
+  name      String
+  payload   Json
+  createdAt DateTime  @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  sentAt    DateTime? @map("sent_at") @db.Timestamptz(6)
+
+  @@map("outbox_events")
+}
+
+/// Every provider call; the unique idempotency key means a retried call is never charged twice (docs/07 §5.2).
+model AiUsage {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  runId          String?  @map("run_id") @db.Uuid
+  stepId         String?  @map("step_id") @db.Uuid
+  taskId         String?  @map("task_id") @db.Uuid
+  providerId     String   @map("provider_id")
+  model          String
+  units          Json     @default("{}")
+  cost           Decimal  @db.Decimal(12, 6)
+  latencyMs      Int      @map("latency_ms")
+  idempotencyKey String   @unique @map("idempotency_key")
+  at             DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([workspaceId, at])
+  @@index([runId])
+  @@map("ai_usage")
+}
+
+// ───────────────────────── Phase 3: AI gateway (docs/07 §7, docs/08 §3.6) ─────────────────────────
+// The provider catalog (capability, tier, price, limits, licence) is code in packages/shared/src/ai.ts.
+
+/// API keys per workspace and provider, AES-256-GCM encrypted. The plaintext is never returned by the API.
+model ProviderKey {
+  workspaceId String   @map("workspace_id") @db.Uuid
+  providerId  String   @map("provider_id")
+  secretEnc   String   @map("secret_enc")
+  masked      String
+  simulated   Boolean  @default(false) // a dummy "sim-…" key
+  updatedBy   String?  @map("updated_by") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([workspaceId, providerId])
+  @@map("provider_keys")
+}
+
+/// A capability's custom route. No row = the workspace preset's default (PRESET_ROUTES).
+model AiRoute {
+  workspaceId String   @map("workspace_id") @db.Uuid
+  capability  String
+  mode        String
+  providerIds String[] @map("provider_ids")
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([workspaceId, capability])
+  @@map("ai_routes")
+}
+
+/// Daily request counter per provider (free-tier quotas). Postgres, so it survives a Redis wipe.
+model ProviderQuota {
+  workspaceId String   @map("workspace_id") @db.Uuid
+  providerId  String   @map("provider_id")
+  day         DateTime @db.Date
+  used        Int      @default(0)
+
+  @@id([workspaceId, providerId, day])
+  @@map("provider_quotas")
+}
+
+enum BudgetScope {
+  workspace
+  client
+  run
+}
+
+/// Spend ledger per scope and period ("2026-11" or "run"). Row-locked on reserve so parallel calls can't overshoot.
+model Budget {
+  id          String      @id @default(uuid(7)) @db.Uuid
+  workspaceId String      @map("workspace_id") @db.Uuid
+  scope       BudgetScope
+  scopeId     String      @map("scope_id") @db.Uuid
+  period      String
+  cap         Decimal?    @db.Decimal(12, 2)
+  spent       Decimal     @default(0) @db.Decimal(12, 6)
+  held        Decimal     @default(0) @db.Decimal(12, 6)
+  alert80At   DateTime?   @map("alert_80_at") @db.Timestamptz(3)
+  alert100At  DateTime?   @map("alert_100_at") @db.Timestamptz(3)
+  updatedAt   DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([scope, scopeId, period])
+  @@index([workspaceId, period])
+  @@map("budgets")
+}
+
+enum HoldStatus {
+  held
+  settled
+  released
+}
+
+/// A reservation made before a paid call; settled with the actual cost or released on failure.
+model BudgetHold {
+  id          String     @id @default(uuid(7)) @db.Uuid
+  workspaceId String     @map("workspace_id") @db.Uuid
+  runId       String?    @map("run_id") @db.Uuid
+  stepId      String?    @map("step_id") @db.Uuid
+  taskId      String?    @map("task_id") @db.Uuid
+  providerId  String     @map("provider_id")
+  budgetIds   String[]   @map("budget_ids") @db.Uuid
+  estimate    Decimal    @db.Decimal(12, 6)
+  actual      Decimal?   @db.Decimal(12, 6)
+  status      HoldStatus @default(held)
+  createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  closedAt    DateTime?  @map("closed_at") @db.Timestamptz(3)
+
+  @@index([status, createdAt])
+  @@map("budget_holds")
+}
+
+/// Operator alerts (budget thresholds, no provider). The notification module will deliver them externally.
+model Alert {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  workspaceId    String?   @map("workspace_id") @db.Uuid // null = system-wide (disk, backups, queues)
+  kind           String
+  message        String
+  payload        Json?
+  dedupeKey      String    @unique @map("dedupe_key") // a repeat of the same key bumps count + lastAt (docs/15 §5)
+  at             DateTime  @default(now()) @db.Timestamptz(3) // first seen
+  readAt         DateTime? @map("read_at") @db.Timestamptz(3) // acknowledged
+  severity       String    @default("medium")
+  title          String    @default("")
+  link           String?
+  count          Int       @default(1)
+  lastAt         DateTime  @default(now()) @map("last_at") @db.Timestamptz(3)
+  acknowledgedBy String?   @map("acknowledged_by") @db.Uuid
+  resolvedAt     DateTime? @map("resolved_at") @db.Timestamptz(3)
+  deliveries     Json      @default("[]")
+  deliveredAt    DateTime? @map("delivered_at") @db.Timestamptz(3)
+
+  @@index([workspaceId, at])
+  @@map("alerts")
+}
+
+// ───────────────────────── Phase 4: content steps (docs/08 §3.4) ─────────────────────────
+// Each row is written in the same transaction as the step output, keyed by the step's input hash
+// (source_key), so a retried or duplicated job never creates a second version.
+
+model ContentNiches {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  workspaceId   String   @map("workspace_id") @db.Uuid
+  projectId     String   @map("project_id") @db.Uuid
+  runId         String?  @map("run_id") @db.Uuid
+  stepId        String?  @map("step_id") @db.Uuid
+  version       Int
+  items         Json
+  guidance      String?
+  promptVersion String?  @map("prompt_version")
+  providerId    String?  @map("provider_id")
+  sourceKey     String   @unique @map("source_key")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([projectId, version])
+  @@map("content_niches")
+}
+
+model ContentIdea {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  runId       String?   @map("run_id") @db.Uuid
+  setVersion  Int       @map("set_version")
+  rank        Int
+  niche       String?
+  hook        String
+  angle       String
+  format      String
+  whyNow      String    @map("why_now")
+  score       Int
+  source      Json
+  chosen      Boolean   @default(false)
+  chosenBy    String?   @map("chosen_by") // auto | user
+  chosenAt    DateTime? @map("chosen_at") @db.Timestamptz(3)
+  sourceKey   String    @map("source_key")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([sourceKey, rank])
+  @@unique([projectId, setVersion, rank])
+  @@map("content_ideas")
+}
+
+model Script {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  projectId      String   @map("project_id") @db.Uuid
+  runId          String?  @map("run_id") @db.Uuid
+  version        Int
+  language       String
+  title          String
+  hook           String
+  body           String
+  cta            String
+  scenes         Json
+  estDurationMs  Int      @map("est_duration_ms")
+  targetMs       Int      @map("target_ms")
+  source         String // generated | edited | restored
+  basedOnVersion Int?     @map("based_on_version")
+  bannedFound    String[] @map("banned_found")
+  promptVersion  String?  @map("prompt_version")
+  providerId     String?  @map("provider_id")
+  sourceKey      String?  @unique @map("source_key")
+  createdBy      String?  @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([projectId, language, version])
+  @@map("scripts")
+}
+
+model Storyboard {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  projectId   String   @map("project_id") @db.Uuid
+  runId       String?  @map("run_id") @db.Uuid
+  scriptId    String   @map("script_id") @db.Uuid
+  version     Int
+  style       String
+  character   Json?
+  source      String // generated | edited | scene_regenerated
+  providerId  String?  @map("provider_id")
+  sourceKey   String?  @unique @map("source_key")
+  createdBy   String?  @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  scenes      Scene[]
+
+  @@unique([projectId, version])
+  @@map("storyboards")
+}
+
+model Scene {
+  id                String     @id @default(uuid(7)) @db.Uuid
+  storyboardId      String     @map("storyboard_id") @db.Uuid
+  workspaceId       String     @map("workspace_id") @db.Uuid
+  sceneNo           Int        @map("scene_no")
+  durationMs        Int        @map("duration_ms")
+  narration         String
+  caption           String
+  prompt            String
+  camera            String
+  movement          String
+  transition        String
+  hasCharacter      Boolean    @map("has_character")
+  videoModeOverride String?    @map("video_mode_override")
+  storyboard        Storyboard @relation(fields: [storyboardId], references: [id], onDelete: Cascade)
+
+  @@unique([storyboardId, sceneNo])
+  @@map("scenes")
+}
+
+/// Stored files (S3/RustFS). Keys are content-addressed per workspace; idempotency_key makes writes repeatable.
+model MediaAsset {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  projectId      String?  @map("project_id") @db.Uuid
+  runId          String?  @map("run_id") @db.Uuid
+  kind           String // audio | timings | image | clip | motion_html | upload | preview
+  storageKey     String   @map("storage_key")
+  sha256         String
+  bytes          Int
+  mime           String
+  durationMs     Int?     @map("duration_ms")
+  providerId     String?  @map("provider_id")
+  licence        String?
+  name           String? // original filename (uploads)
+  idempotencyKey String   @unique @map("idempotency_key")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([projectId, kind])
+  @@map("media_assets")
+}
+
+model VoiceTrack {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  projectId      String   @map("project_id") @db.Uuid
+  runId          String?  @map("run_id") @db.Uuid
+  scriptId       String   @map("script_id") @db.Uuid
+  version        Int
+  voice          String
+  speed          Decimal  @db.Decimal(3, 2)
+  language       String
+  providerId     String   @map("provider_id")
+  alignerId      String   @map("aligner_id")
+  simulated      Boolean
+  audioAssetId   String   @map("audio_asset_id") @db.Uuid
+  timingsAssetId String   @map("timings_asset_id") @db.Uuid
+  durationMs     Int      @map("duration_ms")
+  sourceKey      String?  @unique @map("source_key")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([projectId, version])
+  @@map("voice_tracks")
+}
+
+// ───────────────────────── Phase 5: visuals, render, QC (docs/07 §8–9, docs/08 §3.5) ─────────────────────────
+
+/// A scene's Motion HTML, versioned. The exact HTML used for the render is kept (FR-MOT-05, FR-MOT-07).
+model MotionVersion {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  workspaceId      String   @map("workspace_id") @db.Uuid
+  projectId        String   @map("project_id") @db.Uuid
+  runId            String?  @map("run_id") @db.Uuid
+  storyboardId     String   @map("storyboard_id") @db.Uuid
+  sceneNo          Int      @map("scene_no")
+  version          Int
+  htmlAssetId      String   @map("html_asset_id") @db.Uuid
+  previewAssetId   String?  @map("preview_asset_id") @db.Uuid // the same HTML + a postMessage player driver (preview only)
+  writerProviderId String   @map("writer_provider_id")
+  status           String // valid | repaired | failed
+  problems         String[]
+  instructions     String?
+  sourceKey        String?  @unique @map("source_key")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([projectId, sceneNo, version])
+  @@map("motion_versions")
+}
+
+/// Immutable final renders (FR-REN-03): every render is v(n+1) with its checksum; old versions stay downloadable.
+model MediaVersion {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  workspaceId  String     @map("workspace_id") @db.Uuid
+  projectId    String     @map("project_id") @db.Uuid
+  runId        String?    @map("run_id") @db.Uuid
+  version      Int
+  format       String     @default("9x16")
+  assetId      String     @map("asset_id") @db.Uuid
+  thumbAssetId String?    @map("thumb_asset_id") @db.Uuid
+  sha256       String
+  durationMs   Int        @map("duration_ms")
+  width        Int
+  height       Int
+  fps          Int
+  sizeBytes    Int        @map("size_bytes")
+  qcStatus     String     @default("pending") @map("qc_status") // pending | pass | warn | fail | overridden
+  sourceKey    String?    @unique @map("source_key")
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  qc           QcReport?
+  approvals    Approval[]
+
+  @@unique([projectId, format, version])
+  @@map("media_versions")
+}
+
+model QcReport {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  workspaceId    String       @map("workspace_id") @db.Uuid
+  mediaVersionId String       @unique @map("media_version_id") @db.Uuid
+  overall        String // pass | warn | fail
+  checks         Json
+  overriddenBy   String?      @map("overridden_by") @db.Uuid
+  overrideReason String?      @map("override_reason")
+  overriddenAt   DateTime?    @map("overridden_at") @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  mediaVersion   MediaVersion @relation(fields: [mediaVersionId], references: [id], onDelete: Cascade)
+
+  @@map("qc_reports")
+}
+
+/// Direct-to-storage uploads (FR-MED-02): created with a presigned PUT, completed after the size and checksum are verified.
+model MediaUpload {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  projectId   String?  @map("project_id") @db.Uuid
+  filename    String
+  mime        String
+  bytes       Int
+  storageKey  String   @map("storage_key")
+  status      String   @default("pending") // pending | completed | expired
+  assetId     String?  @map("asset_id") @db.Uuid
+  createdBy   String   @map("created_by") @db.Uuid
+  expiresAt   DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([workspaceId, status])
+  @@map("media_uploads")
+}
+
+/// Client approval of ONE exact media version (FR-APR-05): bound to its id and SHA-256; voided by any newer render.
+model Approval {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  workspaceId     String          @map("workspace_id") @db.Uuid
+  projectId       String          @map("project_id") @db.Uuid
+  runId           String?         @map("run_id") @db.Uuid
+  mediaVersionId  String          @map("media_version_id") @db.Uuid
+  sha256          String
+  status          String          @default("pending") // pending | changes_requested | approved | void
+  dueAt           DateTime?       @map("due_at") @db.Timestamptz(3)
+  message         String?
+  clientEmail     String?         @map("client_email")
+  decidedAt       DateTime?       @map("decided_at") @db.Timestamptz(3)
+  decidedByName   String?         @map("decided_by_name")
+  decisionComment String?         @map("decision_comment")
+  voidedAt        DateTime?       @map("voided_at") @db.Timestamptz(3)
+  remindedAt      DateTime?       @map("reminded_at") @db.Timestamptz(3) // FR-APR-07: at most one reminder a day
+  createdBy       String?         @map("created_by") @db.Uuid
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version         Int             @default(1)
+  mediaVersion    MediaVersion    @relation(fields: [mediaVersionId], references: [id], onDelete: Cascade)
+  links           ReviewLink[]
+  comments        ReviewComment[]
+
+  @@index([mediaVersionId])
+  @@index([workspaceId, status, dueAt])
+  @@map("approvals")
+}
+
+/// A client review link: only the SHA-256 of the 256-bit token is stored (docs/11 §3.2).
+model ReviewLink {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  approvalId  String    @map("approval_id") @db.Uuid
+  tokenHash   String    @unique @map("token_hash")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
+  lastUsedAt  DateTime? @map("last_used_at") @db.Timestamptz(3)
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  approval    Approval  @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+
+  @@index([approvalId])
+  @@map("review_links")
+}
+
+model ReviewComment {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  approvalId  String    @map("approval_id") @db.Uuid
+  atMs        Int       @map("at_ms")
+  authorKind  String    @map("author_kind") // client | team
+  authorName  String    @map("author_name")
+  authorId    String?   @map("author_id") @db.Uuid // team member, if any
+  body        String
+  parentId    String?   @map("parent_id") @db.Uuid
+  isDecision  Boolean   @default(false) @map("is_decision")
+  resolvedAt  DateTime? @map("resolved_at") @db.Timestamptz(3)
+  resolvedBy  String?   @map("resolved_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  approval    Approval  @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+
+  @@index([approvalId, atMs])
+  @@map("review_comments")
+}
+
+/// A connected social account (FR-PUB-01). Tokens are AES-GCM encrypted (platform/crypto.ts) and never leave the server.
+model SocialAccount {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  workspaceId     String    @map("workspace_id") @db.Uuid
+  clientId        String    @map("client_id") @db.Uuid
+  platform        Platform
+  externalId      String    @map("external_id")
+  displayName     String    @map("display_name")
+  handle          String?
+  accessTokenEnc  String?   @map("access_token_enc")
+  refreshTokenEnc String?   @map("refresh_token_enc")
+  expiresAt       DateTime? @map("expires_at") @db.Timestamptz(3)
+  scopes          String[]
+  status          String    @default("connected") // connected | expiring | needs_reconnect | disconnected
+  statusReason    String?   @map("status_reason")
+  simulated       Boolean   @default(false)
+  simConfig       Json?     @map("sim_config") // simulation only: { dailyLimit?, refreshFails? }
+  connectedBy     String?   @map("connected_by") @db.Uuid
+  connectedAt     DateTime  @default(now()) @map("connected_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version         Int       @default(1)
+  posts           Post[]
+
+  @@unique([platform, externalId])
+  @@index([workspaceId, clientId])
+  @@map("social_accounts")
+}
+
+/// One post of one approved media version to one account (FR-PUB-02..07).
+model Post {
+  id             String              @id @default(uuid(7)) @db.Uuid
+  workspaceId    String              @map("workspace_id") @db.Uuid
+  projectId      String              @map("project_id") @db.Uuid
+  clientId       String              @map("client_id") @db.Uuid
+  runId          String?             @map("run_id") @db.Uuid
+  mediaVersionId String              @map("media_version_id") @db.Uuid
+  accountId      String              @map("account_id") @db.Uuid
+  platform       Platform
+  title          String?
+  caption        String              @default("")
+  hashtags       String[]
+  coverAssetId   String?             @map("cover_asset_id") @db.Uuid
+  visibility     String              @default("public")
+  firstComment   String?             @map("first_comment")
+  aiDisclosure   Boolean             @default(true) @map("ai_disclosure") // NFR-CMP-04
+  publishAt      DateTime?           @map("publish_at") @db.Timestamptz(3)
+  status         String              @default("scheduled")
+  holdReason     String?             @map("hold_reason")
+  nextTryAt      DateTime?           @map("next_try_at") @db.Timestamptz(3)
+  externalPostId String?             @map("external_post_id")
+  permalink      String?
+  publishedAt    DateTime?           @map("published_at") @db.Timestamptz(3)
+  error          String?
+  simulate       Json?
+  dispatchSeq    Int                 @default(0) @map("dispatch_seq")
+  leaseUntil     DateTime?           @map("lease_until") @db.Timestamptz(3) // a worker owns the post until then (crash → lease expires → recovery)
+  leaseOwner     String?             @map("lease_owner")
+  createdBy      String?             @map("created_by") @db.Uuid
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version        Int                 @default(1)
+  account        SocialAccount       @relation(fields: [accountId], references: [id])
+  attempt        PublishAttempt?
+  snapshots      AnalyticsSnapshot[]
+
+  @@index([workspaceId, publishAt])
+  @@index([status, nextTryAt])
+  @@map("posts")
+}
+
+/// The crash-safe publish state machine (docs/07 §7.3). One row per (version, platform, account): retries reuse it.
+model PublishAttempt {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  postId         String   @unique @map("post_id") @db.Uuid
+  idempotencyKey String   @unique @map("idempotency_key") // mediaVersion:platform:account
+  mediaVersionId String   @map("media_version_id") @db.Uuid
+  platform       Platform
+  accountId      String   @map("account_id") @db.Uuid
+  state          String   @default("initiated") // initiated | uploading | processing | published | failed
+  tag            String // hidden marker in the description, used to find a post when the handle was lost
+  uploadUri      String?  @map("upload_uri")
+  containerId    String?  @map("container_id")
+  externalPostId String?  @map("external_post_id")
+  errorClass     String?  @map("error_class")
+  error          String?
+  attempts       Int      @default(0)
+  events         Json     @default("[]")
+  startedAt      DateTime @default(now()) @map("started_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  post           Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([state, updatedAt])
+  @@map("publish_attempts")
+}
+
+/// SIMULATION ONLY: the fake platforms' own records (what "the platform" holds), so chaos tests can count real posts.
+model SimPlatformPost {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  platform          Platform
+  accountExternalId String    @map("account_external_id")
+  containerId       String    @unique @map("container_id")
+  externalId        String?   @unique @map("external_id")
+  tag               String
+  title             String?
+  caption           String    @default("")
+  assetId           String?   @map("asset_id") @db.Uuid
+  synthetic         Boolean   @default(false) // the platform's AI-content label
+  status            String    @default("container") // container | uploaded | processing | ready | published | expired
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
+
+  @@index([platform, accountExternalId, tag])
+  @@map("sim_platform_posts")
+}
+
+/// Lifetime metric totals of one post as of one UTC day (FR-ANL-01). Re-pulling a day upserts the same row.
+model AnalyticsSnapshot {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  postId      String   @map("post_id") @db.Uuid
+  day         DateTime @db.Date
+  views       Int      @default(0)
+  likes       Int      @default(0)
+  comments    Int      @default(0)
+  shares      Int      @default(0)
+  watchTimeS  Int      @default(0) @map("watch_time_s")
+  // Change since the post's previous snapshot (stored so reads are plain indexed sums, NFR-PERF-02)
+  dViews      Int      @default(0) @map("d_views")
+  dLikes      Int      @default(0) @map("d_likes")
+  dComments   Int      @default(0) @map("d_comments")
+  dShares     Int      @default(0) @map("d_shares")
+  dWatchS     Int      @default(0) @map("d_watch_s")
+  retention   Json?
+  fetchedAt   DateTime @default(now()) @map("fetched_at") @db.Timestamptz(3)
+  post        Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, day])
+  @@index([workspaceId, day])
+  @@map("analytics_snapshots")
+}
+
+/// Email / Telegram outbox. status "simulated" = no transport configured yet: recorded, not sent.
+model OutboundMessage {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String?  @map("workspace_id") @db.Uuid
+  channel     String // email | telegram
+  to          String
+  subject     String
+  body        String
+  kind        String
+  status      String // sent | simulated | failed
+  error       String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([workspaceId, createdAt])
+  @@map("outbound_messages")
+}
+
+/// Encrypted Postgres dumps (docs/15 §4).
+model Backup {
+  id         String         @id @default(uuid(7)) @db.Uuid
+  kind       String         @default("postgres")
+  status     String         @default("running") // running | succeeded | failed
+  trigger    String         @default("schedule") // schedule | manual
+  storageKey String?        @map("storage_key")
+  sizeBytes  BigInt?        @map("size_bytes")
+  sha256     String?
+  encrypted  Boolean        @default(true)
+  counts     Json? // row counts of key tables taken just before the dump (the restore drill checks against them)
+  error      String?
+  startedAt  DateTime       @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt DateTime?      @map("finished_at") @db.Timestamptz(3)
+  drills     RestoreDrill[]
+
+  @@index([status, startedAt])
+  @@map("backups")
+}
+
+/// Monthly restore drill (docs/15 §4.1): restore into a scratch database and compare row counts.
+model RestoreDrill {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  backupId   String    @map("backup_id") @db.Uuid
+  status     String    @default("running") // running | passed | failed
+  checks     Json      @default("[]")
+  error      String?
+  startedAt  DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt DateTime? @map("finished_at") @db.Timestamptz(3)
+  backup     Backup    @relation(fields: [backupId], references: [id], onDelete: Cascade)
+
+  @@map("restore_drills")
+}
+
+/// Billing: one subscription per workspace. Payments are simulated until a real provider is configured.
+model Subscription {
+  workspaceId       String    @id @map("workspace_id") @db.Uuid
+  planId            String    @map("plan_id")
+  status            String // trialing | active | past_due | canceled
+  periodStart       DateTime  @map("period_start") @db.Timestamptz(3)
+  periodEnd         DateTime  @map("period_end") @db.Timestamptz(3)
+  trialEndsAt       DateTime? @map("trial_ends_at") @db.Timestamptz(3)
+  cancelAtPeriodEnd Boolean   @default(false) @map("cancel_at_period_end")
+  scheduledPlanId   String?   @map("scheduled_plan_id")
+  pmBrand           String?   @map("pm_brand")
+  pmLast4           String?   @map("pm_last4")
+  provider          String    @default("simulated")
+  providerCustomer  String?   @map("provider_customer")
+  planAlertedAt     DateTime? @map("plan_alerted_at") @db.Timestamptz(3)
+  version           Int       @default(1)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([periodEnd])
+  @@map("subscriptions")
+}
+
+model Invoice {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  workspaceId    String    @map("workspace_id") @db.Uuid
+  number         String    @unique
+  kind           String // subscription | renewal | upgrade
+  status         String // paid | open | failed | void
+  planId         String    @map("plan_id")
+  periodStart    DateTime  @map("period_start") @db.Timestamptz(3)
+  periodEnd      DateTime  @map("period_end") @db.Timestamptz(3)
+  total          Decimal   @db.Decimal(12, 2)
+  lines          Json      @default("[]")
+  pmBrand        String?   @map("pm_brand")
+  pmLast4        String?   @map("pm_last4")
+  paymentRef     String?   @map("payment_ref")
+  failureReason  String?   @map("failure_reason")
+  attempts       Int       @default(0)
+  idempotencyKey String    @unique @map("idempotency_key")
+  simulated      Boolean   @default(true)
+  issuedAt       DateTime  @default(now()) @map("issued_at") @db.Timestamptz(3)
+  paidAt         DateTime? @map("paid_at") @db.Timestamptz(3)
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, issuedAt])
+  @@map("invoices")
+}
+
+/// GA: go-live checklist sign-offs (manual items) and the go-live decision (key "go_live"), per workspace.
+model LaunchItem {
+  workspaceId String   @map("workspace_id") @db.Uuid
+  key         String
+  status      String // open | done | waived (manual items); go_live: decided
+  note        String?
+  byUserId    String?  @map("by_user_id") @db.Uuid
+  byName      String?  @map("by_name")
+  at          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@id([workspaceId, key])
+  @@map("launch_items")
+}
+
+/// UAT: one answer per person per video (test strategy §8).
+model UatFeedback {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  projectId      String   @map("project_id") @db.Uuid
+  clientId       String   @map("client_id") @db.Uuid
+  mediaVersionId String?  @map("media_version_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  usable         Boolean
+  minutes        Int
+  approvalClear  Boolean? @map("approval_clear")
+  hadErrors      Boolean  @map("had_errors")
+  errors         String?
+  notes          String?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  project        Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([workspaceId, createdAt])
+  @@map("uat_feedback")
+}
+
+/// A platform user asked the platform (Meta) to delete their data from CreatorFlow.
+model DataDeletionRequest {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  platform         String
+  platformUserId   String    @map("platform_user_id")
+  confirmationCode String    @unique @map("confirmation_code")
+  status           String // completed | no_data
+  accounts         Int       @default(0)
+  requestedAt      DateTime  @default(now()) @map("requested_at") @db.Timestamptz(3)
+  completedAt      DateTime? @map("completed_at") @db.Timestamptz(3)
+
+  @@map("data_deletion_requests")
+}
+
+/// Lifecycle emails sent (one row per email; the unique key makes every send idempotent across workers).
+model LifecycleEmail {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  userId      String?   @map("user_id") @db.Uuid
+  kind        String // welcome | first_run_nudge | trial_ending | payment_reminder | weekly_digest
+  key         String    @unique
+  messageId   String?   @map("message_id") @db.Uuid
+  sentAt      DateTime  @default(now()) @map("sent_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, sentAt])
+  @@map("lifecycle_emails")
+}
+
+// ───────────── Phase F5: in-app AI assistant (docs/08) ─────────────
+model AssistantConversation {
+  id          String             @id @default(uuid(7)) @db.Uuid
+  workspaceId String             @map("workspace_id") @db.Uuid
+  userId      String             @map("user_id") @db.Uuid
+  title       String
+  context     Json? // where it was opened from: { kind: run|billing|limit|post|account|general, id?, page? }
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace   Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages    AssistantMessage[]
+  tickets     SupportTicket[]
+
+  @@index([workspaceId, userId, updatedAt])
+  @@map("assistant_conversations")
+}
+
+model AssistantMessage {
+  id             String                @id @default(uuid(7)) @db.Uuid
+  conversationId String                @map("conversation_id") @db.Uuid
+  workspaceId    String                @map("workspace_id") @db.Uuid
+  userId         String                @map("user_id") @db.Uuid
+  role           String // user | assistant
+  text           String
+  actions        Json                  @default("[]") // AssistantAction[] the user can confirm
+  tools          String[]              @default([]) // tools the assistant read to answer
+  engine         String                @default("guide") // guide = built-in troubleshooter; claude = Claude Haiku 5.5
+  tokensIn       Int                   @default(0) @map("tokens_in")
+  tokensOut      Int                   @default(0) @map("tokens_out")
+  costUsd        Decimal               @default(0) @map("cost_usd") @db.Decimal(12, 6) // platform cost, not billed to the workspace
+  createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  conversation   AssistantConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@index([workspaceId, role, createdAt])
+  @@map("assistant_messages")
+}
+
+model SupportTicket {
+  id             String                 @id @default(uuid(7)) @db.Uuid
+  number         Int                    @unique @default(autoincrement())
+  workspaceId    String                 @map("workspace_id") @db.Uuid
+  userId         String                 @map("user_id") @db.Uuid
+  conversationId String?                @map("conversation_id") @db.Uuid
+  subject        String
+  summary        String
+  status         String                 @default("open") // open | resolved
+  adminNote      String?                @map("admin_note")
+  resolvedBy     String?                @map("resolved_by") @db.Uuid
+  resolvedAt     DateTime?              @map("resolved_at") @db.Timestamptz(3)
+  createdAt      DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace      Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversation   AssistantConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([workspaceId, createdAt])
+  @@map("support_tickets")
+}

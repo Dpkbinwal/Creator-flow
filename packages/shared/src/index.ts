@@ -1,0 +1,23 @@
+// Shared contracts used by backend and web.
+
+export const ROLES = ['api', 'worker', 'all'] as const;
+export type ProcessRole = (typeof ROLES)[number];
+
+export const VIDEO_MODES = ['cheap', 'motion', 'premium'] as const;
+export type VideoMode = (typeof VIDEO_MODES)[number];
+
+export * from './api';
+export * from './pipeline';
+export * from './errors';
+export * from './ai';
+export * from './content';
+export * from './media';
+export * from './approval';
+export * from './publishing';
+export * from './analytics';
+export * from './ops';
+export * from './billing';
+export * from './launch';
+export * from './lifecycle';
+export * from './platform';
+export * from './assistant';

@@ -1,0 +1,205 @@
+{
+  "meta": {
+    "started": "2026-11-26T17:03:24.030Z",
+    "prefix": "cfload-3d5784",
+    "machine": {
+      "cpu": "11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz × 8 logical",
+      "ramGb": 32,
+      "os": "Windows_NT 10.0.26300",
+      "node": "v24.13.0"
+    },
+    "connections": 20,
+    "seconds": 20,
+    "dbParams": "connection_limit=25",
+    "dataset": {
+      "clients": 6,
+      "projects": 45,
+      "workflow_runs": 37,
+      "workflow_steps": 481,
+      "step_tasks": 222,
+      "step_events": 1026,
+      "ai_usage": 571,
+      "media_assets": 217,
+      "media_versions": 310,
+      "approvals": 10,
+      "social_accounts": 12,
+      "posts": 316,
+      "analytics_snapshots": 6864,
+      "alerts": 0,
+      "audit_logs": 162
+    },
+    "finished": "2026-11-26T17:07:11.692Z"
+  },
+  "phases": {
+    "idle": [
+      {
+        "endpoint": "/projects",
+        "requests": 2305,
+        "rps": 115.3,
+        "codes": {
+          "200": 2305
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 163.6,
+        "p95": 266,
+        "p99": 338.2,
+        "max": 389.9,
+        "mean": 173.6,
+        "bytes": 23082,
+        "serial": {
+          "p50": 30.1,
+          "p95": 80.4
+        }
+      },
+      {
+        "endpoint": "/runs?status=active",
+        "requests": 2755,
+        "rps": 137.8,
+        "codes": {
+          "200": 2755
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 132.5,
+        "p95": 258.3,
+        "p99": 350.8,
+        "max": 406,
+        "mean": 145.5,
+        "bytes": 1126,
+        "serial": {
+          "p50": 32.7,
+          "p95": 66.4
+        }
+      },
+      {
+        "endpoint": "/dashboard",
+        "requests": 82,
+        "rps": 4.1,
+        "codes": {
+          "200": 82
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 4097.2,
+        "p95": 6480.6,
+        "p99": 6983.9,
+        "max": 6983.9,
+        "mean": 4174.6,
+        "bytes": 841,
+        "serial": {
+          "p50": 466,
+          "p95": 651.9
+        }
+      },
+      {
+        "endpoint": "/analytics/summary?range=30",
+        "requests": 99,
+        "rps": 5,
+        "codes": {
+          "200": 99
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 3911,
+        "p95": 4782.8,
+        "p99": 5103.8,
+        "max": 5103.8,
+        "mean": 3881.1,
+        "bytes": 10566,
+        "serial": {
+          "p50": 360.5,
+          "p95": 577.1
+        }
+      },
+      {
+        "endpoint": "/approvals",
+        "requests": 2984,
+        "rps": 149.2,
+        "codes": {
+          "200": 2984
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 122.7,
+        "p95": 210.3,
+        "p99": 244.9,
+        "max": 454.6,
+        "mean": 134.1,
+        "bytes": 2079,
+        "serial": {
+          "p50": 19.2,
+          "p95": 37.6
+        }
+      },
+      {
+        "endpoint": "/posts",
+        "requests": 706,
+        "rps": 35.3,
+        "codes": {
+          "200": 706
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 535.9,
+        "p95": 796.9,
+        "p99": 901.5,
+        "max": 928,
+        "mean": 557.2,
+        "bytes": 309747,
+        "serial": {
+          "p50": 42.4,
+          "p95": 90.2
+        }
+      },
+      {
+        "endpoint": "/media",
+        "requests": 3052,
+        "rps": 152.6,
+        "codes": {
+          "200": 3052
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 119.9,
+        "p95": 207.1,
+        "p99": 328.8,
+        "max": 484.9,
+        "mean": 131,
+        "bytes": 16853,
+        "serial": {
+          "p50": 21.4,
+          "p95": 39.4
+        }
+      },
+      {
+        "endpoint": "/ops/summary",
+        "requests": 700,
+        "rps": 35,
+        "codes": {
+          "200": 700
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 547.7,
+        "p95": 742.8,
+        "p99": 797.6,
+        "max": 952.8,
+        "mean": 562.3,
+        "bytes": 1701,
+        "serial": {
+          "p50": 127.6,
+          "p95": 246.9
+        }
+      }
+    ]
+  }
+}

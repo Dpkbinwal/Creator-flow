@@ -1,0 +1,373 @@
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import { nodeDef, NODES, resolveEnabledNodes, StartRunBody, TEMPLATES, type NodeId } from '@cf/shared';
+import { AppError, Errors } from '../../../platform/errors';
+import { PrismaService } from '../../../platform/platform.module';
+import { RealtimePublisher } from '../../../platform/realtime';
+import { AiGateway } from '../../ai-gateway/public';
+import { ApprovalService, type ApprovalDecisionEvent } from '../../approval/public';
+import { AuditService } from '../../audit/public';
+import { EntitlementsService } from '../../billing/public/entitlements';
+import type { AuthContext } from '../../auth/public';
+import { ACTIVE_STEP, EngineService } from './engine.service';
+
+const conflict = (code: 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION', message: string) => new AppError(409, code, message);
+
+@Injectable()
+export class RunsService implements OnModuleInit {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly engine: EngineService,
+    private readonly realtime: RealtimePublisher,
+    private readonly audit: AuditService,
+    private readonly gateway: AiGateway,
+    private readonly approvals: ApprovalService,
+    private readonly entitlements: EntitlementsService,
+  ) {}
+
+  onModuleInit() {
+    this.approvals.onDecision((e) => this.onApprovalDecision(e));
+  }
+
+  /**
+   * A client decided in the review portal (FR-APR-04). Approve resolves the run's Client approval gate; Request changes
+   * keeps it waiting with reason `changes_requested`; re-sending the same version puts it back to `client_approval`.
+   * Only the run step that is waiting for THIS approval is touched.
+   */
+  async onApprovalDecision(e: ApprovalDecisionEvent) {
+    if (!e.runId) return;
+    const runId = e.runId;
+    const step = await this.prisma.workflowStep.findUnique({ where: { runId_node: { runId, node: 'approval' } } });
+    if (!step || step.status !== 'waiting_gate' || !step.outputId) return;
+    const out = await this.prisma.stepOutput.findUnique({ where: { id: step.outputId } });
+    if ((out?.data as { approvalId?: string } | null)?.approvalId !== e.approvalId) return;
+    if (e.kind === 'approved') {
+      await this.resolveGateAs({ workspaceId: e.workspaceId, actorKind: 'client', actorId: null, ip: null }, runId, 'approval', { decision: 'approved', approvalId: e.approvalId, by: e.by, via: 'review_portal' }, `Approved by ${e.by} (client)`);
+      return;
+    }
+    const reason = e.kind === 'changes_requested' ? 'changes_requested' : 'client_approval';
+    await this.engine.tx(runId, e.workspaceId, async (tx, emit) => {
+      const status = await this.engine.lockRun(tx, runId);
+      if (status !== 'waiting') return;
+      const r = await tx.workflowStep.updateMany({ where: { id: step.id, status: 'waiting_gate' }, data: { gateReason: reason, version: { increment: 1 } } });
+      if (!r.count) return;
+      await tx.workflowRun.updateMany({ where: { id: runId, status: 'waiting' }, data: { gateReason: reason, version: { increment: 1 } } });
+      await this.engine.event(tx, emit, {
+        runId, workspaceId: e.workspaceId, stepId: step.id, type: e.kind === 'changes_requested' ? 'gate.changes_requested' : 'gate.reopened',
+        message: e.kind === 'changes_requested' ? `${e.by} requested changes: ${e.comment ?? ''}`.trim() : 'Sent for review again: waiting for the client',
+      });
+      emit({ type: 'step.status', payload: { runId, stepId: step.id, node: 'approval', status: 'waiting_gate', gateReason: reason, at: new Date().toISOString() } });
+      emit({ type: 'run.status', payload: { runId, status: 'waiting', gateReason: reason, at: new Date().toISOString() } });
+    });
+  }
+
+  private async findRun(a: AuthContext, runId: string) {
+    const run = await this.prisma.workflowRun.findFirst({ where: { id: runId, workspaceId: a.workspaceId } });
+    if (!run) throw Errors.notFound('Run');
+    return run;
+  }
+
+  templates() {
+    return Object.entries(TEMPLATES).map(([key, t]) => ({ key, label: t.label, nodes: key === 'custom' ? null : resolveEnabledNodes(key as keyof typeof TEMPLATES) }));
+  }
+
+  /** Expected cost with the workspace's current AI routes and prices (Phase 3: from the gateway). */
+  async estimate(a: AuthContext, nodes: NodeId[], projectId?: string, videoMode?: 'cheap' | 'motion' | 'premium') {
+    const e = await this.gateway.estimate(a.workspaceId, nodes, projectId, videoMode);
+    return { ...e, note: e.simulated ? 'Simulation mode: realistic prices, no real AI calls yet.' : 'Based on current routes and provider prices.' };
+  }
+
+  // ───────────────────────── start (POST /projects/:id/runs) ─────────────────────────
+
+  async start(a: AuthContext, projectId: string, input: z.output<typeof StartRunBody>) {
+    const project = await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: a.workspaceId } });
+    if (!project) throw Errors.notFound('Project');
+    if (project.status === 'archived') throw conflict('INVALID_TRANSITION', 'This project is archived.');
+    await this.entitlements.assert(a.workspaceId, 'video', { projectId }); // Phase C: 402 PLAN_LIMIT at 100%
+    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
+    const enabled = new Set(resolveEnabledNodes(input.templateKey, input.nodes));
+
+    try {
+      const run = await this.prisma.$transaction(async (tx) => {
+        const r = await tx.workflowRun.create({
+          data: {
+            workspaceId: a.workspaceId, projectId, templateKey: input.templateKey, runMode: ws.defaultRunMode,
+            videoMode: project.videoMode, createdBy: a.userId, options: { ...(input.simulate ? { simulate: input.simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
+          },
+        });
+        await tx.workflowStep.createMany({
+          data: NODES.map((n, i) => ({ runId: r.id, workspaceId: a.workspaceId, node: n.id, position: i, status: enabled.has(n.id) ? 'pending' : 'disabled' })),
+        });
+        await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'run.start', targetType: 'run', targetId: r.id, after: { projectId, templateKey: input.templateKey, nodes: [...enabled] }, ip: a.ip }, tx);
+        return r;
+      });
+      await this.engine.tx(run.id, a.workspaceId, async (tx, emit) => {
+        await this.engine.event(tx, emit, { runId: run.id, workspaceId: a.workspaceId, type: 'run.started', message: `Run started: ${TEMPLATES[input.templateKey].label}` });
+        await this.engine.advance(tx, emit, run.id);
+      });
+      return { runId: run.id };
+    } catch (e) {
+      // The partial unique index allows only one active run per project (TC-ORC-05).
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        throw conflict('RUN_ALREADY_ACTIVE', 'This project already has an active run. Pause, finish or stop it first.');
+      }
+      throw e;
+    }
+  }
+
+  // ───────────────────────── run commands (Pause / Resume / Stop) ─────────────────────────
+
+  async runCommand(a: AuthContext, runId: string, command: 'pause' | 'resume' | 'stop') {
+    const run = await this.findRun(a, runId);
+    await this.prisma.runCommand.create({ data: { runId, workspaceId: a.workspaceId, command, actorId: a.userId, handledAt: new Date() } });
+
+    await this.engine.tx(runId, a.workspaceId, async (tx, emit) => {
+      await this.engine.lockRun(tx, runId);
+      if (command === 'pause') {
+        // Running work finishes its current scene; nothing new is claimed (docs/07 §2.5).
+        if (!(await this.engine.setRunStatus(tx, emit, runId, ['running', 'waiting'], 'paused'))) throw conflict('INVALID_TRANSITION', `Cannot pause a ${run.status} run.`);
+        await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, type: 'run.paused', message: 'Run paused' });
+      } else if (command === 'resume') {
+        if (!(await this.engine.setRunStatus(tx, emit, runId, ['paused'], 'running'))) throw conflict('INVALID_TRANSITION', `Cannot resume a ${run.status} run.`);
+        // Jobs delivered while paused were deferred: give queued work fresh jobs.
+        for (const s of await tx.workflowStep.findMany({ where: { runId, status: 'queued' } })) await this.engine.enqueueStep(tx, emit, s, ['queued'], s.jobId ?? undefined);
+        for (const t of await tx.stepTask.findMany({ where: { runId, status: { in: ['queued', 'failed_retryable'] } } })) {
+          await this.engine.enqueueTask(tx, emit, t, ['queued', 'failed_retryable'], t.jobId ?? undefined);
+        }
+        await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, type: 'run.resumed', message: 'Run resumed' });
+        await this.engine.advance(tx, emit, runId);
+      } else {
+        if (!(await this.engine.setRunStatus(tx, emit, runId, ['running', 'waiting', 'paused'], 'cancelled', { finishedAt: new Date(), gateReason: null }))) {
+          throw conflict('INVALID_TRANSITION', `Cannot stop a ${run.status} run.`);
+        }
+        const terminal = ['succeeded', 'failed', 'skipped', 'disabled', 'cancelled'];
+        await tx.workflowStep.updateMany({ where: { runId, status: { notIn: terminal as never } }, data: { status: 'cancelled', finishedAt: new Date(), version: { increment: 1 } } });
+        await tx.stepTask.updateMany({ where: { runId, status: { notIn: ['succeeded', 'failed', 'cancelled'] } }, data: { status: 'cancelled', version: { increment: 1 } } });
+        await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, type: 'run.stopped', message: 'Run stopped' });
+      }
+    });
+    if (command === 'stop') this.realtime.command(runId, 'stop'); // workers abort in-flight work now (TC-ORC-06)
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: `run.${command}`, targetType: 'run', targetId: runId, ip: a.ip });
+    return this.get(a, runId);
+  }
+
+  // ───────────────────────── step commands (Retry / Skip / Regenerate) ─────────────────────────
+
+  async stepCommand(a: AuthContext, runId: string, node: string, command: 'retry' | 'skip' | 'regenerate', sceneNo?: number, guidance?: string) {
+    await this.findRun(a, runId);
+    const def = nodeDef(node);
+    if (!def) throw Errors.notFound('Step');
+    await this.prisma.runCommand.create({ data: { runId, workspaceId: a.workspaceId, command, targetNode: node, sceneNo: sceneNo ?? null, actorId: a.userId, handledAt: new Date() } });
+
+    await this.engine.tx(runId, a.workspaceId, async (tx, emit) => {
+      const runStatus = await this.engine.lockRun(tx, runId);
+      if (runStatus === 'paused' || runStatus === 'cancelled') throw conflict('INVALID_TRANSITION', `Resume the run first (it is ${runStatus}).`);
+      const step = await tx.workflowStep.findUniqueOrThrow({ where: { runId_node: { runId, node } } });
+      const steps = await tx.workflowStep.findMany({ where: { runId } });
+      const label = def.label;
+      const reopen = () => this.engine.setRunStatus(tx, emit, runId, ['failed', 'completed', 'waiting'], 'running', { finishedAt: null, gateReason: null });
+
+      if (command === 'retry') {
+        // Retry also continues a step waiting for a provider or budget (after the cause was fixed in AI models).
+        const providerGate = step.status === 'waiting_gate' && (step.gateReason === 'no_provider' || step.gateReason === 'budget_reached' || step.gateReason === 'qc_review');
+        if (step.status !== 'failed' && !providerGate) throw conflict('INVALID_TRANSITION', `Only a failed or provider-blocked step can be retried (${label} is ${step.status}).`);
+        await reopen();
+        if (def.fanOut) {
+          // Only the failed scene(s) rerun; finished scenes keep their outputs (TC-ORC-03).
+          const failed = await tx.stepTask.findMany({ where: { stepId: step.id, status: 'failed', ...(sceneNo ? { sceneNo } : {}) } });
+          if (!failed.length) throw conflict('INVALID_TRANSITION', 'No failed scene to retry.');
+          await tx.stepTask.updateMany({ where: { id: { in: failed.map((t) => t.id) } }, data: { status: 'pending' } });
+          await tx.workflowStep.update({ where: { id: step.id }, data: { status: 'running', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, version: { increment: 1 } } });
+          for (const t of failed) await this.engine.enqueueTask(tx, emit, t, ['pending']);
+          // Sibling scenes whose jobs were delivered while the run was failed were deferred (claimTask refuses
+          // non-running runs), so give them fresh jobs now instead of waiting for the reconciler. A new jobId
+          // means any old job still in Redis can no longer claim the task: no double execution.
+          for (const t of await tx.stepTask.findMany({ where: { stepId: step.id, status: { in: ['queued', 'failed_retryable'] } } })) {
+            await this.engine.enqueueTask(tx, emit, t, ['queued', 'failed_retryable'], t.jobId ?? undefined);
+          }
+          await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, stepId: step.id, type: 'command.retry', message: `Retrying ${label}: scene${failed.length > 1 ? 's' : ''} ${failed.map((t) => t.sceneNo).join(', ')}` });
+        } else {
+          await this.engine.enqueueStep(tx, emit, step, ['failed', 'waiting_gate']);
+          if (providerGate) await tx.workflowStep.update({ where: { id: step.id }, data: { gateReason: null } });
+          await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, stepId: step.id, type: 'command.retry', message: `Retrying ${label}` });
+        }
+      } else if (command === 'skip') {
+        if (node === 'start') throw conflict('INVALID_TRANSITION', 'The start step cannot be skipped.');
+        if (!['pending', 'failed', 'waiting_gate'].includes(step.status)) throw conflict('INVALID_TRANSITION', `${label} cannot be skipped while ${step.status}.`);
+        const publish = steps.find((s) => s.node === 'publish');
+        if (node === 'approval' && publish && !['disabled', 'skipped', 'cancelled'].includes(publish.status)) {
+          throw conflict('INVALID_TRANSITION', 'Client approval cannot be skipped while Publish is on (nothing goes live unapproved).');
+        }
+        await tx.workflowStep.update({ where: { id: step.id }, data: { status: 'skipped', gateReason: null, finishedAt: new Date(), version: { increment: 1 } } });
+        await tx.stepTask.updateMany({ where: { stepId: step.id, status: { notIn: ['succeeded'] } }, data: { status: 'cancelled' } });
+        await reopen();
+        await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, stepId: step.id, type: 'command.skip', message: `${label} skipped` });
+        await this.engine.advance(tx, emit, runId);
+      } else {
+        if (step.status !== 'succeeded' && !(step.status === 'waiting_gate' && step.outputId)) throw conflict('INVALID_TRANSITION', `Only a finished step can be regenerated (${label} is ${step.status}).`);
+        if (steps.some((s) => s.id !== step.id && ACTIVE_STEP.includes(s.status))) throw conflict('INVALID_TRANSITION', 'Wait for the current step to finish before regenerating.');
+        await reopen();
+        if (def.fanOut) {
+          const targets = await tx.stepTask.findMany({ where: { stepId: step.id, ...(sceneNo ? { sceneNo } : {}) } });
+          for (const t of targets) await tx.stepTask.update({ where: { id: t.id }, data: { status: 'pending', regen: { increment: 1 }, output: Prisma.DbNull } });
+          await tx.workflowStep.update({ where: { id: step.id }, data: { status: 'running', finishedAt: null, guidance: guidance ?? null, version: { increment: 1 } } });
+          for (const t of targets) await this.engine.enqueueTask(tx, emit, t, ['pending']);
+          // New scene media makes the final video stale: re-render and re-check it once the scenes finish.
+          if (node === 'image' || node === 'video') {
+            await tx.workflowStep.updateMany({
+              where: { runId, node: { in: ['edit', 'qc', 'approval'] }, status: { in: ['waiting_gate', 'failed', 'succeeded'] } },
+              data: { status: 'pending', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, regen: { increment: 1 }, version: { increment: 1 } },
+            });
+          }
+        } else {
+          // New input hash → new output version; previous versions are kept (TC-ORC-04).
+          await tx.workflowStep.update({ where: { id: step.id }, data: { regen: { increment: 1 }, selection: Prisma.DbNull, gateReason: null, guidance: guidance ?? null } });
+          await this.engine.enqueueStep(tx, emit, step, ['succeeded', 'waiting_gate']);
+          // A new render must be checked again: QC goes back to pending (with a new input) behind the re-render.
+          if (node === 'edit') {
+            await tx.workflowStep.updateMany({
+              where: { runId, node: { in: ['qc', 'approval'] }, status: { in: ['waiting_gate', 'failed', 'succeeded'] } }, // a new render needs a new QC and a new client approval
+              data: { status: 'pending', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, regen: { increment: 1 }, version: { increment: 1 } },
+            });
+          }
+        }
+        await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, stepId: step.id, type: 'command.regenerate', message: `Regenerating ${label}${sceneNo ? `, scene ${sceneNo}` : ''}`, payload: guidance ? { guidance } : undefined });
+      }
+    });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: `step.${command}`, targetType: 'run', targetId: runId, after: { node, sceneNo }, ip: a.ip });
+    return this.get(a, runId);
+  }
+
+  // ───────────────────────── gates ─────────────────────────
+
+  /** Dev/test shortcut (ALLOW_INTERNAL_APPROVAL): an admin approves for the client; the approval row records it too. */
+  async approveInternally(a: AuthContext, runId: string) {
+    await this.findRun(a, runId);
+    const step = await this.prisma.workflowStep.findUnique({ where: { runId_node: { runId, node: 'approval' } } });
+    const out = step?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: step.outputId } }) : null;
+    const approvalId = (out?.data as { approvalId?: string } | null)?.approvalId;
+    const r = await this.resolveGate(a, runId, 'approval', { decision: 'approved', by: a.userId, via: 'internal', approvalId: approvalId ?? null }, 'Approved internally by the team');
+    if (approvalId) await this.approvals.approveInternally(a, approvalId);
+    return r;
+  }
+
+  async resolveGate(a: AuthContext, runId: string, node: 'niche' | 'approval' | 'qc', selection: Record<string, unknown>, message: string) {
+    await this.findRun(a, runId);
+    await this.resolveGateAs({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, ip: a.ip }, runId, node, selection, message);
+    return this.get(a, runId);
+  }
+
+  private async resolveGateAs(a: { workspaceId: string; actorKind: 'user' | 'client'; actorId: string | null; ip: string | null }, runId: string, node: 'niche' | 'approval' | 'qc', selection: Record<string, unknown>, message: string) {
+    await this.engine.tx(runId, a.workspaceId, async (tx, emit) => {
+      const status = await this.engine.lockRun(tx, runId);
+      if (status !== 'waiting' && status !== 'running') throw conflict('INVALID_TRANSITION', `The run is ${status}.`);
+      const step = await tx.workflowStep.findUniqueOrThrow({ where: { runId_node: { runId, node } } });
+      const r = await tx.workflowStep.updateMany({
+        where: { id: step.id, status: 'waiting_gate' },
+        data: { status: 'succeeded', selection: selection as Prisma.InputJsonValue, gateReason: null, finishedAt: new Date(), version: { increment: 1 } },
+      });
+      if (!r.count) throw conflict('INVALID_TRANSITION', `${nodeDef(node)?.label} is not waiting for a decision.`);
+      await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, stepId: step.id, type: 'gate.resolved', message });
+      emit({ type: 'step.status', payload: { runId, stepId: step.id, node, status: 'succeeded', at: new Date().toISOString() } });
+      await this.engine.advance(tx, emit, runId);
+    });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: a.actorKind, actorId: a.actorId, action: `gate.${node}`, targetType: 'run', targetId: runId, after: selection, ip: a.ip });
+  }
+
+  /**
+   * FR-QC-02: an editor or admin overrides a failing QC report with a reason (audited). The version is marked
+   * "overridden" and, if its run is waiting at the QC review gate, the run continues.
+   */
+  async overrideQc(a: AuthContext, versionId: string, reason: string) {
+    const v = await this.prisma.mediaVersion.findFirst({ where: { id: versionId, workspaceId: a.workspaceId }, include: { qc: true } });
+    if (!v) throw Errors.notFound('Media version');
+    if (!v.qc) throw conflict('INVALID_TRANSITION', 'This version has no QC report yet.');
+    if (v.qc.overall !== 'fail') throw conflict('INVALID_TRANSITION', `QC did not fail (it is ${v.qc.overall}); there is nothing to override.`);
+    if (v.qc.overriddenAt) throw conflict('INVALID_TRANSITION', 'This QC report was already overridden.');
+    await this.prisma.$transaction([
+      this.prisma.qcReport.update({ where: { id: v.qc.id }, data: { overriddenBy: a.userId, overrideReason: reason, overriddenAt: new Date() } }),
+      this.prisma.mediaVersion.update({ where: { id: v.id }, data: { qcStatus: 'overridden' } }),
+    ]);
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'qc.override', targetType: 'media_version', targetId: v.id, before: { qcStatus: v.qcStatus }, after: { qcStatus: 'overridden', reason }, ip: a.ip });
+    if (v.runId) {
+      const qcStep = await this.prisma.workflowStep.findFirst({ where: { runId: v.runId, node: 'qc', status: 'waiting_gate', gateReason: 'qc_review' } });
+      if (qcStep) return this.resolveGate(a, v.runId, 'qc', { override: true, mediaVersionId: v.id, reason }, `QC overridden: ${reason}`);
+    }
+    return v.runId ? this.get(a, v.runId) : null;
+  }
+
+  async pickNiche(a: AuthContext, runId: string, nicheIndex: number) {
+    const step = await this.prisma.workflowStep.findFirst({ where: { runId, node: 'niche', workspaceId: a.workspaceId } });
+    const out = step?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: step.outputId } }) : null;
+    const niche = (out?.data as { niches?: { title: string }[] } | null)?.niches?.[nicheIndex];
+    if (!niche) throw Errors.validation([{ path: 'nicheIndex', message: 'No niche with that index is available.' }]);
+    return this.resolveGate(a, runId, 'niche', { nicheIndex, niche }, `Niche picked: ${niche.title}`);
+  }
+
+  // ───────────────────────── reads ─────────────────────────
+
+  /** Authoritative run state from Postgres (docs/09: the UI refetches this after any event or reconnect). */
+  async get(a: AuthContext, runId: string) {
+    const run = await this.prisma.workflowRun.findFirst({
+      where: { id: runId, workspaceId: a.workspaceId },
+      include: { steps: { orderBy: { position: 'asc' }, include: { tasks: { orderBy: { sceneNo: 'asc' } } } } },
+    });
+    if (!run) throw Errors.notFound('Run');
+    const outputs = await this.prisma.stepOutput.findMany({ where: { runId }, select: { id: true, stepId: true, version: true, data: true } });
+    const project = await this.prisma.project.findUnique({ where: { id: run.projectId }, select: { title: true } });
+    // Actual spend per step, including every scene of a fan-out step (ai_usage is the ledger of record).
+    const spend = await this.prisma.aiUsage.groupBy({ by: ['stepId'], where: { runId }, _sum: { cost: true } });
+    const costByStep = new Map(spend.map((x) => [x.stepId, Number(x._sum.cost ?? 0)]));
+    return {
+      ...run,
+      projectTitle: project?.title,
+      costActual: Number(run.costActual),
+      steps: run.steps.map((s) => {
+        const mine = outputs.filter((o) => o.stepId === s.id);
+        return {
+          ...s,
+          label: nodeDef(s.node)?.label ?? s.node,
+          fanOut: !!nodeDef(s.node)?.fanOut,
+          output: mine.find((o) => o.id === s.outputId)?.data ?? null,
+          outputVersions: mine.length,
+          costUsd: Number((costByStep.get(s.id) ?? 0).toFixed(6)),
+          tasks: s.tasks.map(({ output, ...t }) => ({ ...t, hasOutput: !!output })),
+        };
+      }),
+    };
+  }
+
+  async events(a: AuthContext, runId: string, cursor?: string, limit = 100) {
+    await this.findRun(a, runId);
+    const rows = await this.prisma.stepEvent.findMany({
+      where: { runId, ...(cursor ? { id: { lt: cursor } } : {}) },
+      orderBy: { id: 'desc' },
+      take: limit + 1,
+    });
+    const items = rows.slice(0, limit).map((e) => ({ ...e, costUsd: e.costUsd === null ? null : Number(e.costUsd) }));
+    return { items, nextCursor: rows.length > limit ? items[items.length - 1].id : null };
+  }
+
+  async list(a: AuthContext, where: { projectId?: string; active?: boolean }) {
+    const runs = await this.prisma.workflowRun.findMany({
+      where: { workspaceId: a.workspaceId, ...(where.projectId ? { projectId: where.projectId } : {}), ...(where.active ? { status: { in: ['running', 'paused', 'waiting'] } } : {}) },
+      orderBy: { id: 'desc' },
+      take: 50,
+      include: { steps: { select: { node: true, status: true }, orderBy: { position: 'asc' } } },
+    });
+    const titles = new Map((await this.prisma.project.findMany({ where: { id: { in: runs.map((r) => r.projectId) } }, select: { id: true, title: true } })).map((p) => [p.id, p.title]));
+    return {
+      items: runs.map((r) => {
+        const enabled = r.steps.filter((s) => s.status !== 'disabled');
+        const current = enabled.find((s) => !['succeeded', 'skipped'].includes(s.status));
+        return {
+          id: r.id, projectId: r.projectId, projectTitle: titles.get(r.projectId), status: r.status, gateReason: r.gateReason,
+          templateKey: r.templateKey, costActual: Number(r.costActual), startedAt: r.startedAt, finishedAt: r.finishedAt,
+          progress: { done: enabled.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length, total: enabled.length },
+          currentNode: current?.node ?? null,
+        };
+      }),
+    };
+  }
+}

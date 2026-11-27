@@ -1,0 +1,368 @@
+import { Injectable } from '@nestjs/common';
+import {
+  CAPABILITY_LABEL, NODE_CAPABILITY, nodeDef, PermanentError, PROVIDERS, providerDef, StepError, tierAllowed, TransientError,
+  type AiProviderView, type Capability, type HealthStatus, type KeyTestResult, type NodeId, type ProviderDef, type SimFault,
+} from '@cf/shared';
+import { aiSimulation, config, localGpu } from '../../../platform/config';
+import { logger } from '../../../platform/logger';
+import { PrismaService } from '../../../platform/platform.module';
+import { RealtimePublisher } from '../../../platform/realtime';
+import { LIVE_ADAPTERS } from './adapters';
+import { BudgetService } from './budget.service';
+import { BASE_SECONDS, simulatedOutput, USAGE } from './content';
+import { BreakerService, costOf, KeysService, QuotaService, round6, RoutesService, SimulationService, type BreakerState, type KeyState } from './state.services';
+import { GateRequired, markExhausted, type CallRequest, type CallResult, type CallScope, type NodeRequest, type NodeResult } from './types';
+import { voiceEngines } from './engines/voice';
+import { RenderService } from '../../render/public';
+
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+  });
+}
+
+/** A failure of the content itself (not the provider): rethrown as-is, no fallback, no breaker impact. */
+class ContentFailure extends Error { constructor(readonly inner: StepError) { super(inner.message); } }
+
+/** ~4 characters per token: good enough to price simulated calls and size budget holds. */
+const tokens = (s: string) => Math.ceil(s.length / 4);
+
+/** Usage units of a call: worst case for the budget hold, actual after the call. */
+function unitsFor(r: CallRequest, _when: 'estimate'): Record<string, number> {
+  switch (r.kind) {
+    case 'text': return { tokensIn: tokens(r.system + r.user), tokensOut: r.maxOutTokens };
+    case 'speech': return { chars: r.text.length };
+    case 'transcribe': return { minutes: r.durationMs / 60_000 };
+    case 'image': return { images: 1 };
+    case 'video': return { seconds: Math.round(r.durationMs / 100) / 10 };
+    case 'node': return USAGE[r.req.node] ?? { calls: 1 };
+  }
+}
+
+interface Availability { ok: boolean; status: HealthStatus; reason: string | null; /** an incident worth a run-log line (vs. a standing config fact) */ incident: boolean }
+
+const FAULT_ERROR: Record<Exclude<SimFault, 'none' | 'slow'>, () => StepError> = {
+  down: () => TransientError('503 Service Unavailable'),
+  rate_limited: () => TransientError('429 Too Many Requests', 30_000),
+  auth: () => new StepError('AuthError', '401 Invalid API key'),
+};
+
+/**
+ * The Provider Router (docs/07 §7.2): mode → ordered providers → skip what isn't allowed, healthy, within quota or
+ * within budget → call → fall back on failure. No provider → the step waits at a gate instead of failing.
+ * In simulation mode every call is simulated with realistic latency, usage and price.
+ */
+@Injectable()
+export class AiGatewayService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly realtime: RealtimePublisher,
+    private readonly keys: KeysService,
+    private readonly routes: RoutesService,
+    private readonly breaker: BreakerService,
+    private readonly quota: QuotaService,
+    private readonly sim: SimulationService,
+    private readonly budget: BudgetService,
+    private readonly render: RenderService,
+  ) {}
+
+  // ───────────────────────── availability ─────────────────────────
+
+  private async availability(ws: string, def: ProviderDef, key?: KeyState, fault?: SimFault): Promise<Availability> {
+    fault ??= await this.sim.fault(ws, def.id);
+    if (def.tier === 'local') {
+      if (def.needsGpu && !localGpu) return { ok: false, status: 'unavailable', reason: 'needs an NVIDIA GPU (none on this machine)', incident: false };
+      if (fault === 'down') return { ok: false, status: 'down', reason: 'local engine not responding', incident: true };
+      return { ok: true, status: fault === 'slow' ? 'degraded' : 'up', reason: fault === 'slow' ? 'slow responses' : null, incident: false };
+    }
+    key ??= await this.keys.state(ws, def.id);
+    if (!key.configured) return { ok: false, status: 'not_configured', reason: 'no API key', incident: false };
+    if (!aiSimulation && key.simulated) return { ok: false, status: 'not_configured', reason: 'dummy key; add a real key to go live', incident: false };
+    if (!aiSimulation && !LIVE_ADAPTERS[def.id]) return { ok: false, status: 'not_configured', reason: 'live adapter not built yet', incident: false };
+    return { ok: true, status: 'up', reason: null, incident: false };
+  }
+
+  // ───────────────────────── calls ─────────────────────────
+
+  /** Pipeline nodes without a content processor (image/video until Phase 5; internal steps). */
+  async execute(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
+    const capability = NODE_CAPABILITY[req.node];
+    if (!capability) {
+      if (req.simulate?.hangNode === req.node) await sleep(24 * 3600_000, signal); // only the watchdog or Stop ends this
+      return this.internal(req, signal);
+    }
+    const r = await this.call<Record<string, unknown>>(
+      { runId: req.runId, stepId: req.stepId, taskId: req.taskId, node: req.node, sceneNo: req.sceneNo, attempt: req.attempt, simulate: req.simulate },
+      capability,
+      { kind: 'node', req },
+      signal,
+    );
+    const { capability: _c, ...usage } = r;
+    return usage;
+  }
+
+  /**
+   * One routed provider call (docs/07 §7.2): mode → ordered providers → skip what isn't allowed, available, within
+   * quota, circuit-closed or within budget → call → fall back on failure. Nothing left → a gate (no_provider /
+   * budget_reached) instead of a failure. Paid calls reserve their worst-case cost first.
+   */
+  async call<T = unknown>(scope: CallScope, capability: Capability, request: CallRequest, signal: AbortSignal): Promise<CallResult<T>> {
+    if (scope.simulate?.hangNode === scope.node) await sleep(24 * 3600_000, signal); // only the watchdog or Stop ends this
+    const run = scope.runId
+      ? await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: scope.runId }, select: { workspaceId: true, projectId: true } })
+      : { workspaceId: scope.workspaceId!, projectId: scope.projectId! };
+    const ws = run.workspaceId;
+    const project = await this.prisma.project.findFirst({ where: { id: run.projectId, workspaceId: ws }, select: { noFreeTiers: true } });
+    const route = await this.routes.route(ws, capability);
+    const stepLabel = scope.label ?? `${nodeDef(scope.node)?.label}${scope.sceneNo ? `, scene ${scope.sceneNo}` : ''}`;
+    const estUnits = unitsFor(request, 'estimate');
+
+    const skipped: string[] = [];
+    const incidents: string[] = [];
+    const failures: StepError[] = [];
+    let budgetBlock: string | null = null;
+
+    for (const id of route.order) {
+      const def = providerDef(id);
+      if (!def || !def.capabilities.includes(capability)) continue;
+      if (!tierAllowed(def.tier, route.mode)) { skipped.push(`${def.label}: not allowed in this mode`); continue; }
+      if (project?.noFreeTiers && def.tier === 'cloud_free') { skipped.push(`${def.label}: free tiers are off for this project`); continue; }
+      const avail = await this.availability(ws, def);
+      if (!avail.ok) {
+        skipped.push(`${def.label}: ${avail.reason}`);
+        if (avail.incident) incidents.push(`${def.label} skipped (${avail.reason})`);
+        continue;
+      }
+      if (await this.quota.exhausted(ws, id)) { skipped.push(`${def.label}: daily free quota used`); incidents.push(`${def.label} skipped (daily free quota used)`); continue; }
+      if (!(await this.breaker.allow(ws, id))) { skipped.push(`${def.label}: circuit open`); incidents.push(`${def.label} skipped (circuit open after repeated failures)`); continue; }
+
+      const estimate = round6(costOf(def.price, estUnits));
+      let holdId: string | null = null;
+      if (estimate > 0) {
+        const r = await this.budget.reserve({ workspaceId: ws, projectId: run.projectId, runId: scope.runId ?? null, stepId: scope.stepId ?? null, taskId: scope.taskId, providerId: id }, estimate);
+        if (!r.ok) { budgetBlock = BudgetService.blockedMessage(r, estimate); skipped.push(`${def.label}: budget`); continue; }
+        holdId = r.holdId;
+      }
+
+      const t0 = Date.now();
+      try {
+        const { data, units, simulated } = await this.invoke(ws, def, scope, request, signal);
+        const latencyMs = Date.now() - t0;
+        await Promise.all([this.breaker.success(ws, id), this.breaker.setLatency(ws, id, latencyMs), this.quota.count(ws, id)]);
+        // The hold covered the worst case; the charge is the actual usage (never above the hold for text: max_tokens).
+        const costUsd = Math.min(round6(costOf(def.price, units)), estimate || Infinity);
+        return {
+          data: data as T, capability, providerId: id, model: def.model, costUsd, latencyMs, units, holdId, simulated,
+          notes: incidents.length ? [`${stepLabel}: used backup provider ${def.label} (${incidents.join('; ')})`] : [],
+        };
+      } catch (e) {
+        if (holdId) await this.budget.release(holdId).catch((err) => logger.warn({ err: (err as Error).message }, 'hold release failed; the reconciler will retry'));
+        if (signal.aborted) throw e;
+        if (e instanceof ContentFailure) throw e.inner;
+        const err = e instanceof StepError ? e : TransientError((e as Error).message);
+        failures.push(err);
+        const opened = await this.breaker.failure(ws, id);
+        await this.breaker.setLatency(ws, id, Date.now() - t0);
+        incidents.push(`${def.label} failed (${err.message})${opened ? ', circuit opened' : ''}`);
+        if (opened) await this.alert(ws, 'ai.circuit_open', `${def.label} circuit opened after repeated failures; calls go to the next provider.`, `cb:${ws}:${id}:${Math.floor(Date.now() / 600_000)}`, { providerId: id });
+      }
+    }
+
+    if (failures.length) {
+      // Something was allowed but failed: retry later with backoff (breakers will skip the broken ones). When the
+      // retries run out, the worker turns this into a no_provider gate rather than a failed step (TC-AI-03).
+      const all = incidents.join('; ') + (skipped.length ? `. Not used: ${skipped.join('; ')}` : '');
+      throw markExhausted(failures.every((f) => f.errorClass === 'AuthError')
+        ? new StepError('AuthError', `Every allowed provider rejected its key: ${all}. Fix the key in AI models, then continue.`)
+        : TransientError(`All allowed providers failed: ${all}.`));
+    }
+    if (budgetBlock) throw new GateRequired('budget_reached', budgetBlock);
+    const why = skipped.length ? skipped.join('; ') : 'no provider is configured for it';
+    const message = `No ${CAPABILITY_LABEL[capability].toLowerCase()} provider is available in ${route.mode.replace('_', ' ')} mode: ${why}.`;
+    await this.alert(ws, 'ai.no_provider', `${stepLabel} is waiting: ${message}`, `noprov:${scope.stepId ?? run.projectId}:${scope.taskId ?? '-'}:${Math.floor(Date.now() / 3_600_000)}`, { runId: scope.runId ?? null, stepId: scope.stepId ?? null });
+    throw new GateRequired('no_provider', message);
+  }
+
+  /** Runs the call on one provider: live adapter when configured, otherwise the simulator / local engines. */
+  private async invoke(ws: string, def: ProviderDef, scope: CallScope, request: CallRequest, signal: AbortSignal): Promise<{ data: unknown; units: Record<string, number>; simulated: boolean }> {
+    const key = def.tier === 'local' ? null : await this.keys.state(ws, def.id);
+    const live = LIVE_ADAPTERS[def.id];
+    if (!aiSimulation && key && !key.simulated && live) {
+      if (request.kind === 'node' && live.invoke) {
+        const r = await live.invoke(request.req, key.secret!, signal);
+        return { data: r.data, units: r.units, simulated: false };
+      }
+      if (request.kind === 'text' && live.text) {
+        // Real model output; the caller validates it against the prompt's schema (with one repair attempt).
+        const r = await live.text({ promptId: request.promptId, system: request.system, user: request.user, maxOutTokens: request.maxOutTokens }, key.secret!, signal);
+        return { data: r.text, units: r.units, simulated: false };
+      }
+    }
+    const fault = await this.sim.fault(ws, def.id);
+    const pace = (fault === 'slow' ? 6 : 1) * config.FAKE_SPEED * def.speed * 1000;
+
+    switch (request.kind) {
+      case 'text': {
+        await sleep(Math.round(BASE_SECONDS[scope.node] * pace), signal);
+        if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
+        const raw = request.simulate();
+        return { data: raw, units: { tokensIn: tokens(request.system + request.user), tokensOut: Math.min(tokens(raw), request.maxOutTokens) }, simulated: true };
+      }
+      case 'speech': {
+        // Kokoro is local and free: the real engine runs here even in simulation mode (LOCAL_VOICE=real).
+        const engine = voiceEngines(def.id === 'kokoro' ? (config.LOCAL_VOICE as 'real' | 'sim') : 'sim');
+        if (engine.mode === 'sim') await sleep(Math.round(BASE_SECONDS.voice * pace), signal);
+        if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
+        const out = await engine.synthesize({ text: request.text, voice: request.voice, speed: request.speed, language: request.language }, signal);
+        return { data: out, units: { chars: request.text.length }, simulated: engine.mode === 'sim' };
+      }
+      case 'transcribe': {
+        const engine = voiceEngines(def.id === 'whisper-cpp' ? (config.LOCAL_VOICE as 'real' | 'sim') : 'sim');
+        if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
+        const out = await engine.align({ wav: request.wav, text: request.text, language: request.language }, signal);
+        return { data: out, units: { minutes: request.durationMs / 60_000 }, simulated: engine.mode === 'sim' };
+      }
+      case 'image': {
+        // Simulated image provider: real art rendered locally (Chromium) from the prompt, so every later step works on real pixels.
+        await sleep(Math.round(BASE_SECONDS.image * pace), signal);
+        if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
+        const png = await this.render.stillImage({ prompt: request.prompt, caption: request.caption, palette: request.palette, sceneNo: request.sceneNo, seed: `${def.id}|${request.seed}`, width: request.width, height: request.height }, signal);
+        return { data: png, units: { images: 1 }, simulated: true };
+      }
+      case 'video': {
+        await sleep(Math.round(BASE_SECONDS.video * pace), signal);
+        if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
+        const mp4 = await this.render.simulatedVideoClip(request.png, { durationMs: request.durationMs, width: request.width, height: request.height, fps: request.fps, seed: `${def.id}|${request.seed}` }, signal);
+        return { data: mp4, units: { seconds: Math.round(request.durationMs / 100) / 10 }, simulated: true };
+      }
+      case 'node': {
+        const req = request.req;
+        await sleep(Math.round(BASE_SECONDS[req.node] * pace), signal);
+        if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
+        const f = req.simulate?.failScene;
+        if (f && f.node === req.node && f.sceneNo === req.sceneNo && req.attempt <= f.times) {
+          throw new ContentFailure(f.kind === 'transient'
+            ? TransientError(`Simulated provider timeout on scene ${req.sceneNo}`)
+            : PermanentError(`Simulated content-policy rejection on scene ${req.sceneNo}`));
+        }
+        return { data: simulatedOutput(req, def.label), units: USAGE[req.node] ?? { calls: 1 }, simulated: true };
+      }
+    }
+  }
+
+  /** Steps that use no AI provider (start, QC checks, gates, publish/analytics stand-ins until their phases). */
+  private async internal(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
+    const t0 = Date.now();
+    await sleep(Math.round(BASE_SECONDS[req.node] * 1000 * config.FAKE_SPEED), signal);
+    return { data: simulatedOutput(req, 'internal'), providerId: 'internal', model: `internal-${req.node}`, costUsd: 0, latencyMs: Date.now() - t0, units: { calls: 1 }, holdId: null, notes: [], simulated: true };
+  }
+
+  private async alert(ws: string, kind: string, message: string, dedupeKey: string, payload: Record<string, unknown>) {
+    try {
+      const r = await this.prisma.alert.createMany({ data: [{ workspaceId: ws, kind, message, dedupeKey, payload: payload as object }], skipDuplicates: true });
+      if (r.count) this.realtime.workspace(ws, { type: 'alert', payload: { kind, message, at: new Date().toISOString() } });
+    } catch (e) {
+      logger.warn({ err: (e as Error).message }, 'alert write failed');
+    }
+  }
+
+  // ───────────────────────── estimates ─────────────────────────
+
+  /** Expected cost of a run: the first provider each capability would use, ignoring transient health. */
+  async estimate(ws: string, nodes: NodeId[], projectId?: string, videoMode?: 'cheap' | 'motion' | 'premium') {
+    const { routes } = await this.routes.all(ws);
+    const project = projectId ? await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: ws }, select: { noFreeTiers: true, videoMode: true } }) : null;
+    const mode = videoMode ?? project?.videoMode ?? (await this.prisma.workspace.findUniqueOrThrow({ where: { id: ws }, select: { defaultVideoMode: true } })).defaultVideoMode;
+    let total = 0;
+    const lines: { node: NodeId; providerId: string | null; costUsd: number }[] = [];
+    for (const node of nodes) {
+      // Visual steps depend on the video mode (FR-VID-04): Cheap = image + local Ken Burns, Motion = HTML writer
+      // (no image), Premium = image + AI video.
+      let cap = NODE_CAPABILITY[node];
+      let units = USAGE[node] ?? {};
+      if (node === 'image' && mode === 'motion') cap = null;
+      if (node === 'video') {
+        if (mode === 'cheap') cap = null;
+        if (mode === 'motion') { cap = 'motion_html'; units = { tokensIn: 3000, tokensOut: 6000 }; }
+      }
+      if (!cap) continue;
+      const route = routes.find((r) => r.capability === cap)!;
+      let chosen: ProviderDef | undefined;
+      for (const id of route.order) {
+        const def = providerDef(id);
+        if (!def || !tierAllowed(def.tier, route.mode) || (project?.noFreeTiers && def.tier === 'cloud_free')) continue;
+        if ((await this.availability(ws, def, undefined, 'none')).ok) { chosen = def; break; }
+      }
+      const per = chosen ? costOf(chosen.price, units) : 0;
+      const cost = per * (nodeDef(node)?.fanOut ? 8 : 1);
+      total += cost;
+      lines.push({ node, providerId: chosen?.id ?? null, costUsd: round6(cost) });
+    }
+    return { costUsd: Number(total.toFixed(2)), lines, simulated: aiSimulation };
+  }
+
+  // ───────────────────────── views & admin ─────────────────────────
+
+  async providers(ws: string): Promise<AiProviderView[]> {
+    const [keys, faults, used] = await Promise.all([this.keys.all(ws), this.sim.faults(ws, PROVIDERS.map((p) => p.id)), this.quota.usedToday(ws)]);
+    const tomorrow = new Date(new Date().toISOString().slice(0, 10));
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    return Promise.all(
+      PROVIDERS.map(async (def) => {
+        const { speed: _speed, ...rest } = def;
+        const fault = faults.get(def.id) ?? 'none';
+        const stored = keys.get(def.id);
+        const key = def.tier === 'local' ? null : stored ?? (aiSimulation ? { configured: true, masked: 'sim-…auto', simulated: true, updatedAt: null, secret: null } : { configured: false, masked: null, simulated: false, updatedAt: null, secret: null });
+        const avail = await this.availability(ws, def, key ?? undefined, fault);
+        const breaker: BreakerState = def.tier === 'local' ? 'closed' : await this.breaker.state(ws, def.id);
+        const q = used.get(def.id) ?? 0;
+        let status = avail.status;
+        let reason = avail.reason;
+        if (avail.ok && breaker === 'open') { status = 'circuit_open'; reason = 'too many recent failures; cooling down'; }
+        else if (avail.ok && def.tier !== 'local' && (fault === 'down' || fault === 'auth')) { status = 'down'; reason = fault === 'auth' ? 'key rejected (401)' : 'not responding (503)'; }
+        else if (avail.ok && (fault === 'rate_limited' || fault === 'slow')) { status = 'degraded'; reason = fault === 'slow' ? 'slow responses' : 'rate limited (429)'; }
+        else if (avail.ok && def.limits.rpd && q >= def.limits.rpd) { status = 'degraded'; reason = 'daily free quota used'; }
+        if (aiSimulation && fault !== 'none' && reason) reason += ' · simulated';
+        return {
+          ...rest,
+          key: key ? { configured: key.configured, masked: key.masked, simulated: key.simulated, updatedAt: key.updatedAt ? key.updatedAt.toISOString() : null } : null,
+          health: { status, reason, latencyMs: await this.breaker.lastLatency(ws, def.id), checkedAt: new Date().toISOString() },
+          breaker,
+          quota: { used: q, limit: def.limits.rpd ?? null, resetAt: tomorrow.toISOString() },
+          simFault: fault,
+        };
+      }),
+    );
+  }
+
+  /** "Test key": a cheap authenticated call. Never returns the key. */
+  async testKey(ws: string, id: string): Promise<KeyTestResult> {
+    const def = providerDef(id)!;
+    const t0 = Date.now();
+    if (def.tier === 'local') {
+      const a = await this.availability(ws, def);
+      return { ok: a.ok, latencyMs: Date.now() - t0, simulated: aiSimulation, ...(a.ok ? {} : { errorClass: 'ResourceError', message: a.reason ?? undefined }) };
+    }
+    const key = await this.keys.state(ws, id);
+    if (!key.configured) return { ok: false, latencyMs: 0, errorClass: 'AuthError', message: 'No key is stored for this provider.', simulated: aiSimulation };
+    const done = (r: Omit<KeyTestResult, 'latencyMs' | 'simulated'>) => {
+      const latencyMs = Date.now() - t0;
+      void this.breaker.setLatency(ws, id, latencyMs);
+      return { ...r, latencyMs, simulated: aiSimulation };
+    };
+    if (!aiSimulation && !key.simulated) {
+      const live = LIVE_ADAPTERS[id];
+      if (!live) return done({ ok: false, errorClass: 'PermanentError', message: 'The key is stored. The live adapter for this provider is not built yet, so it cannot be tested.' });
+      try { await live.test(key.secret!, AbortSignal.timeout(15_000)); return done({ ok: true }); }
+      catch (e) { const err = e instanceof StepError ? e : TransientError((e as Error).message); return done({ ok: false, errorClass: err.errorClass, message: err.message }); }
+    }
+    await new Promise((r) => setTimeout(r, Math.round(150 + 250 * def.speed)));
+    const fault = await this.sim.fault(ws, id);
+    if (fault === 'auth' || /invalid|bad|wrong/i.test(key.secret ?? '')) return done({ ok: false, errorClass: 'AuthError', message: 'The provider rejected this key (401).' });
+    if (fault === 'down') return done({ ok: false, errorClass: 'TransientError', message: 'The provider is not responding (503). Try again later.' });
+    if (fault === 'rate_limited') return done({ ok: false, errorClass: 'QuotaError', message: 'Rate limited (429). The key works, but the quota is used up for now.' });
+    return done({ ok: true });
+  }
+}

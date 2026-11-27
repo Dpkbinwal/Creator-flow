@@ -1,0 +1,232 @@
+// Small stateful pieces of the gateway: keys (Postgres, encrypted), routes (Postgres), circuit breakers and
+// simulation faults (Redis, rebuildable), daily quotas (Postgres, survives a Redis wipe).
+import { Injectable } from '@nestjs/common';
+import { CAPABILITIES, maskKey, PRESET_ROUTES, providerDef, type AiRouteView, type Capability, type Mode, type Preset, type Price, type SimFault } from '@cf/shared';
+import { aiSimulation, config } from '../../../platform/config';
+import { decryptSecret, encryptSecret } from '../../../platform/crypto';
+import { PrismaService, RedisService } from '../../../platform/platform.module';
+
+const k = (...parts: string[]) => [config.QUEUE_PREFIX, 'ai', ...parts].join(':');
+export const today = () => new Date(new Date().toISOString().slice(0, 10));
+export const month = (d = new Date()) => d.toISOString().slice(0, 7);
+
+/** USD for `units` at `price` (docs/10 §2). */
+export function costOf(price: Price, units: Record<string, number>): number {
+  switch (price.kind) {
+    case 'free': return 0;
+    case 'tokens': return ((units.tokensIn ?? 0) * price.inPerM + (units.tokensOut ?? 0) * price.outPerM) / 1_000_000;
+    case 'per_image': return (units.images ?? 0) * price.usd;
+    case 'per_1k_chars': return ((units.chars ?? 0) / 1000) * price.usd;
+    case 'per_second': return (units.seconds ?? 0) * price.usd;
+    case 'per_minute': return (units.minutes ?? 0) * price.usd;
+  }
+}
+export const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+
+// ───────────────────────── keys ─────────────────────────
+
+export interface KeyState { configured: boolean; masked: string | null; simulated: boolean; updatedAt: Date | null; secret: string | null }
+
+@Injectable()
+export class KeysService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  /** A dummy key is any "sim-…" key; in simulation mode a provider without a key gets an automatic one. */
+  static isDummy = (key: string) => key.startsWith('sim-');
+
+  async all(workspaceId: string): Promise<Map<string, KeyState>> {
+    const rows = await this.prisma.providerKey.findMany({ where: { workspaceId } });
+    const m = new Map<string, KeyState>();
+    for (const r of rows) m.set(r.providerId, { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: null });
+    return m;
+  }
+
+  async state(workspaceId: string, providerId: string): Promise<KeyState> {
+    const r = await this.prisma.providerKey.findUnique({ where: { workspaceId_providerId: { workspaceId, providerId } } });
+    if (r) return { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: decryptSecret(r.secretEnc) };
+    return aiSimulation
+      ? { configured: true, masked: 'sim-…auto', simulated: true, updatedAt: null, secret: `sim-auto-${providerId}` }
+      : { configured: false, masked: null, simulated: false, updatedAt: null, secret: null };
+  }
+
+  async set(workspaceId: string, providerId: string, key: string, userId: string) {
+    const masked = maskKey(key);
+    const data = { secretEnc: encryptSecret(key), masked, simulated: KeysService.isDummy(key), updatedBy: userId };
+    await this.prisma.providerKey.upsert({ where: { workspaceId_providerId: { workspaceId, providerId } }, create: { workspaceId, providerId, ...data }, update: data });
+    return { masked };
+  }
+
+  async remove(workspaceId: string, providerId: string) {
+    const r = await this.prisma.providerKey.deleteMany({ where: { workspaceId, providerId } });
+    return r.count > 0;
+  }
+}
+
+// ───────────────────────── routes ─────────────────────────
+
+@Injectable()
+export class RoutesService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  /** Effective route per capability: the custom row if any, else the workspace preset's default. */
+  async all(workspaceId: string): Promise<{ preset: Preset; routes: AiRouteView[] }> {
+    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { defaultRunMode: true } });
+    const preset = ws.defaultRunMode as Preset;
+    const custom = new Map((await this.prisma.aiRoute.findMany({ where: { workspaceId } })).map((r) => [r.capability, r]));
+    const routes = CAPABILITIES.map((capability) => {
+      const c = custom.get(capability);
+      const d = PRESET_ROUTES[preset][capability];
+      return c
+        ? { capability, mode: c.mode as Mode, order: c.providerIds.filter((id) => providerDef(id)?.capabilities.includes(capability)), customized: true }
+        : { capability, mode: d.mode, order: [...d.order], customized: false };
+    });
+    return { preset, routes };
+  }
+
+  async route(workspaceId: string, capability: Capability) {
+    return (await this.all(workspaceId)).routes.find((r) => r.capability === capability)!;
+  }
+}
+
+// ───────────────────────── circuit breaker (NFR-REL-06) ─────────────────────────
+
+export type BreakerState = 'closed' | 'open' | 'half_open';
+
+/**
+ * Per workspace + provider. 5 failures in 2 min → open for the cooldown; then half-open: exactly one probe call
+ * may pass (SET NX); success closes it, failure re-opens it. Redis only: losing it just closes every breaker.
+ */
+@Injectable()
+export class BreakerService {
+  constructor(private readonly redis: RedisService) {}
+
+  private keys(ws: string, id: string) {
+    return { fails: k('cb', ws, id, 'fails'), open: k('cb', ws, id, 'open'), tripped: k('cb', ws, id, 'tripped'), probe: k('cb', ws, id, 'probe') };
+  }
+
+  async state(ws: string, id: string): Promise<BreakerState> {
+    const key = this.keys(ws, id);
+    const [open, tripped] = await Promise.all([this.redis.exists(key.open), this.redis.exists(key.tripped)]).catch(() => [0, 0]);
+    return open ? 'open' : tripped ? 'half_open' : 'closed';
+  }
+
+  /** Every circuit that is open or half-open right now, with how long it has been open (Ops page, alerts). */
+  async listOpen(): Promise<{ workspaceId: string; providerId: string; state: BreakerState; openForMs: number | null }[]> {
+    const out: { workspaceId: string; providerId: string; state: BreakerState; openForMs: number | null }[] = [];
+    try {
+      let cursor = '0';
+      const seen = new Set<string>();
+      do {
+        const [next, keys] = await this.redis.scan(cursor, 'MATCH', k('cb', '*', '*', 'tripped'), 'COUNT', 200);
+        cursor = next;
+        for (const key of keys) {
+          const parts = key.split(':');
+          const ws = parts[parts.length - 3]!, id = parts[parts.length - 2]!;
+          if (seen.has(ws + id)) continue;
+          seen.add(ws + id);
+          const raw = Number(await this.redis.get(key));
+          const since = raw > 1e12 ? raw : null;
+          out.push({ workspaceId: ws, providerId: id, state: await this.state(ws, id), openForMs: since ? Date.now() - since : null });
+        }
+      } while (cursor !== '0');
+    } catch { /* Redis down: nothing to report */ }
+    return out.filter((x) => x.state !== 'closed');
+  }
+
+  /** May a call go to this provider now? In half-open only the first caller gets the probe. */
+  async allow(ws: string, id: string): Promise<boolean> {
+    const s = await this.state(ws, id);
+    if (s === 'closed') return true;
+    if (s === 'open') return false;
+    const got = await this.redis.set(this.keys(ws, id).probe, '1', 'PX', config.BREAKER_COOLDOWN_MS, 'NX').catch(() => 'OK');
+    return got === 'OK';
+  }
+
+  async success(ws: string, id: string) {
+    const key = this.keys(ws, id);
+    await this.redis.del(key.fails, key.tripped, key.probe, key.open).catch(() => {});
+  }
+
+  /** Records a failure; returns true when this failure opened the circuit. */
+  async failure(ws: string, id: string): Promise<boolean> {
+    const key = this.keys(ws, id);
+    try {
+      const now = Date.now();
+      const wasTripped = await this.redis.exists(key.tripped);
+      const [, , [, count]] = (await this.redis
+        .multi()
+        .zadd(key.fails, now, `${now}-${Math.random()}`)
+        .zremrangebyscore(key.fails, 0, now - config.BREAKER_WINDOW_MS)
+        .zcard(key.fails)
+        .pexpire(key.fails, config.BREAKER_WINDOW_MS)
+        .exec()) as [unknown, unknown, [unknown, number], unknown];
+      if (wasTripped || count >= config.BREAKER_THRESHOLD) {
+        await this.redis
+          .multi()
+          .set(key.open, '1', 'PX', config.BREAKER_COOLDOWN_MS)
+          .set(key.tripped, String(Date.now()), 'PX', config.BREAKER_COOLDOWN_MS * 10)
+          .del(key.probe)
+          .exec();
+        return true;
+      }
+    } catch {
+      /* Redis down: breakers are best effort */
+    }
+    return false;
+  }
+
+  async lastLatency(ws: string, id: string) {
+    const v = await this.redis.get(k('lat', ws, id)).catch(() => null);
+    return v ? Number(v) : null;
+  }
+  async setLatency(ws: string, id: string, ms: number) {
+    await this.redis.set(k('lat', ws, id), String(ms), 'EX', 86_400).catch(() => {});
+  }
+}
+
+// ───────────────────────── quotas ─────────────────────────
+
+@Injectable()
+export class QuotaService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async usedToday(ws: string): Promise<Map<string, number>> {
+    const rows = await this.prisma.providerQuota.findMany({ where: { workspaceId: ws, day: today() } });
+    return new Map(rows.map((r) => [r.providerId, r.used]));
+  }
+
+  async exhausted(ws: string, id: string): Promise<boolean> {
+    const rpd = providerDef(id)?.limits.rpd;
+    if (!rpd) return false;
+    const r = await this.prisma.providerQuota.findUnique({ where: { workspaceId_providerId_day: { workspaceId: ws, providerId: id, day: today() } } });
+    return (r?.used ?? 0) >= rpd;
+  }
+
+  async count(ws: string, id: string) {
+    if (!providerDef(id)?.limits.rpd) return;
+    await this.prisma.$executeRaw`
+      INSERT INTO provider_quotas (workspace_id, provider_id, day, used) VALUES (${ws}::uuid, ${id}, ${today()}::date, 1)
+      ON CONFLICT (workspace_id, provider_id, day) DO UPDATE SET used = provider_quotas.used + 1`;
+  }
+}
+
+// ───────────────────────── simulation lab ─────────────────────────
+
+@Injectable()
+export class SimulationService {
+  constructor(private readonly redis: RedisService) {}
+
+  async fault(ws: string, id: string): Promise<SimFault> {
+    if (!aiSimulation) return 'none';
+    return ((await this.redis.get(k('sim', ws, id)).catch(() => null)) as SimFault | null) ?? 'none';
+  }
+  async faults(ws: string, ids: string[]): Promise<Map<string, SimFault>> {
+    if (!aiSimulation || !ids.length) return new Map();
+    const vals = await this.redis.mget(ids.map((id) => k('sim', ws, id))).catch(() => ids.map(() => null));
+    return new Map(ids.map((id, i) => [id, (vals[i] as SimFault | null) ?? 'none']));
+  }
+  async set(ws: string, id: string, fault: SimFault) {
+    if (fault === 'none') await this.redis.del(k('sim', ws, id));
+    else await this.redis.set(k('sim', ws, id), fault, 'EX', 7 * 86_400); // a forgotten fault clears itself
+  }
+}

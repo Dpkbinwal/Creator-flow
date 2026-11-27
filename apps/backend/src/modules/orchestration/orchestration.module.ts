@@ -1,0 +1,22 @@
+import { ApprovalModule } from '../approval/public';
+import { PublishingModule } from '../publishing/public';
+import { AnalyticsModule } from '../analytics/public';
+import { Module } from '@nestjs/common';
+import { AiGatewayModule } from '../ai-gateway/public';
+import { AuditModule } from '../audit/public';
+import { EntitlementsModule } from '../billing/public/entitlements';
+import { AuthModule } from '../auth/public';
+import { ContentModule } from '../content/public';
+import { ProductionModule } from '../production/public';
+import { EngineService } from './internal/engine.service';
+import { RealtimeGateway } from './internal/realtime.gateway';
+import { RunsController } from './internal/runs.controller';
+import { RunsService } from './internal/runs.service';
+import { OrchestrationWorker } from './internal/worker.service';
+
+@Module({
+  imports: [EntitlementsModule, AuditModule, AuthModule, AiGatewayModule, ContentModule, ProductionModule, ApprovalModule, PublishingModule, AnalyticsModule],
+  controllers: [RunsController],
+  providers: [EngineService, RunsService, OrchestrationWorker, RealtimeGateway],
+})
+export class OrchestrationModule {}

@@ -1,0 +1,172 @@
+{
+  "headers": {
+    "json_authenticated": {
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": null,
+      "cross-origin-opener-policy": "same-origin",
+      "cache-control": null,
+      "x-powered-by": null
+    },
+    "json_401": {
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": null,
+      "cross-origin-opener-policy": "same-origin",
+      "cache-control": null,
+      "x-powered-by": null
+    },
+    "health": {
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": null,
+      "cross-origin-opener-policy": "same-origin",
+      "cache-control": null,
+      "x-powered-by": null
+    },
+    "sim_platform_html": {
+      "status": 200,
+      "content-security-policy": "frame-ancestors 'none'",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": null,
+      "cross-origin-opener-policy": "same-origin",
+      "cache-control": "no-store",
+      "x-powered-by": null
+    },
+    "bull_board_html": {
+      "status": 200,
+      "content-security-policy": "frame-ancestors 'none'",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": null,
+      "cross-origin-opener-policy": "same-origin",
+      "cache-control": null,
+      "x-powered-by": "Express"
+    },
+    "prod_json": {
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
+      "cross-origin-opener-policy": "same-origin",
+      "cache-control": null,
+      "x-powered-by": null
+    }
+  },
+  "simPlatformPage": {
+    "status": 200,
+    "bytes": 1618,
+    "text": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>You are doing this wrong.\n\nFollow for more simple tips that  · Instagram (simulated)</title>\n<style>body{margin:0;font:15px/1.5 system-ui,Segoe UI,Arial;background:#0f0f10;color:#f4f4f5;display:grid;place-items:center;min-height:100vh}main{max-width:420px;width:calc(100% - 24px);padding:16px 0}\nvideo{width:100%;aspect-ratio:9/16;background:#000;border-radius:14px}.t{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#a1a1aa}h1{font-size:18px;margin:10px 0 6px}p{white-space:pre-wrap;color:#d4d4d8}</style></head>\n<body><main><p class=\"t\">Instagram · simulated live post · ig_pPcfvw9RMvE</p><video src=\"http://localhost:9000/media/ws/01a218c2-8970-7192-a4b8-1ea42e5e9876/render/8571043e67c5d9e066656a858296985666ad72bfc14e27a67bae71cde4e3b24a.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&amp;X-Amz-Content-Sha256=UNSIGNED-PAYLOAD&amp;X-Amz-Credential=creatorflow%2F20261126%2Fus-east-1%2Fs3%2Faws4_request&amp;X-Amz-Date=20261126T170755Z&amp;X-Amz-Expires=3600&amp;X-Amz-Signature=c4dc6a4fc169bf8c666c47633d41cb46d2a5d94f607274b8574a6d6f0470c81f&amp;X-Amz-SignedHeaders=host&amp;response-content-type=video%2Fmp4&amp;x-amz-checksum-mode=ENABLED&amp;x-id=GetObject\" controls playsinline></video>\n<h1></h1><p>You are doing this wrong.\n\nFollow for more simple tips that actually work.\n\n#load #five #quick</p><p class=\"t\">Published 2026-11-26T16:56:19.748Z · account sim-ig-01a218c2-01a218c2b56a7191866b727880577e51</p></main></body></html>"
+  },
+  "bullBoardUnauthenticated": 401,
+  "cookieDev": [
+    "Max-Age=604800; Path=/; Expires=Thu, 03 Dec 2026 17:07:55 GMT; HttpOnly; SameSite=Lax"
+  ],
+  "csrf": {
+    "post_no_header": 403,
+    "post_wrong_header": 403,
+    "patch_no_header": 403,
+    "delete_no_header": 404,
+    "logout_no_header": 403,
+    "post_with_header": 201
+  },
+  "loginRateLimit": {
+    "statuses": "401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,401,429,429,429,429,429",
+    "first429At": 21,
+    "retryAfter": null,
+    "body": {
+      "error": {
+        "code": "VALIDATION_FAILED",
+        "message": "Request validation failed.",
+        "details": [
+          {
+            "path": "email",
+            "message": "Invalid email"
+          }
+        ],
+        "requestId": "82c02245-9d9d-4ae2-bc58-0340cf89ac13"
+      }
+    }
+  },
+  "lockout": {
+    "statuses": "401,401,401,401,401,401,401",
+    "note": "6 wrong passwords, then the right one (should still be refused while locked)"
+  },
+  "reviewSend": {
+    "status": 201,
+    "keys": [
+      "approval",
+      "link",
+      "emailed",
+      "emailNote"
+    ],
+    "gotToken": true
+  },
+  "reviewRateLimit": {
+    "first429At": 61,
+    "counts": {
+      "200": 60,
+      "429": 5
+    }
+  },
+  "reviewPortal": {
+    "status": 200,
+    "headers": {
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": null,
+      "cross-origin-opener-policy": "same-origin",
+      "cache-control": null,
+      "x-powered-by": null
+    },
+    "keys": [
+      "approvalId",
+      "status",
+      "workspaceName",
+      "clientName",
+      "projectTitle",
+      "brandColor",
+      "version",
+      "sha256",
+      "videoUrl",
+      "posterUrl",
+      "durationMs",
+      "width",
+      "height",
+      "captions",
+      "platforms",
+      "publishAt",
+      "dueAt",
+      "message",
+      "expiresAt",
+      "decidedAt",
+      "decidedByName",
+      "decisionComment",
+      "comments",
+      "history",
+      "newerVersion"
+    ],
+    "text": "{\"approvalId\":\"218f7f1b-ba91-43c9-bd13-4be9cf3ed79f\",\"status\":\"pending\",\"workspaceName\":\"Load-test agency\",\"clientName\":\"Kite Travel Co\",\"projectTitle\":\"Kite video 5\",\"brandColor\":null,\"version\":1,\"sha256\":\"4fce97e7caa5fa81d78a85062957d60ba614473e09420c5ee145ed42aed35563\",\"videoUrl\":\"http://localhost:9000/media/ws/01a218c2-8970-7192-a4b8-1ea42e5e9876/render/4fce97e7caa5fa81d78a85062957d60ba614473e09420c5ee145ed42aed35563.mp4?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Content-Sha256=UNSIGNED-PAYLOAD&X-Amz-Credential=creatorflow%2F20261126%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261126T170757Z&X-Amz-Expires=3600&X-Amz-Signature=031adcf3df166afc53275a267588cdfd1a8995aed2ee647edc6bb6ee928667b0&X-Amz-SignedHeaders=host&response-content-type=video%2Fmp4&x-amz-checksum-mode=ENABLED&x-id=GetObject\",\"posterUrl\":\"http://localhost:9000/media/ws/01a218c2-8970-7192-a4b8-1ea42e5e9876/thumbnail/b0ca9fc00b05f2d92eadff7a00ccdd72e7f46c5a9d6a375449024016798c70e0.jpg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Content-Sha256=UNSIGNED-PAYLOAD&X-Amz-Credential=creatorflow%2F20261126%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261126T170757Z&X-Amz-Expires=3600&X-Amz-Signature=fdd5e77b15279c64005528abcceb06013c4386ef9a4977e023df9fc399646234&X-Amz-SignedHeaders=host&response-content-type=image%2Fjpeg&x-amz-checksum-mode=ENABLED&x-id=GetObject\",\"durationMs\":18800,\"width\":108,\"height\":192,\"captions\":[{\"startMs\":0,\"endMs\":2000,\"text\":\"You are doing this wrong.\"},{\"startMs\":2000,\"endMs\":4800,\"text\":\"Track one simple number so you can\"},{\"startMs\":4800,\"endMs\":6400,\"text\":\"see your progress clearly.\"},{\"startMs\":6400,\"endMs\":9200,\"text\":\"Here is the part most people skip,\"},{\"startMs\":9200,\"endMs\":11600,\"text\":\"and it matters more than anything\"},{\"startMs\":11600,\"endMs\":12000,\"text\":\"else.\"},{\"startMs\":12000,\"endMs\":13600,\"text\":\"Research keeps showing that\"},{\"startMs\":13600,\"endMs\":15200,\"text\":\"consistency beats intensity over\"},{\"startMs\":15200,\"endMs\":15600,\"text\":\"time.\"},{\"startMs\":15600,\"endMs\":18000,\"text\":\"Follow for more simple tips that\"},{\"startMs\":18000,\"endMs\":18800,\"text\":\"actually work.\"}],\"platforms\":[\"youtube\",\"instagram\"],\"publishAt\":null,\"dueAt\":null,\"message\":\"security probe\",\"expiresAt\":\"2026-12-10T17:07:57.568Z\",\"decidedAt\":null,\"decidedByName\":null,\"decisionComment\":null,\"comments\":[],\"history\":[{\"version\":1,\"createdAt\":\"2026-11-26T16:50:13.511Z\",\"status\":\"pending\",\"current\":true}],\"newerVersion\":null}"
+  },
+  "reviewBadToken": 401,
+  "reviewNoToken": 401,
+  "reviewRandomTokensSameIp": {
+    "401": 70
+  },
+  "cookieProd": [
+    "Max-Age=604800; Path=/; Expires=Thu, 03 Dec 2026 17:08:11 GMT; HttpOnly; Secure; SameSite=Lax"
+  ],
+  "prodInternalApproval": "see logs"
+}

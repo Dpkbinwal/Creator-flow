@@ -1,0 +1,12 @@
+[16:59:42.435] load test · prefix cfload-ee9fa4 · 20 connections × 20 s · phases idle
+[16:59:42.557] started API (measure) pid=36508 on :4101
+[17:00:16.335] idle  /projects                      p50 155.7 p95 280.6 p99 334.7 ms · 120.2 req/s · non2xx 0
+[17:00:37.609] idle  /runs?status=active            p50 130.7 p95 285.1 p99 447.5 ms · 132.6 req/s · non2xx 0
+[17:01:05.964] idle  /dashboard                     p50 3264.9 p95 4331.1 p99 4965.3 ms · 6 req/s · non2xx 0
+[17:01:40.327] idle  /analytics/summary?range=30    p50 5571.9 p95 6538.6 p99 6552.2 ms · 3.1 req/s · non2xx 0
+[17:02:03.361] idle  /approvals                     p50 208 p95 339.3 p99 473.8 ms · 90.7 req/s · non2xx 0
+[17:02:27.919] idle  /posts                         p50 802.7 p95 1572.5 p99 1998.2 ms · 21.1 req/s · non2xx 0
+[17:02:49.623] idle  /media                         p50 174.3 p95 252.1 p99 292.3 ms · 112.3 req/s · non2xx 0
+[17:03:16.084] idle  /ops/summary                   p50 1032.8 p95 1452.1 p99 1670.3 ms · 18.2 req/s · non2xx 0
+[17:03:16.092] report: apps/backend/load/REPORT.md
+[17:03:16.406] stopped API pid=36508

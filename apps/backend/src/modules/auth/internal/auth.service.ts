@@ -1,0 +1,302 @@
+import { Injectable } from '@nestjs/common';
+import { z } from 'zod';
+import type { SignupBody, UpdateMeBody } from '@cf/shared';
+import { config, webPublicUrl } from '../../../platform/config';
+import { randomToken, sha256 } from '../../../platform/crypto';
+import { Errors } from '../../../platform/errors';
+import { logger } from '../../../platform/logger';
+import { PrismaService, RedisService } from '../../../platform/platform.module';
+import { AuditService } from '../../audit/public';
+import { MessagesService } from '../../notifications/public';
+import { AuthContext } from './context';
+import { dummyHash, hashPassword, verifyPassword } from './password';
+import { SessionsService } from './sessions.service';
+
+const BAD_LOGIN = 'Email or password is incorrect, or the account is temporarily locked.';
+const VERIFY_TTL_MS = 48 * 3600 * 1000;
+const RESET_TTL_MS = 60 * 60 * 1000;
+
+type Membership = { workspaceId: string; deactivatedAt: Date | null; workspace: { status: string } };
+
+/** Sign-in links are shown in the API response only off-production with simulated email, so local testing works. */
+const devLinks = () => config.NODE_ENV !== 'production';
+
+@Injectable()
+export class AuthService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly sessions: SessionsService,
+    private readonly audit: AuditService,
+    private readonly messages: MessagesService,
+  ) {}
+
+  /** Per-IP fixed window (docs/11 §3.1). Fails open if Redis is down, so login still works. */
+  async rateLimit(ip: string | null, bucket = 'login') {
+    const key = `cf:rl:${bucket}:${ip ?? 'unknown'}`;
+    try {
+      const n = await this.redis.incr(key);
+      if (n === 1) await this.redis.expire(key, 60);
+      if (n > config.LOGIN_RATE_LIMIT_PER_MIN) throw Errors.rateLimited();
+    } catch (e) {
+      if ((e as { code?: string }).code === 'RATE_LIMITED') throw e;
+      logger.warn({ err: (e as Error).message }, 'auth rate limiter unavailable; failing open');
+    }
+  }
+
+  /**
+   * Workspace a fresh session opens in: the last one used if still allowed, else the first active one, else a
+   * suspended one (the UI shows the suspended screen and the switcher), else none.
+   */
+  static pickWorkspace(memberships: Membership[], lastWorkspaceId: string | null): string | null {
+    const usable = memberships.filter((m) => !m.deactivatedAt && m.workspace.status !== 'deleted');
+    const active = usable.filter((m) => m.workspace.status === 'active');
+    return (
+      active.find((m) => m.workspaceId === lastWorkspaceId)?.workspaceId ??
+      active[0]?.workspaceId ??
+      usable[0]?.workspaceId ??
+      null
+    );
+  }
+
+  async login(email: string, password: string, ip: string | null, userAgent: string | null) {
+    await this.rateLimit(ip);
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      include: { memberships: { include: { workspace: { select: { status: true } } }, orderBy: { createdAt: 'asc' } } },
+    });
+
+    if (!user) {
+      await verifyPassword(await dummyHash(), password); // equalise timing
+      await this.audit.record({ workspaceId: null, actorKind: 'anonymous', action: 'auth.login_failed', after: { reason: 'unknown_email' }, ip });
+      throw Errors.unauthenticated(BAD_LOGIN);
+    }
+    const wsId = AuthService.pickWorkspace(user.memberships, user.lastWorkspaceId);
+    const fail = (reason: string) =>
+      this.audit.record({ workspaceId: wsId, actorKind: 'anonymous', actorId: user.id, action: 'auth.login_failed', targetType: 'user', targetId: user.id, after: { reason }, ip });
+
+    if (user.deactivatedAt || (!wsId && user.platformRole === 'none')) {
+      await fail(user.deactivatedAt ? 'banned' : 'no_workspace');
+      throw Errors.unauthenticated(BAD_LOGIN);
+    }
+    if (user.lockedUntil && user.lockedUntil > new Date()) {
+      await fail('locked');
+      throw Errors.unauthenticated(BAD_LOGIN);
+    }
+    if (!(await verifyPassword(user.passwordHash, password))) {
+      const count = user.failedLoginCount + 1;
+      const lock = count >= config.LOCKOUT_THRESHOLD;
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: lock
+          ? { failedLoginCount: 0, lockedUntil: new Date(Date.now() + config.LOCKOUT_MINUTES * 60_000) }
+          : { failedLoginCount: count },
+      });
+      await fail(lock ? 'bad_password_locked' : 'bad_password');
+      throw Errors.unauthenticated(BAD_LOGIN);
+    }
+
+    await this.prisma.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } });
+    const { token, csrfToken } = await this.sessions.create(user.id, wsId, ip, userAgent); // new session = rotation
+    await this.audit.record({ workspaceId: wsId, actorKind: 'user', actorId: user.id, action: 'auth.login', targetType: 'user', targetId: user.id, ip });
+    return { token, profile: await this.profileFor(user.id, wsId, csrfToken) };
+  }
+
+  /** GET /me: the caller, their current workspace, every workspace they can switch to, and their platform role. */
+  async profile(a: AuthContext) {
+    return this.profileFor(a.userId, a.workspaceId || null, a.csrfToken, a);
+  }
+
+  async profileFor(userId: string, workspaceId: string | null, csrfToken: string, a?: AuthContext) {
+    const u = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      include: {
+        memberships: {
+          where: { deactivatedAt: null, workspace: { status: { not: 'deleted' } } },
+          include: { workspace: { select: { id: true, name: true, status: true, suspendReason: true, subscription: { select: { planId: true, status: true } } } } },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+    const workspaces = u.memberships.map((m) => ({
+      id: m.workspace.id,
+      name: m.workspace.name,
+      role: m.role,
+      status: m.workspace.status,
+      plan: m.workspace.subscription?.planId ?? null,
+    }));
+    let current = u.memberships.find((m) => m.workspaceId === workspaceId);
+    let impersonation: { by: string; readOnly: boolean; expiresAt: string; reason: string | null } | null = null;
+    let currentWs: { id: string; name: string; status: string; suspendReason: string | null } | null = current
+      ? { id: current.workspace.id, name: current.workspace.name, status: current.workspace.status, suspendReason: current.workspace.suspendReason }
+      : null;
+    let role = current?.role ?? null;
+    if (a?.impersonatorUserId && workspaceId) {
+      const [ws, sess] = await Promise.all([
+        this.prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true, name: true, status: true, suspendReason: true } }),
+        this.prisma.session.findUnique({ where: { id: a.sessionId }, select: { expiresAt: true, impersonationReason: true } }),
+      ]);
+      currentWs = ws;
+      role = 'owner';
+      current = undefined;
+      impersonation = { by: u.email, readOnly: a.readOnly, expiresAt: sess?.expiresAt.toISOString() ?? '', reason: sess?.impersonationReason ?? null };
+    }
+    return {
+      id: u.id,
+      email: u.email,
+      name: u.name,
+      locale: u.locale,
+      themePref: u.themePref,
+      role,
+      workspace: currentWs,
+      workspaces,
+      platformRole: u.platformRole,
+      emailVerified: !!u.emailVerifiedAt,
+      impersonation,
+      csrfToken,
+    };
+  }
+
+  async updateMe(a: AuthContext, input: z.output<typeof UpdateMeBody>) {
+    const before = await this.prisma.user.findUniqueOrThrow({ where: { id: a.userId }, select: { name: true, locale: true, themePref: true } });
+    await this.prisma.user.update({ where: { id: a.userId }, data: input });
+    await this.audit.record({ workspaceId: a.workspaceId || null, actorKind: 'user', actorId: a.userId, action: 'user.update_self', targetType: 'user', targetId: a.userId, before, after: input, ip: a.ip });
+    return this.profile(a);
+  }
+
+  // ---------- self-service sign-up (ADR-010) ----------
+
+  /** Creates the user (email unverified), their first workspace (they own it) and sends the verification link. */
+  async signup(input: z.output<typeof SignupBody>, ip: string | null, userAgent: string | null) {
+    await this.rateLimit(ip, 'signup');
+    if (await this.prisma.user.findUnique({ where: { email: input.email }, select: { id: true } })) {
+      // Sign-up necessarily reveals that an email is registered (rate-limited); login and reset never do.
+      throw Errors.conflict('An account with this email already exists. Sign in or reset your password.');
+    }
+    const passwordHash = await hashPassword(input.password);
+    const { user, ws } = await this.prisma.$transaction(async (tx) => {
+      const ws = await tx.workspace.create({ data: { name: input.workspaceName, createdVia: 'signup' } });
+      const user = await tx.user.create({
+        data: { email: input.email, name: input.name, passwordHash, emailVerifiedAt: null, lastWorkspaceId: ws.id, lastLoginAt: new Date() },
+      });
+      await tx.workspaceMember.create({ data: { workspaceId: ws.id, userId: user.id, role: 'owner' } });
+      await this.audit.record({ workspaceId: ws.id, actorKind: 'user', actorId: user.id, action: 'auth.signup', targetType: 'workspace', targetId: ws.id, after: { email: input.email, workspace: input.workspaceName }, ip }, tx);
+      return { user, ws };
+    });
+    const devLink = await this.sendVerification(user.id, user.email, user.name);
+    const { token, csrfToken } = await this.sessions.create(user.id, ws.id, ip, userAgent);
+    return { token, profile: { ...(await this.profileFor(user.id, ws.id, csrfToken)), devLink } };
+  }
+
+  private async issueToken(userId: string, purpose: 'verify_email' | 'reset_password', ttlMs: number) {
+    const token = randomToken(32);
+    await this.prisma.$transaction([
+      // One live link per purpose: a new one invalidates older ones.
+      this.prisma.authToken.updateMany({ where: { userId, purpose, usedAt: null }, data: { usedAt: new Date() } }),
+      this.prisma.authToken.create({ data: { userId, purpose, tokenHash: sha256(token), expiresAt: new Date(Date.now() + ttlMs) } }),
+    ]);
+    return token;
+  }
+
+  private async consumeToken(token: string, purpose: 'verify_email' | 'reset_password') {
+    const row = await this.prisma.authToken.findUnique({ where: { tokenHash: sha256(token) } });
+    if (!row || row.purpose !== purpose || row.usedAt || row.expiresAt <= new Date()) throw Errors.inviteInvalid('This link is invalid, expired or already used.');
+    const claimed = await this.prisma.authToken.updateMany({ where: { id: row.id, usedAt: null }, data: { usedAt: new Date() } });
+    if (claimed.count !== 1) throw Errors.inviteInvalid('This link is invalid, expired or already used.'); // lost a double-click race
+    return row.userId;
+  }
+
+  /** Returns the link itself only off-production with simulated email (so local testing works without Resend). */
+  private async sendVerification(userId: string, email: string, name: string) {
+    const token = await this.issueToken(userId, 'verify_email', VERIFY_TTL_MS);
+    const link = `${webPublicUrl}/verify-email?token=${encodeURIComponent(token)}`;
+    const sent = await this.messages.send({
+      workspaceId: null, channel: 'email', to: email, kind: 'auth.verify_email', redact: [token],
+      subject: 'Confirm your CreatorFlow email',
+      body: `Hi ${name},\n\nConfirm your email to start creating videos:\n${link}\n\nThe link works for 48 hours. If you did not sign up, ignore this email.`,
+    });
+    return sent.status === 'simulated' && devLinks() ? link : undefined;
+  }
+
+  async resendVerification(a: AuthContext) {
+    await this.rateLimit(a.ip, 'verify');
+    const u = await this.prisma.user.findUniqueOrThrow({ where: { id: a.userId } });
+    if (u.emailVerifiedAt) return { sent: false, alreadyVerified: true };
+    const devLink = await this.sendVerification(u.id, u.email, u.name);
+    return { sent: true, alreadyVerified: false, devLink };
+  }
+
+  async verifyEmail(token: string, ip: string | null) {
+    await this.rateLimit(ip, 'verify');
+    const userId = await this.consumeToken(token, 'verify_email');
+    const u = await this.prisma.user.update({ where: { id: userId }, data: { emailVerifiedAt: new Date() } });
+    await this.audit.record({ workspaceId: u.lastWorkspaceId, actorKind: 'user', actorId: userId, action: 'auth.email_verified', targetType: 'user', targetId: userId, ip });
+    return { verified: true };
+  }
+
+  /** Always answers the same way, so it cannot be used to find out which emails have accounts. */
+  async forgotPassword(email: string, ip: string | null) {
+    await this.rateLimit(ip, 'reset');
+    const u = await this.prisma.user.findUnique({ where: { email } });
+    let devLink: string | undefined;
+    if (u && !u.deactivatedAt) {
+      devLink = await this.sendReset(u.id, u.email, u.name);
+      await this.audit.record({ workspaceId: u.lastWorkspaceId, actorKind: 'anonymous', actorId: u.id, action: 'auth.password_reset_requested', targetType: 'user', targetId: u.id, ip });
+    }
+    return { ok: true, ...(devLink ? { devLink } : {}) };
+  }
+
+  /** Also used by the platform admin's "send reset link". */
+  async sendReset(userId: string, email: string, name: string) {
+    const token = await this.issueToken(userId, 'reset_password', RESET_TTL_MS);
+    const link = `${webPublicUrl}/reset-password?token=${encodeURIComponent(token)}`;
+    const sent = await this.messages.send({
+      workspaceId: null, channel: 'email', to: email, kind: 'auth.reset_password', redact: [token],
+      subject: 'Reset your CreatorFlow password',
+      body: `Hi ${name},\n\nReset your password here (valid for 1 hour):\n${link}\n\nIf you did not ask for this, ignore this email; your password stays the same.`,
+    });
+    return sent.status === 'simulated' && devLinks() ? link : undefined;
+  }
+
+  async resetPassword(token: string, password: string, ip: string | null) {
+    await this.rateLimit(ip, 'reset');
+    const userId = await this.consumeToken(token, 'reset_password');
+    const passwordHash = await hashPassword(password);
+    const prev = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { emailVerifiedAt: true } });
+    const u = await this.prisma.user.update({
+      where: { id: userId },
+      // Clicking the emailed link also proves the address.
+      data: { passwordHash, failedLoginCount: 0, lockedUntil: null, ...(prev.emailVerifiedAt ? {} : { emailVerifiedAt: new Date() }) },
+    });
+    await this.sessions.revokeAllForUser(userId); // a reset signs out every device
+    await this.audit.record({ workspaceId: u.lastWorkspaceId, actorKind: 'user', actorId: userId, action: 'auth.password_reset', targetType: 'user', targetId: userId, ip });
+    return { ok: true };
+  }
+
+  // ---------- multiple workspaces ----------
+
+  async switchWorkspace(a: AuthContext, workspaceId: string) {
+    if (a.impersonatorUserId) throw Errors.forbidden('End support mode first.');
+    const m = await this.prisma.workspaceMember.findUnique({
+      where: { workspaceId_userId: { workspaceId, userId: a.userId } },
+      include: { workspace: { select: { status: true } } },
+    });
+    if (!m || m.deactivatedAt || m.workspace.status === 'deleted') throw Errors.notFound('Workspace');
+    const csrfToken = await this.sessions.switchWorkspace(a.sessionId, workspaceId);
+    await this.prisma.user.update({ where: { id: a.userId }, data: { lastWorkspaceId: workspaceId } });
+    await this.audit.record({ workspaceId, actorKind: 'user', actorId: a.userId, action: 'auth.switch_workspace', targetType: 'workspace', targetId: workspaceId, after: { from: a.workspaceId || null }, ip: a.ip });
+    return this.profileFor(a.userId, workspaceId, csrfToken);
+  }
+
+  /** Any signed-in user can start another workspace (e.g. a freelancer's own brand); they become its owner. */
+  async createWorkspace(a: AuthContext, name: string) {
+    if (a.impersonatorUserId) throw Errors.forbidden('End support mode first.');
+    const ws = await this.prisma.$transaction(async (tx) => {
+      const ws = await tx.workspace.create({ data: { name, createdVia: 'member' } });
+      await tx.workspaceMember.create({ data: { workspaceId: ws.id, userId: a.userId, role: 'owner' } });
+      await this.audit.record({ workspaceId: ws.id, actorKind: 'user', actorId: a.userId, action: 'workspace.create', targetType: 'workspace', targetId: ws.id, after: { name }, ip: a.ip }, tx);
+      return ws;
+    });
+    return this.switchWorkspace(a, ws.id);
+  }
+}

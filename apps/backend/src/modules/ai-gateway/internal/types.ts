@@ -1,0 +1,98 @@
+import type { Prisma } from '@prisma/client';
+import type { Capability, GateReason, NodeId } from '@cf/shared';
+
+export interface SimulateOptions {
+  failScene?: { node: 'image' | 'video'; sceneNo: number; kind: 'permanent' | 'transient'; times: number };
+  hangNode?: string;
+  badOutput?: string;
+  motionFault?: 'network' | 'no_cf' | 'loop' | 'blank';
+  motionFaultTwice?: boolean;
+  qcFault?: 'black' | 'silence';
+  fakeMedia?: boolean;
+}
+
+export interface NodeRequest {
+  node: NodeId;
+  runId: string;
+  stepId: string;
+  taskId?: string | null;
+  sceneNo?: number;
+  attempt: number; // 1-based execution count of this step/task
+  regen: number;
+  simulate?: SimulateOptions;
+  context?: Record<string, unknown>; // e.g. the project's platforms
+}
+
+/** One provider call, as billed: becomes one ai_usage row (and settles its budget hold) in the step's transaction. */
+export interface UsageCall {
+  providerId: string;
+  model: string;
+  costUsd: number;
+  latencyMs: number;
+  units: Record<string, number>;
+  /** Budget hold to settle in the same transaction that records ai_usage (null for free calls). */
+  holdId: string | null;
+  /** Fallback notes for the run log, e.g. "used backup provider Groq (Gemini Flash failed: 429)". */
+  notes: string[];
+  simulated: boolean;
+}
+
+export interface NodeResult extends UsageCall {
+  data: Record<string, unknown>;
+  /** Several provider calls in one step (e.g. voice = TTS + alignment). When set, these are billed instead of the summary. */
+  calls?: UsageCall[];
+  /** Domain rows to write in the same transaction as the step output (idempotent: keyed by the input hash). */
+  persist?: (tx: Prisma.TransactionClient) => Promise<void>;
+}
+
+/** Who/what a provider call is for (billing, budget scope, run log). */
+export interface CallScope {
+  /** Pipeline calls carry the run (per-run budget applies). Edits outside a run (scene regenerate, voice preview) pass the project. */
+  runId?: string | null;
+  stepId?: string | null;
+  workspaceId?: string;
+  projectId?: string;
+  taskId?: string | null;
+  node: NodeId;
+  sceneNo?: number;
+  attempt: number;
+  simulate?: SimulateOptions;
+  /** Shown in fallback notes, e.g. "Script generation". */
+  label?: string;
+}
+
+export type CallRequest =
+  /** A structured-output prompt. `simulate` produces the simulated model's answer (raw JSON text). */
+  | { kind: 'text'; promptId: string; promptVersion: string; system: string; user: string; maxOutTokens: number; simulate: () => string }
+  | { kind: 'speech'; text: string; voice: string; speed: number; language: 'en' | 'hi' }
+  | { kind: 'transcribe'; wav: Buffer; text: string; language: 'en' | 'hi'; durationMs: number }
+  /** A still per scene (Cheap and Premium modes). Returns a PNG. */
+  | { kind: 'image'; prompt: string; caption: string; palette: { bg: string; fg: string; accent: string }; sceneNo: number; seed: string; width: number; height: number }
+  /** Image-to-video per scene (Premium mode). Returns an MP4 without audio. */
+  | { kind: 'video'; png: Buffer; prompt: string; durationMs: number; seed: string; width: number; height: number; fps: number }
+  /** Phase 2/3 stand-in for nodes whose real processors arrive later (image, video). */
+  | { kind: 'node'; req: NodeRequest };
+
+export interface CallResult<T = unknown> extends UsageCall {
+  data: T;
+  capability: Capability;
+}
+
+/**
+ * Marks "every allowed provider was tried and failed". The worker retries it with backoff like any transient error,
+ * but when the retries run out the step waits for a provider (no_provider gate) instead of failing (TC-AI-03).
+ */
+const EXHAUSTED = Symbol('providersExhausted');
+export const markExhausted = <E extends Error>(e: E) => Object.assign(e, { [EXHAUSTED]: true });
+export const isProvidersExhausted = (e: unknown) => !!e && typeof e === 'object' && EXHAUSTED in e;
+
+/**
+ * Thrown when no provider may run this call: the step waits at a gate instead of failing (docs/07 §7.2).
+ * `no_provider`: everything allowed is down, out of quota or circuit-open. `budget_reached`: a cap blocks every paid option.
+ */
+export class GateRequired extends Error {
+  constructor(readonly reason: Extract<GateReason, 'no_provider' | 'budget_reached' | 'qc_review'>, message: string) {
+    super(message);
+    this.name = 'GateRequired';
+  }
+}

@@ -1,0 +1,185 @@
+// FFmpeg as a child process: args arrays (no shell), streamed stdin/stdout, killed on abort, stderr kept as a bounded
+// tail (plus an optional line callback for parsers). Probing parses `ffmpeg -i` output (no ffprobe binary needed).
+import { spawn, type ChildProcess } from 'child_process';
+import type { Writable } from 'stream';
+import ffmpegStatic from 'ffmpeg-static';
+import { PermanentError, TransientError } from '@cf/shared';
+import { abortError } from './util';
+
+export const FFMPEG_PATH: string = process.env.FFMPEG_PATH || (ffmpegStatic as string);
+
+export interface FfmpegOptions {
+  signal: AbortSignal;
+  cwd?: string;
+  /** Collect stdout into a Buffer (otherwise ignored). */
+  stdout?: boolean;
+  /** Each complete stderr line (for filters that report via the log: ebur128, blackdetect, …). */
+  onStderrLine?: (line: string) => void;
+  /** Exit codes that count as success (probe uses [0, 1]: `ffmpeg -i x` exits 1 by design). */
+  okCodes?: number[];
+}
+
+export interface FfmpegResult {
+  stdout: Buffer;
+  stderr: string; // the last ~16 KB
+  code: number;
+}
+
+export interface FfmpegProc {
+  child: ChildProcess;
+  stdin: Writable;
+  done: Promise<FfmpegResult>;
+}
+
+const TAIL = 16_384;
+
+/** Spawns ffmpeg. `done` settles after the process has exited (also after a kill), so temp files can be removed. */
+export function spawnFfmpeg(args: string[], opts: FfmpegOptions): FfmpegProc {
+  if (opts.signal.aborted) {
+    const err = abortError(opts.signal);
+    const child = null as unknown as ChildProcess;
+    const p = Promise.reject(err);
+    p.catch(() => {});
+    return { child, stdin: null as unknown as Writable, done: p };
+  }
+  const child = spawn(FFMPEG_PATH, ['-hide_banner', ...args], {
+    cwd: opts.cwd,
+    windowsHide: true,
+    stdio: ['pipe', opts.stdout ? 'pipe' : 'ignore', 'pipe'],
+  });
+  const out: Buffer[] = [];
+  let tail = '';
+  let partial = '';
+  child.stdout?.on('data', (d: Buffer) => out.push(d));
+  child.stderr!.setEncoding('utf8');
+  child.stderr!.on('data', (d: string) => {
+    tail = (tail + d).slice(-TAIL);
+    if (opts.onStderrLine) {
+      const lines = (partial + d).split(/\r?\n|\r/);
+      partial = lines.pop() ?? '';
+      for (const l of lines) if (l) opts.onStderrLine(l);
+    }
+  });
+  child.stdin!.on('error', () => {}); // EPIPE when ffmpeg exits early; the exit code tells the story
+
+  let aborted: Error | null = null;
+  const onAbort = () => {
+    aborted = abortError(opts.signal);
+    child.kill('SIGKILL');
+  };
+  opts.signal.addEventListener('abort', onAbort, { once: true });
+
+  const done = new Promise<FfmpegResult>((resolve, reject) => {
+    child.on('error', (e) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      reject(TransientError(`ffmpeg failed to start: ${e.message}`));
+    });
+    child.on('close', (code) => {
+      opts.signal.removeEventListener('abort', onAbort);
+      if (partial && opts.onStderrLine) opts.onStderrLine(partial);
+      if (aborted) return reject(aborted);
+      const c = code ?? -1;
+      if ((opts.okCodes ?? [0]).includes(c)) return resolve({ stdout: Buffer.concat(out), stderr: tail, code: c });
+      reject(classify(c, tail));
+    });
+  });
+  done.catch(() => {});
+  return { child, stdin: child.stdin!, done };
+}
+
+/** Runs ffmpeg to completion, optionally writing `input` to stdin. */
+export async function ffmpeg(args: string[], opts: FfmpegOptions & { input?: Buffer }): Promise<FfmpegResult> {
+  const p = spawnFfmpeg(opts.input ? args : ['-nostdin', ...args], opts);
+  if (opts.input && p.stdin) p.stdin.end(opts.input);
+  return p.done;
+}
+
+function classify(code: number, stderr: string): Error {
+  const lines = stderr.trim().split(/\r?\n/).filter((l) => !/^\s*(frame=|size=)/.test(l));
+  const msg = `ffmpeg exited with code ${code}: ${lines.slice(-6).join(' | ').slice(0, 900)}`;
+  if (/Invalid data found|moov atom not found|could not find codec parameters|Invalid PNG|does not contain any stream|Error opening input/i.test(stderr))
+    return PermanentError(msg);
+  return TransientError(msg);
+}
+
+/** Writes `buf` to a child's stdin, waiting for 'drain' (backpressure). Rejects if the stream closes first. */
+export function writeStdin(stdin: Writable, buf: Buffer): Promise<void> {
+  if (stdin.destroyed || stdin.writableEnded) return Promise.reject(TransientError('ffmpeg stdin closed'));
+  if (stdin.write(buf)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      stdin.off('drain', onDrain);
+      stdin.off('close', onClose);
+      stdin.off('error', onClose);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve();
+    };
+    const onClose = () => {
+      cleanup();
+      reject(TransientError('ffmpeg stdin closed'));
+    };
+    stdin.on('drain', onDrain);
+    stdin.on('close', onClose);
+    stdin.on('error', onClose);
+  });
+}
+
+// ---------------- probe ----------------
+
+export interface ProbeInfo {
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  audioSampleRate: number | null;
+}
+
+/** Parses the stream banner `ffmpeg -i <file>` prints. */
+export function parseBanner(s: string): ProbeInfo {
+  const dur = s.match(/Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/);
+  const vLine = s.split(/\r?\n/).find((l) => /Stream #\d+:\d+.*: Video: /.test(l) && !/attached pic/.test(l));
+  const aLine = s.split(/\r?\n/).find((l) => /Stream #\d+:\d+.*: Audio: /.test(l));
+  let width = 0, height = 0, fps = 0, videoCodec: string | null = null;
+  if (vLine) {
+    videoCodec = vLine.match(/Video: ([\w-]+)/)?.[1] ?? null;
+    const size = vLine.match(/, (\d{1,5})x(\d{1,5})[,\s]/);
+    if (size) [width, height] = [+size[1], +size[2]];
+    const f = vLine.match(/, (\d+(?:\.\d+)?)(k?) fps/) ?? vLine.match(/, (\d+(?:\.\d+)?)(k?) tbr/);
+    if (f && videoCodec !== 'png' && videoCodec !== 'mjpeg') fps = +f[1] * (f[2] ? 1000 : 1);
+  }
+  let audioCodec: string | null = null, audioSampleRate: number | null = null;
+  if (aLine) {
+    audioCodec = aLine.match(/Audio: ([\w-]+)/)?.[1] ?? null;
+    const hz = aLine.match(/, (\d+) Hz/);
+    audioSampleRate = hz ? +hz[1] : null;
+  }
+  return {
+    durationMs: dur ? Math.round((+dur[1] * 3600 + +dur[2] * 60 + +dur[3]) * 1000) : 0,
+    width,
+    height,
+    fps: Math.round(fps * 1000) / 1000,
+    videoCodec,
+    audioCodec,
+    audioSampleRate,
+  };
+}
+
+export async function probeFile(file: string, signal: AbortSignal): Promise<ProbeInfo> {
+  const r = await ffmpeg(['-i', file], { signal, okCodes: [0, 1] });
+  if (/Invalid data found|could not find codec|moov atom not found|No such file/i.test(r.stderr) && !/Stream #/.test(r.stderr))
+    throw PermanentError(`Not a readable media file: ${r.stderr.trim().split(/\r?\n/).pop()}`);
+  return parseBanner(r.stderr);
+}
+
+/** Exact number of video frames: one framecrc line per packet (stream copy, no decode). */
+export async function countFrames(file: string, signal: AbortSignal): Promise<number> {
+  const r = await ffmpeg(['-loglevel', 'error', '-i', file, '-map', '0:v:0', '-c', 'copy', '-f', 'framecrc', '-'], { signal, stdout: true });
+  return r.stdout.toString('utf8').split('\n').filter((l) => /^\s*\d+,/.test(l)).length;
+}
+
+export const isPng = (b: Buffer) => b.length > 8 && b.readUInt32BE(0) === 0x89504e47;
+export const isJpeg = (b: Buffer) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8;

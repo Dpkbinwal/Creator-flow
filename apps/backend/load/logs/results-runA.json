@@ -1,0 +1,470 @@
+{
+  "meta": {
+    "started": "2026-11-26T16:38:54.783Z",
+    "prefix": "cfload-c33856",
+    "machine": {
+      "cpu": "11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz × 8 logical",
+      "ramGb": 32,
+      "os": "Windows_NT 10.0.26300",
+      "node": "v24.13.0"
+    },
+    "connections": 20,
+    "seconds": 20,
+    "dataset": {
+      "clients": 6,
+      "projects": 36,
+      "workflow_runs": 28,
+      "workflow_steps": 364,
+      "step_tasks": 168,
+      "step_events": 800,
+      "ai_usage": 444,
+      "media_assets": 104,
+      "media_versions": 54,
+      "approvals": 4,
+      "social_accounts": 2,
+      "posts": 50,
+      "analytics_snapshots": 1142,
+      "alerts": 0,
+      "audit_logs": 111
+    },
+    "runs": "Runs: template `topic`, 15 s, Cheap, real renders at 108×192 (LOCAL_VOICE=sim, simulated AI providers at FAKE_SPEED=1). A keeper loop held 3 runs working the whole time (approving at the gate and starting a new run when one completed): 8 runs started, 6 approved, 5 completed during the test. Max concurrently active steps seen while measuring: image 3, video 3, edit 3, qc 2, approval 1, publish 2, analytics 1, start 2, script 3, story 3, voice 3.",
+    "finished": "2026-11-26T16:48:04.466Z"
+  },
+  "phases": {
+    "idle": [
+      {
+        "endpoint": "/projects",
+        "requests": 4199,
+        "rps": 210,
+        "codes": {
+          "200": 4199
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 90.8,
+        "p95": 140,
+        "p99": 171.2,
+        "max": 204.2,
+        "mean": 95.4,
+        "bytes": 18589,
+        "serial": {
+          "p50": 12.8,
+          "p95": 17.6
+        }
+      },
+      {
+        "endpoint": "/runs?status=active",
+        "requests": 3058,
+        "rps": 152.9,
+        "codes": {
+          "200": 3058
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 111.3,
+        "p95": 228.1,
+        "p99": 629.7,
+        "max": 1280,
+        "mean": 130.8,
+        "bytes": 1126,
+        "serial": {
+          "p50": 16.8,
+          "p95": 20.2
+        }
+      },
+      {
+        "endpoint": "/dashboard",
+        "requests": 563,
+        "rps": 28.2,
+        "codes": {
+          "200": 563
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 692.1,
+        "p95": 942.9,
+        "p99": 1064.4,
+        "max": 1178.4,
+        "mean": 709.7,
+        "bytes": 836,
+        "serial": {
+          "p50": 78.4,
+          "p95": 179
+        }
+      },
+      {
+        "endpoint": "/analytics/summary?range=30",
+        "requests": 481,
+        "rps": 24.1,
+        "codes": {
+          "200": 481
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 756.5,
+        "p95": 1171.2,
+        "p99": 1289,
+        "max": 1360.7,
+        "mean": 804.4,
+        "bytes": 7894,
+        "serial": {
+          "p50": 55.3,
+          "p95": 97.7
+        }
+      },
+      {
+        "endpoint": "/approvals",
+        "requests": 3138,
+        "rps": 156.9,
+        "codes": {
+          "200": 3138
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 121.3,
+        "p95": 176.5,
+        "p99": 221.7,
+        "max": 323.2,
+        "mean": 127.3,
+        "bytes": 2079,
+        "serial": {
+          "p50": 24.5,
+          "p95": 36.1
+        }
+      },
+      {
+        "endpoint": "/posts",
+        "requests": 1752,
+        "rps": 87.6,
+        "codes": {
+          "200": 1752
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 224.9,
+        "p95": 318.6,
+        "p99": 406.3,
+        "max": 438,
+        "mean": 228,
+        "bytes": 48801,
+        "serial": {
+          "p50": 22.9,
+          "p95": 41.2
+        }
+      },
+      {
+        "endpoint": "/media",
+        "requests": 2118,
+        "rps": 105.9,
+        "codes": {
+          "200": 2118
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 181.8,
+        "p95": 271.8,
+        "p99": 352.9,
+        "max": 408.2,
+        "mean": 188.9,
+        "bytes": 16797,
+        "serial": {
+          "p50": 27.5,
+          "p95": 99.2
+        }
+      },
+      {
+        "endpoint": "/ops/summary",
+        "requests": 292,
+        "rps": 14.6,
+        "codes": {
+          "200": 292
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 1206.3,
+        "p95": 2640.9,
+        "p99": 3128.5,
+        "max": 3220.3,
+        "mean": 1339.6,
+        "bytes": 1702,
+        "serial": {
+          "p50": 186.7,
+          "p95": 430.1
+        }
+      }
+    ],
+    "runs": [
+      {
+        "endpoint": "/projects",
+        "requests": 1931,
+        "rps": 96.6,
+        "codes": {
+          "200": 1931
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 193.7,
+        "p95": 310.1,
+        "p99": 465.3,
+        "max": 487.4,
+        "mean": 206.8,
+        "bytes": 20088,
+        "serial": {
+          "p50": 21.6,
+          "p95": 26.1
+        },
+        "activeSteps": [
+          "image:3",
+          "image:3",
+          "image:3",
+          "image:3",
+          "image:3",
+          "image:3",
+          "image:3",
+          "image:2 video:1",
+          "image:2 video:1",
+          "image:1 video:2"
+        ],
+        "working": 3
+      },
+      {
+        "endpoint": "/runs?status=active",
+        "requests": 1695,
+        "rps": 84.8,
+        "codes": {
+          "200": 1695
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 195.1,
+        "p95": 495.8,
+        "p99": 841.3,
+        "max": 990.1,
+        "mean": 236.4,
+        "bytes": 2059,
+        "serial": {
+          "p50": 29.8,
+          "p95": 85.4
+        },
+        "activeSteps": [
+          "video:3",
+          "video:3",
+          "video:3",
+          "edit:1 video:2",
+          "edit:1 video:2",
+          "edit:2 video:1",
+          "edit:2 video:1",
+          "edit:2 video:1",
+          "edit:3",
+          "edit:3"
+        ],
+        "working": 3
+      },
+      {
+        "endpoint": "/dashboard",
+        "requests": 396,
+        "rps": 19.8,
+        "codes": {
+          "200": 396
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 927.4,
+        "p95": 1676.2,
+        "p99": 2017.7,
+        "max": 2164.2,
+        "mean": 1000.5,
+        "bytes": 836,
+        "serial": {
+          "p50": 85.9,
+          "p95": 140.4
+        },
+        "activeSteps": [
+          "edit:3",
+          "edit:3",
+          "edit:3",
+          "edit:3",
+          "edit:3",
+          "edit:3",
+          "edit:3",
+          "edit:2 qc:1",
+          "edit:2 qc:1",
+          "edit:1 qc:2"
+        ],
+        "working": 3
+      },
+      {
+        "endpoint": "/analytics/summary?range=30",
+        "requests": 460,
+        "rps": 23,
+        "codes": {
+          "200": 460
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 866.5,
+        "p95": 1120.2,
+        "p99": 1230.7,
+        "max": 1268.3,
+        "mean": 860.2,
+        "bytes": 7894,
+        "serial": {
+          "p50": 97.4,
+          "p95": 148
+        },
+        "activeSteps": [
+          "approval:1 publish:2",
+          "analytics:1 approval:1 publish:1",
+          "analytics:1 approval:1 publish:1",
+          "publish:1 start:1"
+        ],
+        "working": 2
+      },
+      {
+        "endpoint": "/approvals",
+        "requests": 2356,
+        "rps": 117.8,
+        "codes": {
+          "200": 2356
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 145.6,
+        "p95": 310.3,
+        "p99": 575.5,
+        "max": 771.7,
+        "mean": 168.3,
+        "bytes": 2079,
+        "serial": {
+          "p50": 19.9,
+          "p95": 32.7
+        },
+        "activeSteps": [
+          "script:3",
+          "script:3",
+          "script:2 story:1",
+          "story:3",
+          "story:2 voice:1",
+          "story:2 voice:1",
+          "voice:3",
+          "voice:3",
+          "image:1 voice:2",
+          "image:1 voice:2"
+        ],
+        "working": 3
+      },
+      {
+        "endpoint": "/posts",
+        "requests": 1215,
+        "rps": 60.8,
+        "codes": {
+          "200": 1215
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 308.6,
+        "p95": 496.6,
+        "p99": 570.9,
+        "max": 635,
+        "mean": 326.6,
+        "bytes": 48801,
+        "serial": {
+          "p50": 46.1,
+          "p95": 120.4
+        },
+        "activeSteps": [
+          "image:3",
+          "image:3",
+          "image:2 video:1",
+          "image:2 video:1",
+          "image:2 video:1",
+          "image:2 video:1",
+          "image:1 video:2",
+          "image:1 video:2",
+          "image:1 video:2"
+        ],
+        "working": 3
+      },
+      {
+        "endpoint": "/media",
+        "requests": 910,
+        "rps": 45.5,
+        "codes": {
+          "200": 910
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 321.3,
+        "p95": 1088.5,
+        "p99": 1628.5,
+        "max": 1700.3,
+        "mean": 418.5,
+        "bytes": 16939,
+        "serial": {
+          "p50": 27.9,
+          "p95": 219.2
+        },
+        "activeSteps": [
+          "edit:1 video:2",
+          "edit:1 video:2",
+          "edit:1 video:2",
+          "edit:1 video:2",
+          "edit:1 video:2",
+          "edit:1 video:2",
+          "edit:2 video:1",
+          "edit:2 video:1",
+          "edit:2 video:1",
+          "edit:2 video:1"
+        ],
+        "working": 3
+      },
+      {
+        "endpoint": "/ops/summary",
+        "requests": 280,
+        "rps": 14,
+        "codes": {
+          "200": 280
+        },
+        "errors": 0,
+        "timeouts": 0,
+        "non2xx": 0,
+        "p50": 1269.2,
+        "p95": 2217.1,
+        "p99": 3247.4,
+        "max": 3270.8,
+        "mean": 1382.9,
+        "bytes": 1702,
+        "serial": {
+          "p50": 264.1,
+          "p95": 1469.3
+        },
+        "activeSteps": [
+          "edit:2 qc:1",
+          "edit:2 qc:1",
+          "approval:1 edit:2",
+          "edit:1 publish:1 qc:1",
+          "analytics:1 approval:1 edit:1",
+          "edit:1 publish:1 start:1",
+          "qc:1 script:1 start:1",
+          "publish:1 script:2"
+        ],
+        "working": 2
+      }
+    ]
+  }
+}

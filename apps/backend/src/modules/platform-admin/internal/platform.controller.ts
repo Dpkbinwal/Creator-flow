@@ -1,0 +1,197 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import {
+  CreateTenantBody,
+  ImpersonateBody,
+  PlatformAuditQuery,
+  PlatformRunsQuery,
+  PlatformUsageQuery,
+  PlatformUsersQuery,
+  PlatformWorkspacesQuery,
+  SuspendBody,
+  TotpCodeBody,
+  UpdatePlatformUserBody,
+  UpdateTenantBody,
+} from '@cf/shared';
+import { Errors } from '../../../platform/errors';
+import { parse } from '../../../platform/http';
+import { PrismaService } from '../../../platform/platform.module';
+import {
+  AllowNoWorkspace,
+  AuthService,
+  cookieOpts,
+  CurrentAuth,
+  MfaExempt,
+  PlatformAdmin,
+  ReadOnlyAllowed,
+  SESSION_COOKIE,
+  SessionsService,
+  type AuthContext,
+} from '../../auth/public';
+import { MessagesService } from '../../notifications/public';
+import { PlatformAdminService } from './platform-admin.service';
+import { PlatformReadService } from './platform-read.service';
+
+/** While a platform admin is in a support view, their own session token waits here (HttpOnly) to be restored. */
+const ADMIN_COOKIE = 'cf_session_admin';
+
+/** Admin Panel API (ADR-010). Reads: support + superadmin. Changes: superadmin. All need TOTP unless exempt. */
+@Controller('platform')
+@PlatformAdmin()
+export class PlatformController {
+  constructor(
+    private readonly read: PlatformReadService,
+    private readonly admin: PlatformAdminService,
+    private readonly messages: MessagesService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  // ── two-factor (reachable before the TOTP check) ──
+  @Get('mfa')
+  @MfaExempt()
+  mfa(@CurrentAuth() a: AuthContext) { return this.admin.mfaStatus(a); }
+
+  @Post('mfa/setup')
+  @MfaExempt()
+  @HttpCode(200)
+  async mfaSetup(@CurrentAuth() a: AuthContext) {
+    const u = await this.prisma.user.findUniqueOrThrow({ where: { id: a.userId }, select: { email: true } });
+    return this.admin.mfaSetup(a, u.email);
+  }
+
+  @Post('mfa/verify')
+  @MfaExempt()
+  @HttpCode(200)
+  mfaVerify(@CurrentAuth() a: AuthContext, @Body() body: unknown) { return this.admin.mfaVerify(a, parse(TotpCodeBody, body).code); }
+
+  // ── reads ──
+  @Get('overview')
+  overview() { return this.read.overview(); }
+
+  @Get('workspaces')
+  workspaces(@Query() q: unknown) { return this.read.workspaces(parse(PlatformWorkspacesQuery, q)); }
+
+  @Get('workspaces/:id')
+  workspace(@Param('id', ParseUUIDPipe) id: string) { return this.read.workspace(id); }
+
+  @Get('users')
+  users(@Query() q: unknown) { return this.read.users(parse(PlatformUsersQuery, q)); }
+
+  @Get('users/:id')
+  user(@Param('id', ParseUUIDPipe) id: string) { return this.read.user(id); }
+
+  @Get('runs')
+  runs(@Query() q: unknown) { return this.read.runs(parse(PlatformRunsQuery, q)); }
+
+  @Get('usage')
+  usage(@Query() q: unknown) { return this.read.usage(parse(PlatformUsageQuery, q)); }
+
+  @Get('billing')
+  billing() { return this.read.billing(); }
+
+  @Get('audit')
+  audit(@Query() q: unknown) { return this.read.audit(parse(PlatformAuditQuery, q)); }
+
+  @Get('audit/export.csv')
+  async auditCsv(@Query() q: unknown, @Res() res: Response) {
+    const body = await this.read.auditCsv(parse(PlatformAuditQuery, q));
+    res.type('text/csv').set('Content-Disposition', `attachment; filename="creatorflow-platform-audit-${new Date().toISOString().slice(0, 10)}.csv"`).send(body);
+  }
+
+  @Get('alerts')
+  alerts() { return this.read.systemAlerts(); }
+
+  /** Messages that belong to no workspace (sign-up verification, password resets); tokens are already redacted. */
+  @Get('messages')
+  messagesList(@Query('limit') limit?: string) { return this.messages.list(null, Math.min(200, Math.max(1, Number(limit) || 50))); }
+
+  // ── tenant changes (superadmin) ──
+  @Post('workspaces')
+  @PlatformAdmin('superadmin')
+  createTenant(@CurrentAuth() a: AuthContext, @Body() body: unknown) { return this.admin.createTenant(a, parse(CreateTenantBody, body)); }
+
+  @Patch('workspaces/:id')
+  @PlatformAdmin('superadmin')
+  updateTenant(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) { return this.admin.updateTenant(a, id, parse(UpdateTenantBody, body)); }
+
+  @Post('workspaces/:id/suspend')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  suspend(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) { return this.admin.suspend(a, id, parse(SuspendBody, body).reason); }
+
+  @Post('workspaces/:id/reactivate')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  reactivate(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.admin.reactivate(a, id); }
+
+  @Delete('workspaces/:id')
+  @PlatformAdmin('superadmin')
+  remove(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) { return this.admin.remove(a, id, parse(SuspendBody, body).reason); }
+
+  // ── user changes (superadmin) ──
+  @Post('users/:id/ban')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  ban(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.admin.ban(a, id, true); }
+
+  @Post('users/:id/unban')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  unban(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.admin.ban(a, id, false); }
+
+  @Post('users/:id/revoke-sessions')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  revokeSessions(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.admin.revokeSessions(a, id); }
+
+  @Post('users/:id/send-reset')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  sendReset(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.admin.sendReset(a, id); }
+
+  @Post('users/:id/reset-totp')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  resetTotp(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.admin.resetTotp(a, id); }
+
+  @Patch('users/:id')
+  @PlatformAdmin('superadmin')
+  setRole(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) { return this.admin.setPlatformRole(a, id, parse(UpdatePlatformUserBody, body).platformRole); }
+
+  // ── support view ──
+  /** Starts a read-only support view of the workspace: swaps the session cookie, parking the admin's own one. */
+  @Post('workspaces/:id/impersonate')
+  @HttpCode(200)
+  async impersonate(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const { reason } = parse(ImpersonateBody, body);
+    const { token, csrfToken } = await this.admin.impersonate(a, id, reason, req.header('user-agent') ?? null);
+    res.cookie(ADMIN_COOKIE, req.cookies?.[SESSION_COOKIE], { ...cookieOpts, maxAge: SessionsService.TTL_MS });
+    res.cookie(SESSION_COOKIE, token, { ...cookieOpts, maxAge: 30 * 60 * 1000 });
+    return { csrfToken, workspaceId: id };
+  }
+}
+
+/** Ending a support view runs INSIDE the support session (not a platform route, which support sessions cannot use). */
+@Controller('platform/impersonation')
+export class ImpersonationController {
+  constructor(
+    private readonly admin: PlatformAdminService,
+    private readonly sessions: SessionsService,
+    private readonly auth: AuthService,
+  ) {}
+
+  @Post('end')
+  @AllowNoWorkspace()
+  @ReadOnlyAllowed()
+  @HttpCode(200)
+  async end(@CurrentAuth() a: AuthContext, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    await this.admin.endImpersonation(a);
+    res.clearCookie(SESSION_COOKIE, cookieOpts);
+    const parked = req.cookies?.[ADMIN_COOKIE] as string | undefined;
+    res.clearCookie(ADMIN_COOKIE, cookieOpts);
+    const own = await this.sessions.resolve(parked).catch(() => null);
+    if (!own || own.userId !== a.userId || own.impersonatorUserId) throw Errors.unauthenticated('Support view ended. Sign in again.');
+    res.cookie(SESSION_COOKIE, parked, { ...cookieOpts, maxAge: SessionsService.TTL_MS });
+    return this.auth.profileFor(own.userId, own.workspaceId, own.csrfToken);
+  }
+}

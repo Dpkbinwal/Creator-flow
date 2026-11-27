@@ -1,0 +1,281 @@
+// Render engine (Phase 5; docs/07 §8–9, spike S2). Heavy jobs (Chromium renders, FFmpeg encodes) go through one
+// FIFO semaphore (RENDER_CONCURRENCY) so parallel scene tasks cannot overload the laptop; every method honours its
+// AbortSignal by killing its Chromium context / FFmpeg children and rejecting with the signal's reason.
+import { Inject, Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { promises as fsp } from 'fs';
+import * as path from 'path';
+import { BadOutputError, PermanentError, TransientError } from '@cf/shared';
+import { config, renderWorkDir } from '../../../platform/config';
+import { diskInfo, purgeTemp } from '../../../platform/disk';
+import { logger } from '../../../platform/logger';
+import { analyzeFile } from './analyze';
+import { assemble as assembleVideo } from './assemble';
+import { BrowserPool, LoadTimeout } from './browser';
+import { captionsAss as buildCaptions } from './captions';
+import { ffmpeg, isJpeg, isPng, probeFile } from './ffmpeg';
+import { renderMotion as renderMotionFrames, validateMotion as validateMotionPage } from './motion';
+import { cinematicFilter, frameCount, kenBurnsFilter } from './motion-still';
+import { stillImageHtml } from './still-image';
+import type { Analysis, MotionCheck, Palette, Probe, WordTiming } from './types';
+import { abortError, assertDims, JobScope, makeTempDir, raceAbort, safeKey, Semaphore } from './util';
+
+export interface RenderOptions {
+  workDir: string;
+  concurrency: number;
+  motionPages: number;
+  validateTimeoutMs: number;
+  renderTimeoutMs: number;
+  checkpointTtlH: number;
+}
+export const RENDER_OPTIONS = Symbol('RENDER_OPTIONS');
+
+@Injectable()
+export class RenderService implements OnModuleInit, OnModuleDestroy {
+  private readonly opts: RenderOptions;
+  private readonly pool = new BrowserPool();
+  private readonly sem: Semaphore;
+  private readonly shutdown = new AbortController();
+
+  constructor(@Optional() @Inject(RENDER_OPTIONS) overrides?: Partial<RenderOptions>) {
+    this.opts = {
+      workDir: renderWorkDir,
+      concurrency: config.RENDER_CONCURRENCY,
+      motionPages: config.RENDER_MOTION_PAGES,
+      validateTimeoutMs: config.MOTION_VALIDATE_TIMEOUT_MS,
+      renderTimeoutMs: config.MOTION_RENDER_TIMEOUT_MS,
+      checkpointTtlH: config.RENDER_CHECKPOINT_TTL_H,
+      ...(overrides ?? {}),
+    };
+    this.sem = new Semaphore(this.opts.concurrency);
+  }
+
+  /** Jobs running / queued on the heavy-job semaphore (for health and tests). */
+  get load(): { running: number; waiting: number } {
+    return { running: this.sem.running, waiting: this.sem.waiting };
+  }
+
+  async onModuleInit(): Promise<void> {
+    await this.sweep().catch((e: Error) => logger.warn({ err: e.message }, 'render: checkpoint sweep failed'));
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.shutdown.abort(TransientError('Render engine shutting down'));
+    await this.pool.close();
+  }
+
+  // ---------------- Motion HTML ----------------
+
+  /** Contract checks in a locked-down Chromium (no network, deterministic clock/random, ≤ timeoutMs incl. an infinite-loop kill). */
+  async validateMotion(html: string, opts: { width: number; height: number; timeoutMs?: number }, signal: AbortSignal): Promise<MotionCheck> {
+    assertDims(opts.width, opts.height);
+    const timeoutMs = opts.timeoutMs ?? this.opts.validateTimeoutMs;
+    return this.heavy(signal, timeoutMs + 10_000, () => TransientError('Motion validation hung past its limit'), (scope) =>
+      validateMotionPage(this.pool, html, { width: opts.width, height: opts.height, timeoutMs }, scope),
+    );
+  }
+
+  /** Deterministic frame render → H.264 MP4 (no audio), checkpointed in 150-frame segments under RENDER_WORK_DIR/<checkpointKey>/. */
+  async renderMotion(
+    html: string,
+    opts: { width: number; height: number; fps: number; durationS: number; checkpointKey: string; frameHashes?: boolean },
+    signal: AbortSignal,
+  ): Promise<{ mp4: Buffer; frames: number; resumedFromSegment: number; frameHashes?: string[] }> {
+    assertDims(opts.width, opts.height, opts.fps);
+    if (!(opts.durationS > 0 && opts.durationS <= 600)) throw PermanentError(`durationS must be in (0, 600] (got ${opts.durationS})`);
+    if (!opts.checkpointKey) throw PermanentError('checkpointKey is required');
+    const dir = path.join(this.opts.workDir, this.checkpointDirName(opts.checkpointKey));
+    return this.heavy(
+      signal,
+      this.opts.renderTimeoutMs,
+      () => TransientError(`Motion render exceeded ${Math.round(this.opts.renderTimeoutMs / 1000)} s (finished segments are kept; a retry resumes)`),
+      (scope) =>
+        renderMotionFrames(
+          this.pool,
+          html,
+          { width: opts.width, height: opts.height, fps: opts.fps, durationS: opts.durationS, dir, pages: this.opts.motionPages, frameHashes: !!opts.frameHashes },
+          scope,
+        ),
+    );
+  }
+
+  // ---------------- stills and still motion ----------------
+
+  /** Simulated image-provider art from the prompt (gradients, shapes, subject glyph, small caption). Deterministic. PNG. */
+  async stillImage(
+    input: { prompt: string; caption: string; palette: Palette; sceneNo: number; seed: string; width: number; height: number },
+    signal: AbortSignal,
+  ): Promise<Buffer> {
+    assertDims(input.width, input.height);
+    return this.heavy(signal, 60_000, () => TransientError('Still image render timed out'), async (scope) => {
+      const html = stillImageHtml(input);
+      const sb = await raceAbort(this.pool.load(html, input.width, input.height, 20_000, scope.signal), scope.signal).catch((e: Error) => {
+        throw e instanceof LoadTimeout ? TransientError(e.message) : e;
+      });
+      const unhook = scope.onAbort(() => sb.close());
+      try {
+        await raceAbort(sb.page.evaluate('document.fonts ? document.fonts.ready.then(() => true) : true'), scope.signal);
+        const png = await raceAbort(sb.page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide' }), scope.signal);
+        return Buffer.from(png);
+      } finally {
+        unhook();
+        await sb.close();
+      }
+    });
+  }
+
+  /** Cheap mode: Ken Burns move over a still → MP4 (no audio), exactly durationMs ±1 frame (FR-VID-02). */
+  async kenBurns(
+    png: Buffer,
+    opts: { durationMs: number; width: number; height: number; fps: number; movement: string; seed: string },
+    signal: AbortSignal,
+  ): Promise<Buffer> {
+    assertDims(opts.width, opts.height, opts.fps);
+    const frames = this.clipFrames(opts.durationMs, opts.fps);
+    return this.stillToClip(png, opts.fps, frames, kenBurnsFilter({ ...opts, frames }), signal);
+  }
+
+  /** Premium stand-in: a cinematic move (dolly/truck/crane with keystone) + grade from the still. Same duration contract. */
+  async simulatedVideoClip(png: Buffer, opts: { durationMs: number; width: number; height: number; fps: number; seed: string }, signal: AbortSignal): Promise<Buffer> {
+    assertDims(opts.width, opts.height, opts.fps);
+    const frames = this.clipFrames(opts.durationMs, opts.fps);
+    return this.stillToClip(png, opts.fps, frames, cinematicFilter({ ...opts, frames }), signal);
+  }
+
+  // ---------------- captions and assembly ----------------
+
+  /** ASS subtitles from word timings: short phrases, big bold text with outline, inside the platform safe area. */
+  captionsAss(input: { words: WordTiming[]; width: number; height: number; durationMs?: number; primary?: string; outline?: string; font?: string; maxCharsPerLine?: number }): string {
+    return buildCaptions(input);
+  }
+
+  /** Final assembly (docs/07 §9). Output duration = voice duration. */
+  async assemble(
+    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; music?: 'ambient' | null; width: number; height: number; fps: number },
+    signal: AbortSignal,
+  ): Promise<{ mp4: Buffer; durationMs: number }> {
+    assertDims(input.width, input.height, input.fps);
+    return this.heavy(signal, 15 * 60_000, () => TransientError('Final assembly timed out'), (scope) => assembleVideo(input, this.opts.workDir, scope));
+  }
+
+  // ---------------- inspection ----------------
+
+  async probe(file: Buffer): Promise<Probe> {
+    return this.withTempFile(file, 'probe', async (f) => ({ ...(await probeFile(f, this.shutdown.signal)), sizeBytes: file.length }));
+  }
+
+  /** Integrated loudness / true peak, black, silence (≥ 1.5 s at -45 dB), frozen (≥ 2 s). */
+  async analyze(mp4: Buffer, signal: AbortSignal): Promise<Analysis> {
+    return this.heavy(signal, 10 * 60_000, () => TransientError('Analysis timed out'), (scope) =>
+      this.withTempFile(mp4, 'media', async (f) => analyzeFile(f, await probeFile(f, scope.signal), scope.signal)),
+    );
+  }
+
+  /** JPEG frame at atMs (for thumbnails), scaled to maxWidth. Works for MP4 and PNG/JPEG inputs. */
+  async thumbnail(file: Buffer, opts: { atMs?: number; maxWidth?: number }): Promise<Buffer> {
+    const maxW = Math.max(16, Math.round(opts.maxWidth ?? 540));
+    const still = isPng(file) || isJpeg(file);
+    return this.withTempFile(file, still ? 'image' : 'media', async (f) => {
+      const grab = async (atMs: number | null) => {
+        const r = await ffmpeg(
+          [
+            ...(atMs !== null && !still ? ['-ss', (atMs / 1000).toFixed(3)] : []),
+            '-loglevel', 'error', '-i', f, '-frames:v', '1',
+            '-vf', `scale='min(iw,${maxW})':-2:flags=lanczos,format=yuvj420p`, '-q:v', '3', '-f', 'image2pipe', '-c:v', 'mjpeg', '-',
+          ],
+          { signal: this.shutdown.signal, stdout: true },
+        );
+        return r.stdout;
+      };
+      let jpg = await grab(Math.max(0, opts.atMs ?? 0));
+      if (!jpg.length && !still) jpg = await grab(null); // past the end: fall back to the first frame
+      if (!jpg.length) throw BadOutputError('Could not extract a frame for the thumbnail');
+      return jpg;
+    });
+  }
+
+  // ---------------- internals ----------------
+
+  private clipFrames(durationMs: number, fps: number): number {
+    if (!(durationMs > 0 && durationMs <= 10 * 60_000)) throw PermanentError(`durationMs must be in (0, 600000] (got ${durationMs})`);
+    return frameCount(durationMs, fps);
+  }
+
+  private async stillToClip(png: Buffer, fps: number, frames: number, filter: string, signal: AbortSignal): Promise<Buffer> {
+    if (!isPng(png) && !isJpeg(png)) throw PermanentError('The still must be a PNG or JPEG');
+    return this.heavy(signal, Math.max(120_000, frames * 1000), () => TransientError('Clip encode timed out'), async (scope) => {
+      const tmp = await makeTempDir(this.opts.workDir);
+      try {
+        const still = path.join(tmp.dir, isPng(png) ? 'still.png' : 'still.jpg');
+        await fsp.writeFile(still, png);
+        await ffmpeg(
+          ['-y', '-loglevel', 'error', '-loop', '1', '-framerate', String(fps), '-i', still, '-vf', filter, '-frames:v', String(frames),
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(fps), '-g', String(fps * 2),
+            '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', 'clip.mp4'],
+          { signal: scope.signal, cwd: tmp.dir },
+        );
+        return await fsp.readFile(path.join(tmp.dir, 'clip.mp4'));
+      } finally {
+        await tmp.cleanup();
+      }
+    });
+  }
+
+  /**
+   * Runs a heavy job: waits for a semaphore slot (abortable), then runs `fn` in a JobScope linked to the caller's
+   * signal and the module shutdown, with a hard deadline that starts once the slot is acquired.
+   */
+  private async heavy<T>(signal: AbortSignal, timeoutMs: number, onTimeout: () => Error, fn: (scope: JobScope) => Promise<T>): Promise<T> {
+    // CH-13: refuse new renders when the disk is almost full (retryable, so the step resumes once space is freed).
+    const disk = await diskInfo(this.opts.workDir).catch(() => null);
+    if (disk?.rendersPaused) {
+      await purgeTemp(this.opts.workDir).catch(() => 0);
+      throw TransientError(`Disk almost full (${disk.freePct}% free, minimum ${config.DISK_MIN_FREE_PCT}%): new renders are paused. Free some space; the step retries.`, 60_000);
+    }
+    const scope = new JobScope([signal, this.shutdown.signal]);
+    let release: (() => void) | null = null;
+    try {
+      release = await this.sem.acquire(scope.signal);
+      scope.deadline(timeoutMs, onTimeout);
+      const result = await fn(scope);
+      if (scope.signal.aborted) throw abortError(scope.signal);
+      return result;
+    } catch (e) {
+      if (scope.signal.aborted) throw abortError(scope.signal);
+      throw e;
+    } finally {
+      scope.dispose();
+      release?.();
+    }
+  }
+
+  private async withTempFile<T>(buf: Buffer, name: string, fn: (file: string) => Promise<T>): Promise<T> {
+    const tmp = await makeTempDir(this.opts.workDir);
+    try {
+      const f = path.join(tmp.dir, name);
+      await fsp.writeFile(f, buf);
+      return await fn(f);
+    } finally {
+      await tmp.cleanup();
+    }
+  }
+
+  private checkpointDirName(key: string): string {
+    const k = safeKey(key);
+    return k === 'tmp' ? safeKey(`${key}#`) : k;
+  }
+
+  /** Removes abandoned Motion checkpoints and temp dirs older than RENDER_CHECKPOINT_TTL_H. */
+  private async sweep(): Promise<void> {
+    const cutoff = Date.now() - this.opts.checkpointTtlH * 3_600_000;
+    const root = this.opts.workDir;
+    const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      const dirs = e.name === 'tmp' ? (await fsp.readdir(path.join(root, 'tmp')).catch(() => [])).map((d) => path.join(root, 'tmp', d)) : [path.join(root, e.name)];
+      for (const d of dirs) {
+        const st = await fsp.stat(d).catch(() => null);
+        if (st && st.mtimeMs < cutoff) await fsp.rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
+      }
+    }
+  }
+}

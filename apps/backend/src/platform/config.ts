@@ -1,0 +1,171 @@
+import * as path from 'path';
+import * as dotenv from 'dotenv';
+import { z } from 'zod';
+import { ROLES } from '@cf/shared';
+
+// Load the monorepo-root .env, then validate. The process refuses to start on bad config.
+// Variables already set in the environment (e.g. by tests) win over .env.
+dotenv.config({ path: path.resolve(__dirname, '../../../../.env') });
+
+const emptyToUndefined = (v: unknown) => (v === '' ? undefined : v);
+
+const schema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  ROLE: z.enum(ROLES).default('all'),
+  PORT: z.coerce.number().default(4000),
+  DATABASE_URL: z.string().url(),
+  REDIS_URL: z.string().url(),
+  ENCRYPTION_KEY: z
+    .string()
+    .refine((v) => Buffer.from(v, 'base64').length === 32, 'ENCRYPTION_KEY must be 32 random bytes, base64-encoded'),
+  COOKIE_SECURE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
+  SESSION_TTL_DAYS: z.coerce.number().positive().default(7),
+  LOGIN_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(20),
+  LOCKOUT_THRESHOLD: z.coerce.number().int().positive().default(5),
+  LOCKOUT_MINUTES: z.coerce.number().positive().default(15),
+  SENTRY_DSN: z.preprocess(emptyToUndefined, z.string().url().optional()),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+
+  // ---------- orchestration (docs/06 §5–6, docs/07 §3–4, §6) ----------
+  QUEUE_PREFIX: z.string().regex(/^[\w-]+$/).default('cf'), // isolates queues/channels per env (tests use their own)
+  WORKER_LOCK_MS: z.coerce.number().int().positive().default(60_000),
+  WORKER_STALLED_MS: z.coerce.number().int().positive().default(30_000),
+  ORCH_CONCURRENCY: z.coerce.number().int().positive().default(10),
+  AI_CLOUD_CONCURRENCY: z.coerce.number().int().positive().default(5),
+  RELAY_MS: z.coerce.number().int().positive().default(1_000),
+  RECONCILE_MS: z.coerce.number().int().positive().default(60_000),
+  RECONCILE_GRACE_MS: z.coerce.number().int().nonnegative().default(10_000),
+  BACKOFF_SCALE: z.coerce.number().positive().default(1), // scales the 10s/30s/2m/10m/30m retry schedule
+  STEP_TIMEOUT_SCALE: z.coerce.number().positive().default(1), // scales per-step timeouts
+  FAKE_SPEED: z.coerce.number().positive().default(1), // multiplier on fake provider durations
+  WEB_ORIGINS: z.string().default('http://localhost:3000'), // allowed Origin for the WebSocket (CSWSH guard)
+  WEB_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().url().optional()), // base URL in client review links; default: first WEB_ORIGINS entry
+  REVIEW_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(60), // per review token (docs/09 §6)
+  REVIEW_BAD_TOKENS_PER_MIN: z.coerce.number().int().positive().default(20), // invalid review tokens per IP per minute before 429
+  PUBLISH_SIMULATE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()), // simulated platforms + OAuth; default on, except NODE_ENV=production
+  BILLING_SIMULATE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()), // simulated checkout + test cards; default on, except NODE_ENV=production
+  FAIR_DELAY_MS: z.coerce.number().int().positive().default(3_000), // a step over the workspace's concurrent-run cap waits this long
+  LIFECYCLE_TICK_MS: z.coerce.number().int().positive().default(3_600_000), // onboarding + lifecycle emails (welcome, nudges, trial, payment, digest)
+  // Real payments: Razorpay Payment Links (India). Unset keys = simulated payments (BILLING_SIMULATE).
+  RAZORPAY_KEY_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  RAZORPAY_KEY_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
+  RAZORPAY_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
+  RAZORPAY_CURRENCY: z.enum(['INR', 'USD']).default('INR'), // USD needs Razorpay international payments enabled
+  RAZORPAY_FX_INR_PER_USD: z.coerce.number().positive().optional(), // required for INR: plans are priced in USD
+  RAZORPAY_API_URL: z.string().url().default('https://api.razorpay.com'),
+  BILLING_TICK_MS: z.coerce.number().int().positive().default(60_000), // renewals + plan-limit checks
+  PUBLISH_TICK_MS: z.coerce.number().int().positive().default(2000), // publish scheduler / claim loop
+  PUBLISH_LEASE_MS: z.coerce.number().int().positive().default(120_000), // a crashed worker's post is recovered after this
+  PUBLISH_POLL_MS: z.coerce.number().int().positive().default(3000), // wait between platform processing checks
+  PUBLISH_BACKOFF_MS: z.coerce.number().int().positive().default(15_000), // base retry delay for transient platform errors
+  PUBLISH_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  // Phase 9: alerts, notifications, disk, backups (docs/15)
+  EMAIL_FROM: z.string().default('CreatorFlow <alerts@creatorflow.local>'),
+  RESEND_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()), // real email via Resend's HTTP API; unset = simulated (recorded in Ops → Messages)
+  META_APP_SECRET: z.preprocess(emptyToUndefined, z.string().optional()), // verifies Meta's data deletion callback; unset + simulation = sim secret
+  ANTHROPIC_BASE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()), // a proxy / gateway in front of the Claude API (tests point it at a local fake)
+  // In-app assistant (Phase F5). The PLATFORM pays: this key is CreatorFlow's own, never a workspace's. Unset = the
+  // built-in troubleshooter answers (no AI cost). ASSISTANT_MODEL must be a Claude model id.
+  ASSISTANT_ANTHROPIC_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  ASSISTANT_MODEL: z.string().default('claude-haiku-5-5'),
+  TELEGRAM_BOT_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()), // real Telegram alerts; unset = simulated
+  ALERT_SCAN_MS: z.coerce.number().int().positive().default(60_000), // alert rules evaluation
+  ALERT_DELIVER_MS: z.coerce.number().int().positive().default(15_000), // email / Telegram delivery of new alerts
+  QUEUE_BACKLOG_MIN: z.coerce.number().int().positive().default(15),
+  CIRCUIT_ALERT_MIN: z.coerce.number().int().positive().default(5),
+  DISK_MIN_FREE_PCT: z.coerce.number().min(0).max(100).default(5), // below this, new renders are refused and temp files purged (CH-13)
+  DISK_ALERT_PCT: z.coerce.number().min(0).max(100).default(10),
+  DISK_FREE_OVERRIDE_PCT: z.preprocess(emptyToUndefined, z.coerce.number().min(0).max(100).optional()), // chaos tests only: pretend the disk is this full
+  BACKUP_BUCKET: z.string().default('backups'),
+  BACKUP_HOUR: z.coerce.number().int().min(0).max(23).default(2), // nightly, local time
+  BACKUP_PG_MODE: z.enum(['docker', 'local']).default('docker'), // run pg_dump/pg_restore inside the Postgres container, or from PATH
+  BACKUP_DOCKER_CONTAINER: z.string().default('creatorflow-app-postgres-1'),
+  BACKUP_TICK_MS: z.coerce.number().int().positive().default(600_000),
+  APPROVAL_REMINDER_TICK_MS: z.coerce.number().int().positive().default(3_600_000), // FR-APR-07 reminder check
+  DB_POOL_SIZE: z.coerce.number().int().min(2).max(100).default(20), // Prisma connection pool
+  ANALYTICS_TICK_MS: z.coerce.number().int().positive().default(600_000), // how often the daily-pull catch-up runs
+  ALLOW_INTERNAL_APPROVAL: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
+  // AI gateway (Phase 3). Simulation: every provider is simulated and a provider without a stored key uses an
+  // automatic dummy key. Set AI_SIMULATE=false once real keys and live adapters are in place.
+  AI_SIMULATE: z.enum(['true', 'false']).default('true'),
+  LOCAL_GPU: z.enum(['true', 'false']).default('false'), // S1: this laptop has no NVIDIA GPU
+  BREAKER_THRESHOLD: z.coerce.number().int().positive().default(5), // failures …
+  BREAKER_WINDOW_MS: z.coerce.number().int().positive().default(120_000), // … within this window open the circuit
+  BREAKER_COOLDOWN_MS: z.coerce.number().int().positive().default(60_000), // then one probe is allowed (half-open)
+  HOLD_TTL_MS: z.coerce.number().int().positive().default(3_600_000), // a budget hold older than this, with nothing running, is released
+
+  // ---------- media storage (Phase 4; docs/07, docs/08 media_assets, docs/11 signed URLs) ----------
+  // S3-compatible object storage (RustFS locally, Cloudflare R2 later). Defaults match docker-compose.yml.
+  S3_ENDPOINT: z.string().url().default('http://localhost:9000'),
+  S3_PUBLIC_ENDPOINT: z.preprocess(emptyToUndefined, z.string().url().optional()), // host the browser uses, if different
+  S3_REGION: z.string().default('us-east-1'),
+  S3_ACCESS_KEY: z.string().min(1).default('creatorflow'),
+  S3_SECRET_KEY: z.string().min(1).default('creatorflow-secret'),
+  S3_BUCKET: z.string().min(3).default('media'),
+  S3_FORCE_PATH_STYLE: z.enum(['true', 'false']).default('true'), // RustFS/MinIO need path-style addressing
+  MEDIA_URL_TTL_S: z.coerce.number().int().positive().max(3600).default(300), // signed URL lifetime (docs/11)
+  // ---------- local voice engines (Phase 4; spike S6) ----------
+  LOCAL_VOICE: z.enum(['real', 'sim']).default('real'), // real = Kokoro TTS + Whisper timings on CPU; sim = instant tones
+  HF_CACHE_DIR: z.preprocess(emptyToUndefined, z.string().optional()), // model cache; default <repo>/.cache/hf
+
+  // ---------- render engine (Phase 5; docs/07 §8–9, spike S2) ----------
+  RENDER_WORK_DIR: z.preprocess(emptyToUndefined, z.string().optional()), // temp files + motion checkpoints; default <repo>/.cache/render
+  RENDER_CONCURRENCY: z.coerce.number().int().positive().default(2), // heavy jobs (Chromium renders, FFmpeg encodes) at once
+  RENDER_MOTION_PAGES: z.coerce.number().int().positive().max(8).default(3), // parallel Chromium pages inside one Motion render
+  MOTION_VALIDATE_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000), // contract check, incl. infinite-loop kill
+  MOTION_RENDER_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000), // per-scene render (docs/07 §8.4: 5 min)
+  RENDER_CHECKPOINT_TTL_H: z.coerce.number().positive().default(24), // abandoned Motion checkpoints older than this are swept
+  RENDER_WIDTH: z.coerce.number().int().positive().default(1080), // output format used by the pipeline (tests shrink it)
+  RENDER_HEIGHT: z.coerce.number().int().positive().default(1920),
+  RENDER_FPS: z.coerce.number().int().positive().default(30),
+  RENDER_TIMEOUT_FLOOR_MS: z.coerce.number().int().nonnegative().default(0), // minimum watchdog for render-heavy steps
+  // Real YouTube publishing (Google OAuth client with the YouTube Data API v3 enabled). Unset = YouTube stays simulated.
+  YOUTUBE_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  YOUTUBE_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
+  // Uploads per day the Google project's quota allows (10,000 units / 1,600 per upload = 6 by default; raise after a quota increase).
+  YOUTUBE_DAILY_UPLOADS: z.coerce.number().int().positive().default(6),
+  // Retention (ADR-010): deleted workspaces are purged after this many days; the purge check runs this often.
+  WORKSPACE_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
+  PURGE_TICK_MS: z.coerce.number().int().positive().default(6 * 3_600_000),
+  // Admin Panel (ADR-010): TOTP for platform admins (default: required in production, optional elsewhere) and an
+  // optional comma-separated IP allowlist for /platform routes.
+  PLATFORM_TOTP: z.preprocess(emptyToUndefined, z.enum(['required', 'optional']).optional()),
+  PLATFORM_ADMIN_IPS: z.preprocess(emptyToUndefined, z.string().optional()),
+  CHAOS_FREEZE_FILE: z.preprocess(emptyToUndefined, z.string().optional()), // chaos harness only (CH-03): see platform/chaos.ts
+});
+
+export const config = schema.parse(process.env);
+export type Config = typeof config;
+
+/** Secure cookies need HTTPS; default on in production, overridable for local dev. */
+export const cookieSecure = config.COOKIE_SECURE ? config.COOKIE_SECURE === 'true' : config.NODE_ENV === 'production';
+
+/** Interim admin "approve" at the client-approval gate until the review portal (Phase 6). Off in production by default. */
+export const internalApprovalAllowed = config.ALLOW_INTERNAL_APPROVAL ? config.ALLOW_INTERNAL_APPROVAL === 'true' : config.NODE_ENV !== 'production';
+
+export const aiSimulation = config.AI_SIMULATE === 'true';
+export const localGpu = config.LOCAL_GPU === 'true';
+export const runsApi =config.ROLE === 'api' || config.ROLE === 'all';
+export const runsWorker = config.ROLE === 'worker' || config.ROLE === 'all';
+
+/** Shared Hugging Face model cache (Kokoro, Whisper), downloaded once. Relative values resolve against the repo root. */
+export const hfCacheDir = path.resolve(__dirname, '../../../..', config.HF_CACHE_DIR ?? '.cache/hf');
+// The voice engines (which also run in a worker thread) read HF_CACHE_DIR from the environment: publish the resolved path.
+process.env.HF_CACHE_DIR = hfCacheDir;
+export const localVoiceMode: 'real' | 'sim' = config.LOCAL_VOICE;
+export const s3ForcePathStyle = config.S3_FORCE_PATH_STYLE === 'true';
+
+/** Render engine work dir (temp files + Motion checkpoints). Relative values resolve against the repo root. */
+export const renderWorkDir = path.resolve(__dirname, '../../../..', config.RENDER_WORK_DIR ?? '.cache/render');
+/** Pipeline output format (1080×1920 @ 30 fps by default). */
+export const renderFormat = { width: config.RENDER_WIDTH, height: config.RENDER_HEIGHT, fps: config.RENDER_FPS };
+/** Public base URL of the web app, used in client review links. */
+export const webPublicUrl = (config.WEB_PUBLIC_URL ?? config.WEB_ORIGINS.split(',')[0]!.trim()).replace(/\/+$/, '');
+export const billingSimulation = config.BILLING_SIMULATE ? config.BILLING_SIMULATE === 'true' : config.NODE_ENV !== 'production';
+export const platformTotpRequired = (config.PLATFORM_TOTP ?? (config.NODE_ENV === 'production' ? 'required' : 'optional')) === 'required';
+export const platformAdminIps = (config.PLATFORM_ADMIN_IPS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+/** Real YouTube is on when its OAuth client is configured; other platforms stay simulated until their adapters exist. */
+export const youtubeLive = !!(config.YOUTUBE_CLIENT_ID && config.YOUTUBE_CLIENT_SECRET);
+export const publishSimulation = config.PUBLISH_SIMULATE ? config.PUBLISH_SIMULATE === 'true' : config.NODE_ENV !== 'production';
+export const emailMode: 'smtp' | 'simulated' = config.RESEND_API_KEY ? 'smtp' : 'simulated';
+export const telegramMode: 'bot' | 'simulated' = config.TELEGRAM_BOT_TOKEN ? 'bot' : 'simulated';

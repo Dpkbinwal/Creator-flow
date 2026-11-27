@@ -1,0 +1,56 @@
+# Local infrastructure for CreatorFlow (Phase 0.2). See docs/06 §8.1.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_USER: creatorflow
+      POSTGRES_PASSWORD: creatorflow
+      POSTGRES_DB: creatorflow
+    ports: ["5433:5432"]   # host 5433: a native Windows Postgres uses 5432
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U creatorflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    # BullMQ requirements: AOF persistence + noeviction (docs/06 §5)
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction"]
+    ports: ["6380:6379"]   # host 6380: 6379 is taken by another local project
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # S3-compatible object storage (local stand-in for Cloudflare R2).
+  # MinIO no longer publishes public images, so we use RustFS (same S3 API).
+  storage:
+    image: rustfs/rustfs:latest
+    restart: always
+    environment:
+      RUSTFS_ACCESS_KEY: creatorflow
+      RUSTFS_SECRET_KEY: creatorflow-secret
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [storagedata:/data]
+
+  # One-shot: creates the "media" bucket, then exits.
+  storage-init:
+    image: amazon/aws-cli:latest
+    depends_on: [storage]
+    environment:
+      AWS_ACCESS_KEY_ID: creatorflow
+      AWS_SECRET_ACCESS_KEY: creatorflow-secret
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-c", "for i in 1 2 3 4 5 6 7 8 9 10; do aws --endpoint-url http://storage:9000 s3 mb s3://media 2>&1 | grep -qE 'make_bucket|BucketAlready' && echo bucket ready && exit 0; sleep 2; done; exit 1"]
+
+volumes:
+  pgdata:
+  redisdata:
+  storagedata:

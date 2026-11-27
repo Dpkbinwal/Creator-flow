@@ -1,0 +1,129 @@
+// API contracts (docs/09 §2.1–2.2). Shared by backend (validation) and web (types + forms).
+import { z } from 'zod';
+
+export const THEME_PREFS = ['system', 'light', 'dark'] as const;
+/** Workspace roles, highest first. A route marked @Roles('admin') also admits the owner (rank check). */
+export const MEMBER_ROLES = ['owner', 'admin', 'editor'] as const;
+/** Roles an admin can grant by invite or role change; ownership moves only by transfer. */
+export const ASSIGNABLE_ROLES = ['admin', 'editor'] as const;
+/** SaaS operator roles (not workspace roles): support = read-only platform access, superadmin = full. */
+export const PLATFORM_ROLES = ['none', 'support', 'superadmin'] as const;
+export const WORKSPACE_STATUSES = ['active', 'suspended', 'deleted'] as const;
+export const PLATFORMS = ['youtube', 'instagram', 'facebook', 'threads'] as const;
+export const RUN_MODES = ['all_local', 'hybrid', 'all_cloud'] as const;
+export const PROJECT_STATUSES = ['draft', 'active', 'archived'] as const;
+const VIDEO_MODE = z.enum(['cheap', 'motion', 'premium']);
+
+export type MemberRole = (typeof MEMBER_ROLES)[number];
+export type PlatformRole = (typeof PLATFORM_ROLES)[number];
+export type WorkspaceStatus = (typeof WORKSPACE_STATUSES)[number];
+export type Platform = (typeof PLATFORMS)[number];
+
+const name = z.string().trim().min(1).max(200);
+const email = z.string().trim().toLowerCase().email().max(320);
+const lang = z.string().trim().min(2).max(10);
+const tz = z.string().trim().min(1).max(64);
+const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'must be a #RRGGBB colour');
+
+// ---------- auth & team ----------
+export const LoginBody = z.object({ email, password: z.string().min(1).max(200) });
+export const UpdateMeBody = z
+  .object({ name: name.optional(), locale: lang.optional(), themePref: z.enum(THEME_PREFS).optional() })
+  .strict();
+export const InviteBody = z.object({ email, name: name.optional(), role: z.enum(ASSIGNABLE_ROLES) }).strict();
+export const UpdateMemberBody = z
+  .object({ role: z.enum(ASSIGNABLE_ROLES).optional(), deactivated: z.boolean().optional() })
+  .strict();
+export const TransferOwnershipBody = z.object({ userId: z.string().uuid() }).strict();
+
+/** New passwords: 12+ chars (docs/11 §3.1, same floor as the seed admin). */
+export const newPassword = z.string().min(12, 'Use at least 12 characters.').max(200);
+export const SignupBody = z.object({ name, email, password: newPassword, workspaceName: name }).strict();
+export const TokenBody = z.object({ token: z.string().min(10).max(200) }).strict();
+export const ForgotPasswordBody = z.object({ email }).strict();
+export const ResetPasswordBody = z.object({ token: z.string().min(10).max(200), password: newPassword }).strict();
+/** Accepting an invite: a new account sends name + password; an existing account sends its password (or is signed in). */
+export const AcceptInviteBody = z.object({ name: name.optional(), password: z.string().min(1).max(200).optional() }).strict();
+export const SwitchWorkspaceBody = z.object({ workspaceId: z.string().uuid() }).strict();
+export const CreateWorkspaceBody = z.object({ name }).strict();
+
+// ---------- workspace ----------
+export const UpdateWorkspaceBody = z
+  .object({
+    name: name.optional(),
+    timezone: tz.optional(),
+    defaultVideoMode: VIDEO_MODE.optional(),
+    defaultRunMode: z.enum(RUN_MODES).optional(),
+    publishGraceMin: z.number().int().min(0).max(24 * 60).optional(),
+  })
+  .strict();
+
+// ---------- clients ----------
+export const CreateClientBody = z
+  .object({
+    name,
+    contactEmail: email.nullish(),
+    language: lang.default('en'),
+    timezone: tz.default('UTC'),
+    defaultPlatforms: z.array(z.enum(PLATFORMS)).max(4).default([]),
+  })
+  .strict();
+export const UpdateClientBody = CreateClientBody.partial()
+  .extend({ archived: z.boolean().optional() })
+  .strict();
+
+export const BrandKitBody = z
+  .object({
+    colors: z
+      .object({ primary: hex.optional(), secondary: hex.optional(), accent: hex.optional(), background: hex.optional(), text: hex.optional() })
+      .strict()
+      .default({}),
+    fonts: z.object({ heading: z.string().max(100).optional(), body: z.string().max(100).optional() }).strict().default({}),
+    tone: z.string().max(500).nullish(),
+    bannedWords: z.array(z.string().trim().min(1).max(60)).max(200).default([]),
+    defaultVoice: z.string().max(100).nullish(),
+    musicStyle: z.string().max(100).nullish(),
+  })
+  .strict();
+
+// ---------- projects ----------
+export const CreateProjectBody = z
+  .object({
+    clientId: z.string().uuid(),
+    title: name,
+    videoMode: VIDEO_MODE.optional(), // defaults to the workspace default
+    platforms: z.array(z.enum(PLATFORMS)).max(4).optional(), // defaults to the client's platforms
+    language: lang.optional(),
+    publishAt: z.string().datetime().nullish(),
+    noFreeTiers: z.boolean().default(false),
+    budgetCap: z.number().positive().max(100000).nullish(),
+    topic: z.string().trim().min(3).max(300).nullish(), // used when the run has no research step
+    targetSeconds: z.number().int().min(15).max(180).optional(), // video length (default 60)
+  })
+  .strict();
+export const UpdateProjectBody = CreateProjectBody.omit({ clientId: true })
+  .partial()
+  .extend({ status: z.enum(PROJECT_STATUSES).optional() })
+  .strict();
+
+export const ListQuery = z.object({
+  cursor: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  clientId: z.string().uuid().optional(),
+});
+
+export type LoginInput = z.infer<typeof LoginBody>;
+export type CreateClientInput = z.input<typeof CreateClientBody>;
+export type CreateProjectInput = z.input<typeof CreateProjectBody>;
+export type BrandKitInput = z.input<typeof BrandKitBody>;
+
+// ---------- errors (docs/09 §1) ----------
+export type ErrorCode =
+  | 'VALIDATION_FAILED' | 'UNAUTHENTICATED' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT'
+  | 'PRECONDITION_FAILED' | 'RATE_LIMITED' | 'DEPENDENCY_UNAVAILABLE' | 'INTERNAL'
+  | 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION' | 'PRESET_UNAVAILABLE' | 'REVIEW_LINK_INVALID' | 'APPROVAL_REQUIRED'
+  // multi-tenant SaaS (ADR-010)
+  | 'NO_WORKSPACE' | 'WORKSPACE_SUSPENDED' | 'EMAIL_UNVERIFIED' | 'READ_ONLY' | 'PLAN_LIMIT' | 'INVITE_INVALID' | 'MFA_REQUIRED';
+export interface ApiErrorBody {
+  error: { code: ErrorCode; message: string; details?: unknown; requestId?: string };
+}

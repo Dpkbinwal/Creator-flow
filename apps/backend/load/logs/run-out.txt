@@ -1,0 +1,29 @@
+[16:48:46.450] load test · prefix cfload-67e8b7 · 20 connections × 20 s · phases idle, runs
+[16:48:52.111] creatorflow_chaos: schema reset, migrated, workspace + admin seeded
+[16:48:52.130] started API (seed) pid=34504 on :4101
+[16:49:05.449] seed: 6 clients, 12 simulated accounts, 36 projects
+[16:49:38.076] seed: 24 fake-media runs completed
+[16:50:21.773] seed: 4 real runs at the approval gate (80 s so far)
+[16:50:24.966] seed: 2 real runs approved and completed (4 posts published to the simulated platforms); 2 left pending approval
+[16:51:08.724] seed: SQL history 300 posts, 6864 analytics snapshots; seed took 127 s
+[16:51:08.789] stopped API pid=34504
+[16:51:09.011] started API (measure) pid=20188 on :4101
+[16:51:52.180] idle  /projects                      p50 136.6 p95 345.2 p99 587.6 ms · 117.5 req/s · non2xx 0
+[16:52:13.356] idle  /runs?status=active            p50 135.2 p95 396.9 p99 568.1 ms · 116.6 req/s · non2xx 0
+[16:52:49.382] idle  /dashboard                     p50 3933.8 p95 5241.6 p99 5708.9 ms · 4.8 req/s · non2xx 0
+[16:53:28.654] idle  /analytics/summary?range=30    p50 6803.6 p95 7625 p99 9273.9 ms · 2.5 req/s · non2xx 0
+[16:53:55.202] idle  /approvals                     p50 220 p95 486.7 p99 875.9 ms · 75.8 req/s · non2xx 0
+[16:54:17.621] idle  /posts                         p50 706.1 p95 1120.1 p99 1200.5 ms · 27 req/s · non2xx 0
+[16:54:38.995] idle  /media                         p50 176.7 p95 362.1 p99 415.4 ms · 100.9 req/s · non2xx 0
+[16:55:03.325] idle  /ops/summary                   p50 744.5 p95 1194.3 p99 1372.6 ms · 24 req/s · non2xx 0
+[16:55:43.444] runs  /projects                      p50 175.2 p95 338 p99 410.8 ms · 103.3 req/s · non2xx 0 · min working runs 3 · image:3 | image:2 video:1 | image:1 video:2
+[16:56:04.646] runs  /runs?status=active            p50 202.3 p95 673.6 p99 902.5 ms · 78 req/s · non2xx 0 · min working runs 3 · video:3 | edit:1 video:2 | edit:2 video:1
+[16:56:42.856] runs  /dashboard                     p50 4035.1 p95 5944.1 p99 6417.5 ms · 4.6 req/s · non2xx 0 · min working runs 3 · analytics:1 qc:1 script:1
+[16:57:23.428] runs  /analytics/summary?range=30    p50 6669.6 p95 7772.8 p99 9298.3 ms · 2.7 req/s · non2xx 0 · min working runs 3 · video:1 voice:2
+[16:57:51.017] runs  /approvals                     p50 252.5 p95 666.3 p99 906.9 ms · 68.3 req/s · non2xx 0 · min working runs 3 · image:2 video:1 | edit:1 image:2 | edit:1 image:1 video:1
+[16:58:19.748] runs  /posts                         p50 1223.4 p95 1869.8 p99 2099.4 ms · 15.5 req/s · non2xx 0 · min working runs 3 · edit:2 qc:1 | approval:1 edit:2 | approval:1 edit:1 qc:1
+[16:58:42.297] runs  /media                         p50 225.2 p95 480.1 p99 646.7 ms · 80.6 req/s · non2xx 0 · min working runs 2 · approval:1 publish:1 qc:1 | approval:1 start:1 | publish:2 script:1
+[16:59:10.781] runs  /ops/summary                   p50 1255 p95 3478.5 p99 3649 ms · 14 req/s · non2xx 0 · min working runs 3 · image:1 story:1 voice:1 | image:1 voice:2 | video:1 voice:2
+[16:59:12.348] report: apps/backend/load/REPORT.md
+[16:59:12.658] stopped API pid=20188
+exit=0

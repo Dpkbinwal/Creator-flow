@@ -1,0 +1,354 @@
+import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { DelayedError, Job, Worker } from 'bullmq';
+import Redis from 'ioredis';
+import { nodeDef, StepError, TransientError, type NodeId } from '@cf/shared';
+import { config, runsWorker } from '../../../platform/config';
+import { sha256 } from '../../../platform/crypto';
+import { logger } from '../../../platform/logger';
+import { PrismaService, RedisService } from '../../../platform/platform.module';
+import { bullRedis, channel, QueueService, type QueueName } from '../../../platform/queues';
+import { AiBudget, AiGateway, GateRequired, isProvidersExhausted } from '../../ai-gateway/public';
+import { ContentProcessor } from '../../content/public';
+import { ProductionProcessor } from '../../production/public';
+import { ApprovalProcessor } from '../../approval/public';
+import { PublishProcessor } from '../../publishing/public';
+import { AnalyticsProcessor } from '../../analytics/public';
+import { EntitlementsService } from '../../billing/public/entitlements';
+import { EngineService } from './engine.service';
+
+interface Envelope { runId: string; stepId: string; taskId: string | null; workspaceId: string; data: Record<string, unknown> }
+interface RunOptions { simulate?: Parameters<AiGateway['execute']>[0]['simulate'] }
+
+/** Retry schedule for TransientError (docs/07 §6): 10 s, 30 s, 2 m, 10 m, 30 m, ±20 % jitter. */
+const SCHEDULE_MS = [10_000, 30_000, 120_000, 600_000, 1_800_000];
+const ATTEMPTS = SCHEDULE_MS.length + 1;
+
+/** Per-step watchdog timeouts (docs/07 §6), scaled by STEP_TIMEOUT_SCALE. */
+// Voice: local Kokoro on this CPU runs ~1.6× real time, so a 3-minute script needs ~5 min plus alignment.
+const TIMEOUT_MS: Partial<Record<NodeId, number>> = { script: 120_000, voice: 1_200_000, image: 180_000, video: 600_000, edit: 900_000, publish: 1_800_000 };
+/** Render-heavy steps get at least RENDER_TIMEOUT_FLOOR_MS, so scaled-down test timeouts don't kill real FFmpeg/Chromium work. */
+const RENDER_NODES = new Set(['image', 'video', 'edit', 'qc']);
+const timeoutFor = (node: string) => {
+  const scaled = Math.round((TIMEOUT_MS[node as NodeId] ?? 300_000) * config.STEP_TIMEOUT_SCALE);
+  return RENDER_NODES.has(node) ? Math.max(scaled, config.RENDER_TIMEOUT_FLOOR_MS) : scaled;
+};
+
+/** Envelope versions this build understands (engine.service writes 1). */
+export const SUPPORTED_SCHEMA_VERSION = 1;
+
+class StopSignal extends Error { constructor() { super('Run stopped'); this.name = 'StopSignal'; } }
+
+/**
+ * ROLE=worker side of the orchestrator: BullMQ processors, the outbox relay, the reconciler,
+ * and a Redis subscription that aborts in-flight work when a run is stopped.
+ */
+@Injectable()
+export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDestroy {
+  private workers: Worker[] = [];
+  private connections: Redis[] = []; // BullMQ does not close connections it was given, so we do
+  private timers: NodeJS.Timeout[] = [];
+  private sub?: Redis;
+  private readonly inflight = new Map<string, Set<AbortController>>();
+  private busy = { relay: false, reconcile: false };
+
+  constructor(
+    private readonly engine: EngineService,
+    private readonly prisma: PrismaService,
+    private readonly queues: QueueService,
+    private readonly gateway: AiGateway,
+    private readonly budget: AiBudget,
+    private readonly content: ContentProcessor,
+    private readonly production: ProductionProcessor,
+    private readonly approval: ApprovalProcessor,
+    private readonly publish: PublishProcessor,
+    private readonly analytics: AnalyticsProcessor,
+    private readonly entitlements: EntitlementsService,
+    private readonly redis: RedisService,
+  ) {}
+
+  onApplicationBootstrap() {
+    if (!runsWorker) return;
+    const common = {
+      prefix: config.QUEUE_PREFIX,
+      lockDuration: config.WORKER_LOCK_MS,
+      stalledInterval: config.WORKER_STALLED_MS,
+      maxStalledCount: 2,
+      settings: {
+        backoffStrategy: (attemptsMade: number, _type?: string, err?: Error) => {
+          const retryAfter = err instanceof StepError ? err.retryAfterMs : undefined;
+          const base = retryAfter ?? SCHEDULE_MS[Math.min(attemptsMade - 1, SCHEDULE_MS.length - 1)];
+          return Math.round(base * config.BACKOFF_SCALE * (0.8 + Math.random() * 0.4));
+        },
+      },
+    };
+    const conn = () => { const c = bullRedis(); this.connections.push(c); return c; };
+    this.workers.push(
+      new Worker('orchestration', (job, token) => this.processStep(job, token), { ...common, connection: conn(), concurrency: config.ORCH_CONCURRENCY }),
+      new Worker('ai-cloud', (job, token) => this.processTask(job, token), { ...common, connection: conn(), concurrency: config.AI_CLOUD_CONCURRENCY }),
+    );
+    for (const w of this.workers) w.on('error', (e) => logger.warn({ err: e.message }, 'bullmq worker error'));
+
+    this.loop('relay', config.RELAY_MS, () => this.relayOnce());
+    this.loop('reconcile', config.RECONCILE_MS, () => this.reconcileOnce());
+    void this.reconcileOnce().catch(() => {}); // also at startup (docs/07 §4)
+
+    this.sub = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
+    this.sub.on('error', () => {});
+    void this.sub.psubscribe(channel.commandPattern).catch(() => {});
+    this.sub.on('pmessage', (_p, ch, msg) => {
+      if (msg === 'stop') this.abortRun(ch.slice(ch.lastIndexOf(':') + 1));
+    });
+    logger.info('[worker] orchestration processors, relay and reconciler started');
+  }
+
+  async onModuleDestroy() {
+    this.timers.forEach(clearInterval);
+    await Promise.all(this.workers.map((w) => w.close().catch(() => {})));
+    this.connections.forEach((c) => c.disconnect());
+    this.sub?.disconnect();
+  }
+
+  private loop(name: keyof typeof this.busy, ms: number, fn: () => Promise<void>) {
+    this.timers.push(setInterval(async () => {
+      if (this.busy[name]) return;
+      this.busy[name] = true;
+      try { await fn(); } catch (e) { logger.warn({ err: (e as Error).message }, `${name} pass failed`); } finally { this.busy[name] = false; }
+    }, ms));
+  }
+
+  // ───────────────────────── abort / watchdog ─────────────────────────
+
+  private watch(runId: string, node: string) {
+    const ctl = new AbortController();
+    let set = this.inflight.get(runId);
+    if (!set) this.inflight.set(runId, (set = new Set()));
+    set.add(ctl);
+    const ms = timeoutFor(node);
+    const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(ms)]);
+    return {
+      signal,
+      stopped: () => ctl.signal.aborted,
+      timedOut: () => signal.aborted && !ctl.signal.aborted,
+      seconds: Math.round(ms / 1000),
+      done: () => { set!.delete(ctl); if (!set!.size) this.inflight.delete(runId); },
+    };
+  }
+
+  private abortRun(runId: string) {
+    for (const c of this.inflight.get(runId) ?? []) c.abort(new StopSignal());
+  }
+
+  /** Maps any failure to a step error class, or null for infrastructure errors (DB/Redis down) that BullMQ should just retry. */
+  private classify(e: unknown, w: ReturnType<OrchestrationWorker['watch']>): StepError | null {
+    if (w.timedOut()) return TransientError(`Timed out after ${w.seconds} s (watchdog)`);
+    if (e instanceof StepError) return e;
+    return null;
+  }
+
+  private async onFailure(kind: 'step' | 'task', job: Job, e: unknown, w: ReturnType<OrchestrationWorker['watch']>, fail: (err: StepError, final: boolean) => Promise<void>) {
+    if (w.stopped()) return; // run was stopped: its steps are already cancelled
+    const err = this.classify(e, w);
+    if (!err) throw e; // infrastructure hiccup: BullMQ retries the same job; claim accepts 'running'
+    const attemptsLeft = (job.opts.attempts ?? 1) - (job.attemptsMade + 1);
+    const final = !err.retryable || attemptsLeft <= 0;
+    await fail(err, final);
+    if (!final) throw err; // BullMQ applies the backoff schedule and retries
+    logger.info({ kind, jobId: job.id, errorClass: err.errorClass }, `${kind} failed permanently`);
+  }
+
+  // ───────────────────────── processors ─────────────────────────
+
+  private async processStep(job: Job<Envelope>, token?: string) {
+    if (await this.tooNew(job, token)) return;
+    const step = await this.fairClaim(job, token);
+    if (!step) return { skipped: true };
+    if (nodeDef(step.node)?.fanOut) {
+      await this.engine.fanOut(step, job.id!);
+      return { fannedOut: true };
+    }
+    const w = this.watch(step.runId, step.node);
+    try {
+      const inputHash = sha256(`${step.runId}|${step.node}|r${step.regen}`);
+      const existing = await this.prisma.stepOutput.findUnique({ where: { inputHash } });
+      const req = { node: step.node as NodeId, runId: step.runId, stepId: step.id, attempt: step.attempt, regen: step.regen, simulate: (step.run.options as RunOptions).simulate, context: await this.context(step.runId) };
+      // Content steps (niche … voice) have real processors; the rest still use the gateway's stand-in.
+      const result = existing
+        ? null
+        : this.content.handles(step.node) ? await this.content.process(req, w.signal)
+        : this.production.handles(step.node) && !req.simulate?.fakeMedia ? await this.production.process(req, w.signal)
+        : this.approval.handles(step.node) && !req.simulate?.fakeMedia ? await this.approval.process(req)
+        : this.publish.handles(step.node) && !req.simulate?.fakeMedia ? await this.publish.process(req)
+        : this.analytics.handles(step.node) && !req.simulate?.fakeMedia ? await this.analytics.process(req)
+        : await this.gateway.execute(req, w.signal);
+      await this.engine.completeStep(step, job.id!, inputHash, result);
+      return { done: true };
+    } catch (e) {
+      if (e instanceof GateRequired && !w.stopped()) { await this.engine.gateStep(step, job.id!, e.reason, e.message); return { gated: e.reason }; }
+      await this.onFailure('step', job, e, w, (err, final) => (final && isProvidersExhausted(e) ? this.engine.gateStep(step, job.id!, 'no_provider', err.message) : this.engine.failStep(step, job.id!, err, final)));
+      return { failed: true };
+    } finally {
+      w.done();
+    }
+  }
+
+  /**
+   * Fairness across tenants (SaaS plan, Phase C; ADR-009): at most the plan's maxConcurrentRuns runs of one workspace
+   * execute steps at the same time, so one busy tenant cannot starve the shared queues. A step of a run that is already
+   * executing always proceeds (its fan-out, the next step); a step that would start one run too many is put back for a
+   * few seconds without using a retry attempt. The check and the claim are serialised per workspace with a short lock.
+   */
+  private async fairClaim(job: Job<Envelope>, token?: string) {
+    const { runId, workspaceId } = job.data;
+    const key = `cf:fair:${workspaceId}`;
+    const me = `${job.id}:${Math.random().toString(36).slice(2)}`;
+    let locked = false;
+    for (let i = 0; i < 30 && !locked; i++) {
+      locked = (await this.redis.set(key, me, 'PX', 5_000, 'NX').catch(() => 'OK')) === 'OK'; // Redis down: fail open
+      if (!locked) await new Promise((r) => setTimeout(r, 50 + Math.random() * 50));
+    }
+    if (!locked) return await this.waitForSlot(job, token, 'busy');
+    try {
+      const cap = await this.entitlements.maxConcurrentRuns(workspaceId);
+      const rows = await this.prisma.$queryRaw<{ run_id: string }[]>`
+        SELECT DISTINCT run_id FROM workflow_steps WHERE workspace_id = ${workspaceId}::uuid AND status = 'running'`;
+      const others = rows.filter((r) => r.run_id !== runId).length;
+      const mine = rows.length > others;
+      // await (not return) inside try: the rejection must have a handler while the finally below awaits Redis.
+      if (!mine && others >= cap) return await this.waitForSlot(job, token, `${others}/${cap}`);
+      return await this.engine.claimStep(job.data.stepId, job.id!);
+    } finally {
+      if ((await this.redis.get(key).catch(() => null)) === me) await this.redis.del(key).catch(() => {});
+    }
+  }
+
+  private async waitForSlot(job: Job<Envelope>, token: string | undefined, why: string): Promise<never> {
+    logger.info({ jobId: job.id, runId: job.data.runId, workspaceId: job.data.workspaceId, why }, 'workspace at its concurrent-run cap; step waits');
+    await job.moveToDelayed(Date.now() + config.FAIR_DELAY_MS + Math.floor(Math.random() * 1_000), token);
+    throw new DelayedError();
+  }
+
+  /**
+   * CH-14 / NFR-REL-10: a job written by a NEWER deploy (higher envelope schemaVersion) is not processed by this older
+   * worker: it is put back (delayed) for a compatible worker. Older versions stay supported, so in-flight jobs finish
+   * across a deploy.
+   */
+  private async tooNew(job: Job<Envelope>, token?: string) {
+    const v = Number((job.data as { schemaVersion?: number }).schemaVersion ?? 1);
+    if (v <= SUPPORTED_SCHEMA_VERSION) return false;
+    logger.warn({ jobId: job.id, schemaVersion: v, supported: SUPPORTED_SCHEMA_VERSION }, 'job from a newer deploy; leaving it for a compatible worker');
+    await job.moveToDelayed(Date.now() + 30_000, token);
+    throw new DelayedError();
+  }
+
+  private async processTask(job: Job<Envelope>, token?: string) {
+    if (await this.tooNew(job, token)) return;
+    const task = await this.engine.claimTask(job.data.taskId!, job.id!);
+    if (!task) return { skipped: true };
+    const w = this.watch(task.runId, task.step.node);
+    try {
+      const inputHash = sha256(`${task.runId}|${task.step.node}|s${task.sceneNo}|r${task.step.regen}.${task.regen}`);
+      const req = { node: task.step.node as NodeId, runId: task.runId, stepId: task.stepId, taskId: task.id, sceneNo: task.sceneNo, attempt: task.attempt, regen: task.regen, simulate: (task.step.run.options as RunOptions).simulate };
+      // Scene images and clips have real processors (Phase 5); anything else per scene uses the gateway stand-in.
+      const result = this.production.handles(req.node) && !req.simulate?.fakeMedia ? await this.production.process(req, w.signal) : await this.gateway.execute(req, w.signal);
+      await this.engine.completeTask(task, job.id!, inputHash, result);
+      return { done: true };
+    } catch (e) {
+      if (e instanceof GateRequired && !w.stopped()) { await this.engine.gateTask(task, job.id!, e.reason, e.message); return { gated: e.reason }; }
+      await this.onFailure('task', job, e, w, (err, final) => (final && isProvidersExhausted(e) ? this.engine.gateTask(task, job.id!, 'no_provider', err.message) : this.engine.failTask(task, job.id!, err, final)));
+      return { failed: true };
+    } finally {
+      w.done();
+    }
+  }
+
+  private async context(runId: string) {
+    const run = await this.prisma.workflowRun.findUnique({ where: { id: runId } });
+    const project = run ? await this.prisma.project.findUnique({ where: { id: run.projectId } }) : null;
+    return { platforms: project?.platforms ?? [] };
+  }
+
+  // ───────────────────────── outbox relay (docs/07 §3) ─────────────────────────
+
+  async relayOnce() {
+    await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<{ id: string; queue: string; name: string; payload: unknown }[]>`
+        SELECT id, queue, name, payload FROM outbox_events WHERE sent_at IS NULL
+        ORDER BY created_at LIMIT 200 FOR UPDATE SKIP LOCKED`;
+      if (!rows.length) return;
+      for (const r of rows) {
+        // jobId = outbox id: relaying the same row twice is a no-op in BullMQ (TC-ORC-10).
+        await this.queues.queue(r.queue as QueueName).add(r.name, r.payload, {
+          jobId: r.id,
+          attempts: ATTEMPTS,
+          backoff: { type: 'custom' },
+          removeOnComplete: { age: 3600, count: 5000 },
+          removeOnFail: { age: 7 * 86400 },
+        });
+      }
+      await tx.outboxEvent.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { sentAt: new Date() } });
+    }, { timeout: 30_000 });
+  }
+
+  // ───────────────────────── reconciler (docs/07 §4) ─────────────────────────
+
+  private async jobState(queue: QueueName, jobId: string) {
+    const job = await this.queues.queue(queue).getJob(jobId);
+    return job ? await job.getState() : 'missing';
+  }
+
+  /** Postgres is the truth: anything in flight there whose job is gone from Redis gets a fresh job. */
+  async reconcileOnce() {
+    const grace = new Date(Date.now() - config.RECONCILE_GRACE_MS);
+    const lost = ['missing', 'unknown', 'failed', 'completed'];
+
+    const steps = await this.prisma.workflowStep.findMany({
+      where: { status: { in: ['queued', 'running', 'failed_retryable'] }, jobId: { not: null }, run: { status: 'running' } },
+      include: { _count: { select: { tasks: true } } },
+      take: 500,
+    });
+    for (const s of steps) {
+      if (nodeDef(s.node)?.fanOut && s.status === 'running' && s._count.tasks) continue; // its tasks are reconciled below
+      const ob = await this.prisma.outboxEvent.findUnique({ where: { id: s.jobId! } });
+      if (!ob?.sentAt || ob.sentAt > grace) continue;
+      const state = await this.jobState('orchestration', s.jobId!);
+      if (!lost.includes(state)) continue;
+      await this.engine.tx(s.runId, s.workspaceId, async (tx, emit) => {
+        if (await this.engine.enqueueStep(tx, emit, s, [s.status], s.jobId!)) {
+          await this.engine.event(tx, emit, { runId: s.runId, workspaceId: s.workspaceId, stepId: s.id, type: 'reconciler.requeued', message: `${nodeDef(s.node)?.label}: job was ${state}; re-queued` });
+        }
+      });
+    }
+
+    const tasks = await this.prisma.stepTask.findMany({
+      where: { status: { in: ['queued', 'running', 'failed_retryable'] }, jobId: { not: null }, step: { status: 'running', run: { status: 'running' } } },
+      take: 1000,
+    });
+    for (const t of tasks) {
+      const ob = await this.prisma.outboxEvent.findUnique({ where: { id: t.jobId! } });
+      if (!ob?.sentAt || ob.sentAt > grace) continue;
+      const state = await this.jobState('ai-cloud', t.jobId!);
+      if (!lost.includes(state)) continue;
+      await this.engine.tx(t.runId, t.workspaceId, async (tx, emit) => {
+        if (await this.engine.enqueueTask(tx, emit, t, [t.status], t.jobId!)) {
+          await this.engine.event(tx, emit, { runId: t.runId, workspaceId: t.workspaceId, stepId: t.stepId, taskId: t.id, type: 'reconciler.requeued', message: `Scene ${t.sceneNo}: job was ${state}; re-queued` });
+        }
+      });
+    }
+
+    // Budget holds whose call died with its process (TC-BUD-03).
+    const released = await this.budget.releaseStale();
+    if (released) logger.info({ released }, 'released stale budget holds');
+
+    // Safety nets: a fan-out step whose scenes are all done, and running runs with nothing scheduled.
+    const runs = await this.prisma.workflowRun.findMany({ where: { status: 'running', updatedAt: { lt: grace } }, select: { id: true, workspaceId: true }, take: 200 });
+    for (const r of runs) {
+      await this.engine.tx(r.id, r.workspaceId, async (tx, emit) => {
+        await this.engine.lockRun(tx, r.id);
+        for (const s of await tx.workflowStep.findMany({ where: { runId: r.id, status: 'running' } })) {
+          if (nodeDef(s.node)?.fanOut) await this.engine.finishFanOutIfDone(tx, emit, s);
+        }
+        await this.engine.advance(tx, emit, r.id);
+      });
+    }
+  }
+}

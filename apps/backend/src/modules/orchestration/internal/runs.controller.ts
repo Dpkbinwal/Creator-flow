@@ -1,0 +1,93 @@
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { z } from 'zod';
+import { ApprovalGateBody, NicheGateBody, QcOverrideBody, RunCommandBody, StartRunBody, StepCommandBody, NODE_IDS, resolveEnabledNodes } from '@cf/shared';
+import { internalApprovalAllowed } from '../../../platform/config';
+import { Errors } from '../../../platform/errors';
+import { parse } from '../../../platform/http';
+import { AuthContext, CurrentAuth, RequireVerifiedEmail, Roles } from '../../auth/public';
+import { RunsService } from './runs.service';
+
+const ListRunsQuery = z.object({ projectId: z.string().uuid().optional(), status: z.enum(['active']).optional() });
+const EventsQuery = z.object({ cursor: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) });
+const EstimateQuery = z.object({ templateKey: z.enum(['full', 'scriptvoice', 'topic', 'custom']).default('full'), nodes: z.string().optional(), projectId: z.string().uuid().optional(), videoMode: z.enum(['cheap', 'motion', 'premium']).optional() });
+
+/** Runs (docs/09 §2.3). EDT+ unless noted; all lookups are workspace-scoped. */
+@Controller()
+export class RunsController {
+  constructor(private readonly runs: RunsService) {}
+
+  @Get('templates')
+  templates() {
+    return { items: this.runs.templates() };
+  }
+
+  @Get('runs/estimate')
+  estimate(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
+    const { templateKey, nodes, projectId, videoMode } = parse(EstimateQuery, q);
+    const custom = nodes?.split(',').filter((n): n is (typeof NODE_IDS)[number] => (NODE_IDS as string[]).includes(n));
+    return this.runs.estimate(a, resolveEnabledNodes(templateKey, custom), projectId, videoMode);
+  }
+
+  @Post('projects/:id/runs')
+  @RequireVerifiedEmail() // unverified sign-ups can look around but not spend (ADR-010)
+  async start(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) projectId: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    const r = await this.runs.start(a, projectId, parse(StartRunBody, body));
+    res.status(201);
+    return r;
+  }
+
+  @Get('projects/:id/runs')
+  projectRuns(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) projectId: string) {
+    return this.runs.list(a, { projectId });
+  }
+
+  @Get('runs')
+  list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
+    const { projectId, status } = parse(ListRunsQuery, q);
+    return this.runs.list(a, { projectId, active: status === 'active' });
+  }
+
+  @Get('runs/:id')
+  get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.runs.get(a, id);
+  }
+
+  @Get('runs/:id/events')
+  events(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Query() q: unknown) {
+    const { cursor, limit } = parse(EventsQuery, q);
+    return this.runs.events(a, id, cursor, limit);
+  }
+
+  @Post('runs/:id/commands')
+  command(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.runs.runCommand(a, id, parse(RunCommandBody, body).command);
+  }
+
+  @Post('runs/:id/steps/:node/commands')
+  stepCommand(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Param('node') node: string, @Body() body: unknown) {
+    const { command, sceneNo, guidance } = parse(StepCommandBody, body);
+    return this.runs.stepCommand(a, id, node, command, sceneNo, guidance);
+  }
+
+  @Post('runs/:id/gates/niche')
+  niche(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.runs.pickNiche(a, id, parse(NicheGateBody, body).nicheIndex);
+  }
+
+  /** FR-QC-02: override a failing QC report with a reason (editors and admins; audited). Continues a run waiting at QC review. */
+  @Post('versions/:id/qc/override')
+  @HttpCode(200)
+  overrideQc(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.runs.overrideQc(a, id, parse(QcOverrideBody, body).reason);
+  }
+
+  /** Interim until the client review portal (Phase 6): an admin records the approval. Off in production. */
+  @Post('runs/:id/gates/approval')
+  @Roles('admin')
+  approve(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    if (!internalApprovalAllowed) throw Errors.forbidden('Approvals come from the client review portal.');
+    parse(ApprovalGateBody, body);
+    return this.runs.approveInternally(a, id);
+  }
+}

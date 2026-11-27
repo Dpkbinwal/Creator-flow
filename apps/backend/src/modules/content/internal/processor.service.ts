@@ -1,0 +1,269 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { randomUUID } from 'crypto';
+import { BadOutputError, defaultVoice, estimateSpeechMs, NicheSet, nodeDef, VOICES, type NodeId } from '@cf/shared';
+import { PrismaService } from '../../../platform/platform.module';
+import { AiGateway, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { MediaService } from '../../media/public';
+import { fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, storyboardPrompt, trendSignals, type Prompt } from './prompts';
+
+export const CONTENT_NODES: NodeId[] = ['niche', 'research', 'script', 'story', 'voice'];
+
+const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+const sumCost = (calls: UsageCall[]) => Math.round(calls.reduce((s, c) => s + c.costUsd, 0) * 1e6) / 1e6;
+const findBanned = (text: string, banned: string[]) =>
+  banned.filter((w) => new RegExp(`(^|[^\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu').test(text));
+
+interface Ctx {
+  req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number };
+  project: { id: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string };
+  client: { name: string }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
+}
+
+/**
+ * Content step processors (docs/20 Phase 4): input → routed model call → Zod validation (one repair) → result whose
+ * domain rows are written in the same transaction as the step output and ai_usage (idempotent by source key).
+ */
+@Injectable()
+export class ContentProcessor {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly gateway: AiGateway,
+    private readonly media: MediaService,
+  ) {}
+
+  handles(node: string) {
+    return CONTENT_NODES.includes(node as NodeId);
+  }
+
+  async process(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
+    const ctx = await this.context(req);
+    switch (req.node) {
+      case 'niche': return this.niche(ctx, signal);
+      case 'research': return this.research(ctx, signal);
+      case 'script': return this.script(ctx, signal);
+      case 'story': return this.storyboard(ctx, signal);
+      case 'voice': return this.voice(ctx, signal);
+      default: throw new Error(`not a content node: ${req.node}`);
+    }
+  }
+
+  // ───────────────────────── shared plumbing ─────────────────────────
+
+  private async context(req: NodeRequest): Promise<Ctx> {
+    const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
+    const step = await this.prisma.workflowStep.findUniqueOrThrow({ where: { id: req.stepId }, select: { guidance: true, regen: true } });
+    const project = await this.prisma.project.findUniqueOrThrow({ where: { id: run.projectId } });
+    const client = await this.prisma.client.findUniqueOrThrow({ where: { id: project.clientId }, select: { name: true } });
+    const kit = await this.prisma.brandKit.findUnique({ where: { clientId: project.clientId } });
+    return {
+      req,
+      scope: { runId: req.runId, stepId: req.stepId, node: req.node, attempt: req.attempt, simulate: req.simulate },
+      sourceKey: `${req.stepId}:r${step.regen}`,
+      runOptions: (run.options ?? {}) as Ctx['runOptions'],
+      project: {
+        id: project.id, workspaceId: project.workspaceId, title: project.title, language: project.language === 'hi' ? 'hi' : 'en', topic: project.topic,
+        targetSeconds: project.targetSeconds, voice: project.voice, voiceSpeed: Number(project.voiceSpeed), clientId: project.clientId,
+      },
+      client,
+      brand: { tone: kit?.tone ?? null, bannedWords: kit?.bannedWords ?? [], defaultVoice: kit?.defaultVoice ?? null },
+      guidance: step.guidance,
+    };
+  }
+
+  /** One structured model call, validated; an invalid answer gets exactly one repair attempt, then BadOutputError. */
+  private async structured<I, O>(ctx: Ctx, prompt: Prompt<I, O>, input: I, signal: AbortSignal): Promise<{ value: O; calls: UsageCall[] }> {
+    const user = prompt.render(input);
+    const breakFirst = ctx.req.simulate?.badOutput === ctx.req.node;
+    const first = await this.gateway.call<string>(ctx.scope, 'text', {
+      kind: 'text', promptId: prompt.id, promptVersion: prompt.version, system: prompt.system, user, maxOutTokens: prompt.maxOutTokens,
+      simulate: () => (breakFirst ? '{"oops": "the model stopped mid-answer' : JSON.stringify(prompt.simulate(input))),
+    }, signal);
+    const calls: UsageCall[] = [strip(first)];
+    const tryParse = (raw: string) => { try { return prompt.schema.safeParse(JSON.parse(raw)); } catch (e) { return { success: false as const, error: e as Error }; } };
+    const p1 = tryParse(first.data);
+    if (p1.success) return { value: p1.data, calls };
+
+    const problem = 'error' in p1 && p1.error instanceof Error ? p1.error.message.slice(0, 600) : 'invalid JSON';
+    const second = await this.gateway.call<string>({ ...ctx.scope, label: `${nodeDef(ctx.req.node)?.label} (repair)` }, 'text', {
+      kind: 'text', promptId: `${prompt.id}.repair`, promptVersion: prompt.version, system: repairSystem,
+      user: `${user}\n\nYour previous answer:\n${first.data.slice(0, 4000)}\n\nProblem: ${problem}\nReturn the corrected JSON only.`,
+      maxOutTokens: prompt.maxOutTokens, simulate: () => JSON.stringify(prompt.simulate(input)),
+    }, signal);
+    calls.push({ ...strip(second), notes: [...second.notes, `${nodeDef(ctx.req.node)?.label}: the first answer failed validation (${problem.slice(0, 120)}); repaired`] });
+    const p2 = tryParse(second.data);
+    if (p2.success) return { value: p2.data, calls };
+    throw BadOutputError(`${nodeDef(ctx.req.node)?.label}: the model's answer did not match the required format, even after one repair.`);
+  }
+
+  private result(data: Record<string, unknown>, calls: UsageCall[], persist: NodeResult['persist']): NodeResult {
+    const main = calls[0];
+    return {
+      data, calls, persist,
+      providerId: main.providerId, model: main.model, costUsd: sumCost(calls), latencyMs: calls.reduce((s, c) => s + c.latencyMs, 0),
+      units: main.units, holdId: null, notes: calls.flatMap((c) => c.notes), simulated: calls.every((c) => c.simulated),
+    };
+  }
+
+  private nicheChoice = async (ctx: Ctx) => {
+    // This run's pick at the niche gate; else the latest pick in the project; else nothing.
+    const step = await this.prisma.workflowStep.findFirst({ where: { runId: ctx.req.runId, node: 'niche', status: 'succeeded' }, select: { selection: true, outputId: true } });
+    const out = step?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: step.outputId } }) : null;
+    const idx = (step?.selection as { nicheIndex?: number } | null)?.nicheIndex;
+    const items = (out?.data as { niches?: { title: string; audience: string }[] } | null)?.niches;
+    if (items && idx !== undefined && items[idx]) return items[idx];
+    return null;
+  };
+
+  // ───────────────────────── steps ─────────────────────────
+
+  private async niche(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
+    const { value, calls } = await this.structured(ctx, nichePrompt, {
+      client: ctx.client.name, tone: ctx.brand.tone, project: ctx.project.title, language: ctx.project.language, guidance: ctx.guidance, seed: ctx.sourceKey,
+    }, signal);
+    const items = NicheSet.parse(value).niches;
+    const id = randomUUID();
+    return this.result({ niches: items, nichesId: id, promptVersion: nichePrompt.version }, calls, async (tx) => {
+      const v = (await tx.contentNiches.aggregate({ where: { projectId: ctx.project.id }, _max: { version: true } }))._max.version ?? 0;
+      await tx.contentNiches.createMany({
+        data: [{ id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, stepId: ctx.req.stepId, version: v + 1, items: json(items), guidance: ctx.guidance, promptVersion: nichePrompt.version, providerId: calls[0].providerId, sourceKey: ctx.sourceKey }],
+        skipDuplicates: true,
+      });
+    });
+  }
+
+  private async research(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
+    const picked = await this.nicheChoice(ctx);
+    const niche = picked?.title ?? ctx.runOptions.topic ?? ctx.project.topic ?? ctx.project.title;
+    const { value, calls } = await this.structured(ctx, researchPrompt, {
+      niche, audience: picked?.audience ?? 'general audience', language: ctx.project.language, signals: trendSignals(niche), guidance: ctx.guidance, seed: ctx.sourceKey,
+    }, signal);
+    const ranked = [...value.ideas].sort((a, b) => b.score - a.score);
+    return this.result({ ideas: ranked, niche, promptVersion: researchPrompt.version }, calls, async (tx) => {
+      const v = (await tx.contentIdea.aggregate({ where: { projectId: ctx.project.id }, _max: { setVersion: true } }))._max.setVersion ?? 0;
+      await tx.contentIdea.createMany({
+        data: ranked.map((idea, k) => ({
+          workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, setVersion: v + 1, rank: k + 1, niche,
+          hook: idea.hook, angle: idea.angle, format: idea.format, whyNow: idea.whyNow, score: idea.score, source: json(idea.source),
+          chosen: k === 0, chosenBy: k === 0 ? 'auto' : null, chosenAt: k === 0 ? new Date() : null, sourceKey: ctx.sourceKey,
+        })),
+        skipDuplicates: true,
+      });
+    });
+  }
+
+  private async script(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
+    const language = ctx.project.language as 'en' | 'hi';
+    const targetMs = (ctx.runOptions.targetSeconds ?? ctx.project.targetSeconds) * 1000;
+    // Input: a topic given for this run wins; else the chosen idea from the project's latest research; else the
+    // project topic; else its title.
+    const latest = ctx.runOptions.topic ? null : await this.prisma.contentIdea.findFirst({ where: { projectId: ctx.project.id }, orderBy: { setVersion: 'desc' }, select: { setVersion: true } });
+    const idea = latest ? await this.prisma.contentIdea.findFirst({ where: { projectId: ctx.project.id, setVersion: latest.setVersion, chosen: true } }) : null;
+    const topic = ctx.runOptions.topic ?? idea?.hook ?? ctx.project.topic ?? ctx.project.title;
+    const { value, calls } = await this.structured(ctx, scriptPrompt, {
+      topic, angle: idea?.angle ?? null, niche: idea?.niche ?? null, targetMs, language, tone: ctx.brand.tone, bannedWords: ctx.brand.bannedWords, guidance: ctx.guidance, seed: ctx.sourceKey,
+    }, signal);
+    const narration = value.scenes.map((s) => s.text).join(' ');
+    const estDurationMs = estimateSpeechMs(narration, language);
+    const hookMs = estimateSpeechMs(value.hook, language);
+    const bannedFound = findBanned(`${value.title} ${value.hook} ${value.body} ${value.cta} ${narration} ${value.scenes.map((s) => s.caption).join(' ')}`, ctx.brand.bannedWords);
+    const withinTarget = Math.abs(estDurationMs - targetMs) <= targetMs * 0.1;
+    const id = randomUUID();
+    const warnings = [
+      !withinTarget ? `Script: estimated ${(estDurationMs / 1000).toFixed(0)} s is outside the ${(targetMs / 1000).toFixed(0)} s target ±10%; review before the storyboard` : null,
+      hookMs > 3000 ? `Script: the hook takes about ${(hookMs / 1000).toFixed(1)} s to say (target ≤ 3 s)` : null,
+      bannedFound.length ? `Script: banned words found (${bannedFound.join(', ')}); review before the storyboard` : null,
+    ].filter((x): x is string => !!x);
+    const callsWithWarnings = warnings.length ? [{ ...calls[0], notes: [...calls[0].notes, ...warnings] }, ...calls.slice(1)] : calls;
+    return this.result(
+      { ...value, scriptId: id, language, estDurationMs, targetMs, withinTarget, hookMs, bannedFound, ideaId: idea?.id ?? null, promptVersion: scriptPrompt.version },
+      callsWithWarnings,
+      async (tx) => {
+        const v = (await tx.script.aggregate({ where: { projectId: ctx.project.id, language }, _max: { version: true } }))._max.version ?? 0;
+        await tx.script.createMany({
+          data: [{
+            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, version: v + 1, language, title: value.title, hook: value.hook,
+            body: value.body, cta: value.cta, scenes: json(value.scenes), estDurationMs, targetMs, source: 'generated', bannedFound,
+            promptVersion: scriptPrompt.version, providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
+          }],
+          skipDuplicates: true,
+        });
+      },
+    );
+  }
+
+  private async latestScript(ctx: Ctx) {
+    const s = await this.prisma.script.findFirst({ where: { projectId: ctx.project.id, language: ctx.project.language }, orderBy: { version: 'desc' } });
+    if (!s) throw BadOutputError('There is no script for this project yet. Run or write the script first.');
+    return s;
+  }
+
+  private async storyboard(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
+    const script = await this.latestScript(ctx);
+    const scenes = (script.scenes as { sceneNo: number; text: string; caption: string }[]).map((s) => ({ ...s, estMs: estimateSpeechMs(s.text, script.language) }));
+    const totalMs = script.estDurationMs;
+    const { value, calls } = await this.structured(ctx, storyboardPrompt, {
+      title: script.title, niche: null, tone: ctx.brand.tone, scenes, totalMs, seed: ctx.sourceKey, guidance: ctx.guidance,
+    }, signal);
+    // Durations are re-fitted to the script length; scene numbering follows the script (FR-SB-01).
+    const durations = fitDurations(value.scenes.map((s) => s.durationMs), totalMs);
+    const cards = value.scenes.map((s, k) => ({ ...s, sceneNo: k + 1, durationMs: durations[k], narration: scenes[k]?.text ?? '', caption: scenes[k]?.caption ?? '' }));
+    const id = randomUUID();
+    return this.result(
+      { storyboardId: id, scriptId: script.id, scriptVersion: script.version, style: value.style, character: value.character, totalMs, scenes: cards, promptVersion: storyboardPrompt.version },
+      calls,
+      async (tx) => {
+        if (await tx.storyboard.findUnique({ where: { sourceKey: ctx.sourceKey } })) return;
+        const v = (await tx.storyboard.aggregate({ where: { projectId: ctx.project.id }, _max: { version: true } }))._max.version ?? 0;
+        await tx.storyboard.create({
+          data: {
+            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, scriptId: script.id, version: v + 1, style: value.style,
+            character: value.character ? json(value.character) : Prisma.DbNull, source: 'generated', providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
+            scenes: { create: cards.map((c) => ({ workspaceId: ctx.project.workspaceId, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt, camera: c.camera, movement: c.movement, transition: c.transition, hasCharacter: c.hasCharacter, videoModeOverride: c.videoModeOverride })) },
+          },
+        });
+      },
+    );
+  }
+
+  private async voice(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
+    const script = await this.latestScript(ctx);
+    const language = script.language === 'hi' ? 'hi' : 'en';
+    const text = (script.scenes as { text: string }[]).map((s) => s.text).join(' ');
+    const configured = ctx.project.voice ?? ctx.brand.defaultVoice;
+    const voice = configured && VOICES.some((v) => v.id === configured) ? configured : defaultVoice(language);
+    const speed = ctx.project.voiceSpeed || 1;
+
+    const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: 'Voice generation' }, 'speech', { kind: 'speech', text, voice, speed, language }, signal);
+    const audio = await this.media.put({
+      workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, kind: 'audio', body: tts.data.wav, mime: 'audio/wav',
+      durationMs: tts.data.durationMs, providerId: tts.providerId, licence: 'Apache 2.0 (Kokoro-82M)', idempotencyKey: `${ctx.sourceKey}:audio`,
+    });
+    const align = await this.gateway.call<{ words: { w: string; s: number; e: number }[] }>({ ...ctx.scope, label: 'Voice word timings' }, 'transcribe', { kind: 'transcribe', wav: tts.data.wav, text, language, durationMs: tts.data.durationMs }, signal);
+    const timings = await this.media.put({
+      workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, kind: 'timings', body: Buffer.from(JSON.stringify({ words: align.data.words })), mime: 'application/json',
+      providerId: align.providerId, idempotencyKey: `${ctx.sourceKey}:timings`,
+    });
+    const calls = [strip(tts), strip(align)];
+    const id = randomUUID();
+    return this.result(
+      { voiceTrackId: id, scriptId: script.id, scriptVersion: script.version, voice, speed, language, durationMs: tts.data.durationMs, words: align.data.words.length, audioAssetId: audio.id, timingsAssetId: timings.id, provider: tts.providerId, aligner: align.providerId, simulated: tts.simulated },
+      calls,
+      async (tx) => {
+        const v = (await tx.voiceTrack.aggregate({ where: { projectId: ctx.project.id }, _max: { version: true } }))._max.version ?? 0;
+        await tx.voiceTrack.createMany({
+          data: [{
+            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, scriptId: script.id, version: v + 1, voice, speed, language,
+            providerId: tts.providerId, alignerId: align.providerId, simulated: tts.simulated, audioAssetId: audio.id, timingsAssetId: timings.id, durationMs: tts.data.durationMs, sourceKey: ctx.sourceKey,
+          }],
+          skipDuplicates: true,
+        });
+      },
+    );
+  }
+}
+
+/** A call's billing fields only (drops the payload, which may be a large audio buffer). */
+function strip(c: UsageCall & { data?: unknown; capability?: unknown }): UsageCall {
+  return { providerId: c.providerId, model: c.model, costUsd: c.costUsd, latencyMs: c.latencyMs, units: c.units, holdId: c.holdId, notes: c.notes, simulated: c.simulated };
+}

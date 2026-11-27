@@ -1,0 +1,313 @@
+// Local voice engines (Phase 4): text → speech (Kokoro-82M) and speech → word timings (Whisper + onset snapping),
+// ported from spike S6. `real` runs the models on CPU in a long-lived worker thread so the BullMQ worker's event loop
+// stays free to renew job locks during a ~90 s synthesis; `sim` is instant and dependency-free (tests, demos).
+import * as fs from 'fs';
+import * as path from 'path';
+import { Worker } from 'worker_threads';
+import { alignScript, frameEnergy, scriptWords, type AsrChunk, type WordTiming } from './align-words';
+import { decodeWav, encodeWav16, parseWav, resampleLinear } from './wav';
+
+export interface SynthInput { text: string; voice: string; speed: number; language: 'en' | 'hi' }
+export interface SynthOutput { wav: Buffer; durationMs: number; sampleRate: number }
+export interface AlignInput { wav: Buffer; text: string; language: 'en' | 'hi' }
+export type { WordTiming } from './align-words'; // { w, s, e } seconds; w = the SCRIPT word (with its punctuation)
+export interface AlignOutput { words: WordTiming[] }
+export interface VoiceEngines {
+  mode: 'real' | 'sim';
+  synthesize(i: SynthInput, signal: AbortSignal): Promise<SynthOutput>;
+  align(i: AlignInput, signal: AbortSignal): Promise<AlignOutput>;
+}
+
+/** Caption words of a script, exactly as `align` returns them (count and spelling). */
+export { scriptWords } from './align-words';
+/** Duration of a WAV buffer in ms (throws if it is not a WAV). */
+export const wavDurationMs = (wav: Buffer) => parseWav(wav).durationMs;
+
+const SAMPLE_RATE = 24_000;
+const WORDS_PER_S = { en: 2.5, hi: 2.2 } as const;
+const VOICE_ID = /^[a-z]{2}_[a-z0-9]+$/; // e.g. af_heart, hm_omega; also guards the voice file path
+
+function abortError(signal: AbortSignal): Error {
+  const r = signal.reason;
+  if (r instanceof Error) return r;
+  const e = new Error(typeof r === 'string' ? r : 'Voice request aborted');
+  e.name = 'AbortError';
+  return e;
+}
+const checkAbort = (signal: AbortSignal) => {
+  if (signal.aborted) throw abortError(signal);
+};
+const clampSpeed = (s: number) => (Number.isFinite(s) && s > 0 ? Math.min(2, Math.max(0.5, s)) : 1);
+
+// ---------- sim ----------
+
+class SimVoice implements VoiceEngines {
+  readonly mode = 'sim' as const;
+
+  async synthesize(i: SynthInput, signal: AbortSignal): Promise<SynthOutput> {
+    checkAbort(signal);
+    await new Promise((r) => setImmediate(r));
+    checkAbort(signal);
+    const n = scriptWords(i.text).length;
+    const seconds = n ? n / (WORDS_PER_S[i.language] ?? 2.5) / clampSpeed(i.speed) : 0.5;
+    const total = Math.round(seconds * SAMPLE_RATE);
+    const samples = new Float32Array(total);
+    // A soft tone per word (65% of its slot), silence between, 10 ms fades: plays, and is quiet.
+    const slot = n ? total / n : total;
+    const fade = Math.round(SAMPLE_RATE * 0.01);
+    for (let w = 0; w < n; w++) {
+      const start = Math.round(w * slot);
+      const len = Math.round(slot * 0.65);
+      const freq = 220 + 35 * (w % 5);
+      for (let k = 0; k < len && start + k < total; k++) {
+        const env = Math.min(1, k / fade, (len - k) / fade);
+        samples[start + k] = 0.1 * env * Math.sin((2 * Math.PI * freq * k) / SAMPLE_RATE);
+      }
+    }
+    return { wav: encodeWav16(samples, SAMPLE_RATE), durationMs: Math.round((total / SAMPLE_RATE) * 1000), sampleRate: SAMPLE_RATE };
+  }
+
+  async align(i: AlignInput, signal: AbortSignal): Promise<AlignOutput> {
+    checkAbort(signal);
+    await new Promise((r) => setImmediate(r));
+    checkAbort(signal);
+    const dur = parseWav(i.wav).durationMs / 1000;
+    const words = scriptWords(i.text);
+    const slot = words.length ? dur / words.length : 0;
+    const r = (v: number) => Math.round(v * 1000) / 1000;
+    return { words: words.map((w, k) => ({ w, s: r(k * slot), e: r(Math.min(dur, k * slot + slot * 0.8)) })) };
+  }
+}
+
+// ---------- real: worker client ----------
+
+interface Job {
+  id: number;
+  msg: Record<string, unknown>;
+  transfer: ArrayBuffer[];
+  signal: AbortSignal;
+  onAbort: () => void;
+  resolve: (v: any) => void; // eslint-disable-line @typescript-eslint/no-explicit-any
+  reject: (e: Error) => void;
+  settled: boolean;
+}
+
+/**
+ * One long-lived worker; requests run one at a time in FIFO order.
+ * Abort: a queued job is dropped; a running job's promise rejects at once and the worker is told to stop at the
+ * next sentence boundary (its result is discarded). We never terminate a busy worker: killing a thread while
+ * onnxruntime is loading or running a model crashes the whole process (measured on this laptop, Node 24/Windows).
+ */
+class VoiceWorkerClient {
+  private worker: Worker | null = null;
+  private current: Job | null = null;
+  private readonly queue: Job[] = [];
+  private idleWaiters: (() => void)[] = [];
+  private seq = 0;
+
+  request<T>(msg: Record<string, unknown>, transfer: ArrayBuffer[], signal: AbortSignal): Promise<T> {
+    if (signal.aborted) return Promise.reject(abortError(signal));
+    return new Promise<T>((resolve, reject) => {
+      const job: Job = { id: ++this.seq, msg, transfer, signal, resolve, reject, settled: false, onAbort: () => this.abort(job) };
+      signal.addEventListener('abort', job.onAbort, { once: true });
+      this.queue.push(job);
+      this.pump();
+    });
+  }
+
+  /** Stops the worker once it is idle (a running job is cancelled first). Models reload lazily on the next request. */
+  async shutdown(maxWaitMs = 60_000) {
+    for (const j of this.queue.splice(0)) this.settle(j, new Error('Voice engine shut down'));
+    if (this.current) {
+      this.settle(this.current, new Error('Voice engine shut down'));
+      this.worker?.postMessage({ op: 'cancel', id: this.current.id });
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, maxWaitMs);
+        t.unref();
+        this.idleWaiters.push(() => { clearTimeout(t); resolve(); });
+      });
+    }
+    const w = this.worker;
+    this.worker = null;
+    if (w && !this.current) await w.terminate(); // idle: safe to terminate
+    else w?.unref();
+  }
+
+  private abort(job: Job) {
+    const q = this.queue.indexOf(job);
+    if (q >= 0) {
+      this.queue.splice(q, 1);
+      this.settle(job, abortError(job.signal));
+    } else if (this.current === job) {
+      this.settle(job, abortError(job.signal));
+      this.worker?.postMessage({ op: 'cancel', id: job.id }); // cooperative; the reply is discarded
+    }
+  }
+
+  private settle(job: Job, err: Error | null, value?: unknown) {
+    if (job.settled) return;
+    job.settled = true;
+    job.signal.removeEventListener('abort', job.onAbort);
+    if (err) job.reject(err);
+    else job.resolve(value);
+  }
+
+  private spawn(): Worker {
+    const js = path.join(__dirname, 'voice.worker.js');
+    const file = fs.existsSync(js) ? js : path.join(__dirname, 'voice.worker.ts'); // .ts: Node's type stripping (dev/tests)
+    const cacheDir = path.resolve(process.env.HF_CACHE_DIR || defaultCacheDir());
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const w = new Worker(file, { workerData: { cacheDir }, execArgv: [] });
+    w.on('message', (m: { id: number; ok: boolean; error?: string }) => {
+      if (w !== this.worker || !this.current || this.current.id !== m.id) return;
+      const job = this.current;
+      this.current = null;
+      if (m.ok) this.settle(job, null, m);
+      else this.settle(job, new Error(`Voice engine: ${m.error}`));
+      this.pump();
+    });
+    const fail = (err: Error) => {
+      if (w !== this.worker) return;
+      this.worker = null;
+      const job = this.current;
+      this.current = null;
+      if (job) this.settle(job, err);
+      this.pump();
+    };
+    w.on('error', (err) => fail(new Error(`Voice engine crashed: ${err.message}`)));
+    w.on('exit', (code) => fail(new Error(`Voice engine exited (code ${code})`)));
+    return w;
+  }
+
+  private pump() {
+    if (this.current) return;
+    const job = this.queue.shift();
+    if (!job) {
+      this.worker?.unref(); // an idle worker must not keep the process alive
+      for (const done of this.idleWaiters.splice(0)) done();
+      return;
+    }
+    this.current = job;
+    try {
+      if (!this.worker) this.worker = this.spawn();
+      this.worker.ref();
+      this.worker.postMessage({ id: job.id, ...job.msg }, job.transfer);
+    } catch (err) {
+      this.current = null;
+      this.settle(job, err instanceof Error ? err : new Error(String(err)));
+      this.pump();
+    }
+  }
+}
+
+/** <repo>/.cache/hf: the directory holding pnpm-workspace.yaml, found from here (works from src, dist or a build dir). */
+function defaultCacheDir(): string {
+  let dir = __dirname;
+  for (let i = 0; i < 12; i++) {
+    if (fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) return path.join(dir, '.cache', 'hf');
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return path.resolve(process.cwd(), '.cache', 'hf');
+}
+
+// ---------- real ----------
+
+/** Sentence-sized pieces for Kokoro (≤ ~510 tokens each) and the pause that follows each one. */
+export function ttsChunks(text: string): { text: string; pauseS: number }[] {
+  const MAX = 220;
+  const out: { text: string; pauseS: number }[] = [];
+  const paragraphs = text.normalize('NFC').split(/\n\s*\n/);
+  paragraphs.forEach((para, pi) => {
+    const sentences = para.split(/(?<=[.!?।॥…])["'”’)\]]*\s+|\n+/).map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
+    sentences.forEach((sentence, si) => {
+      const pieces: string[] = [];
+      for (const clause of sentence.length > MAX ? sentence.split(/(?<=[,;:—])\s+/) : [sentence]) {
+        if (clause.length <= MAX) { pieces.push(clause); continue; }
+        let cur = '';
+        for (const word of clause.split(/\s+/)) {
+          if (cur && cur.length + word.length + 1 > MAX) { pieces.push(cur); cur = word; }
+          else cur = cur ? `${cur} ${word}` : word;
+        }
+        if (cur) pieces.push(cur);
+      }
+      // Merge tiny clause pieces back so prosody stays natural.
+      const merged: string[] = [];
+      for (const p of pieces) {
+        const last = merged[merged.length - 1];
+        if (last && last.length + p.length + 1 <= MAX && (last.length < 60 || p.length < 30)) merged[merged.length - 1] = `${last} ${p}`;
+        else merged.push(p);
+      }
+      merged.forEach((p, k) => {
+        const endOfSentence = k === merged.length - 1;
+        const endOfPara = endOfSentence && si === sentences.length - 1 && pi < paragraphs.length - 1;
+        out.push({ text: p, pauseS: endOfPara ? 0.45 : endOfSentence ? 0.25 : 0.1 });
+      });
+    });
+  });
+  return out.filter((c) => /[\p{L}\p{N}]/u.test(c.text));
+}
+
+class RealVoice implements VoiceEngines {
+  readonly mode = 'real' as const;
+  readonly client = new VoiceWorkerClient();
+
+  async synthesize(i: SynthInput, signal: AbortSignal): Promise<SynthOutput> {
+    checkAbort(signal);
+    if (!VOICE_ID.test(i.voice)) throw new Error(`Invalid voice id "${i.voice}"`);
+    const speed = clampSpeed(i.speed);
+    const chunks = ttsChunks(i.text);
+    if (!chunks.length) {
+      const silence = new Float32Array(Math.round(SAMPLE_RATE * 0.3));
+      return { wav: encodeWav16(silence, SAMPLE_RATE), durationMs: 300, sampleRate: SAMPLE_RATE };
+    }
+    const res = await this.client.request<{ sampleRate: number; clips: Float32Array[] }>(
+      { op: 'synth', chunks: chunks.map((c) => c.text), voice: i.voice, speed, language: i.language },
+      [],
+      signal,
+    );
+    checkAbort(signal);
+    const sr = res.sampleRate;
+    const pauses = chunks.map((c, k) => Math.round(((k === chunks.length - 1 ? 0.1 : c.pauseS) / speed) * sr));
+    const total = res.clips.reduce((n, c, k) => n + c.length + pauses[k], 0);
+    const samples = new Float32Array(total);
+    let off = 0;
+    res.clips.forEach((c, k) => {
+      samples.set(c, off);
+      off += c.length + pauses[k];
+    });
+    return { wav: encodeWav16(samples, sr), durationMs: Math.round((total / sr) * 1000), sampleRate: sr };
+  }
+
+  async align(i: AlignInput, signal: AbortSignal): Promise<AlignOutput> {
+    checkAbort(signal);
+    const { samples, sampleRate } = decodeWav(i.wav);
+    const durationS = samples.length / sampleRate;
+    if (!scriptWords(i.text).length) return { words: [] };
+    const energy = frameEnergy(samples, sampleRate);
+    const audio = resampleLinear(samples, sampleRate, 16_000);
+    const res = await this.client.request<{ chunks: AsrChunk[] }>(
+      { op: 'asr', audio, language: i.language },
+      [audio.buffer as ArrayBuffer],
+      signal,
+    );
+    checkAbort(signal);
+    return { words: alignScript(i.text, res.chunks, durationS, energy) };
+  }
+}
+
+// ---------- factory ----------
+
+const engines: Partial<Record<'real' | 'sim', VoiceEngines>> = {};
+
+/** Singleton per mode. */
+export function voiceEngines(mode: 'real' | 'sim'): VoiceEngines {
+  return (engines[mode] ??= mode === 'real' ? new RealVoice() : new SimVoice());
+}
+
+/** Terminates the real engine's worker if one is running (app shutdown, scripts). Safe to call any time. */
+export async function shutdownVoiceEngines(): Promise<void> {
+  const real = engines.real as RealVoice | undefined;
+  if (real) await real.client.shutdown();
+}

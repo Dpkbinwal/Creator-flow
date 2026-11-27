@@ -1,0 +1,38 @@
+// Runs in every test worker before any module is imported: point the app at the test database
+// and make the orchestrator fast (fake providers ~100x faster, short locks/backoff/timeouts).
+import { randomBytes } from 'crypto';
+import * as path from 'path';
+import * as dotenv from 'dotenv';
+
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+process.env.NODE_ENV = 'test';
+process.env.DATABASE_URL =
+  process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL!.replace(/\/creatorflow(\?|$)/, '/creatorflow_test$1');
+
+Object.assign(process.env, {
+  ROLE: 'all',
+  QUEUE_PREFIX: `cftest-${randomBytes(4).toString('hex')}`, // isolated queues + channels per run
+  FAKE_SPEED: '0.01',
+  BACKOFF_SCALE: '0.0005',
+  STEP_TIMEOUT_SCALE: '0.005', // e.g. research 300 s → 1.5 s
+  RELAY_MS: '50',
+  FAIR_DELAY_MS: '300', // Phase C fairness: a capped step re-tries quickly in tests
+  RECONCILE_MS: '500',
+  RECONCILE_GRACE_MS: '300',
+  WORKER_LOCK_MS: '5000',
+  WORKER_STALLED_MS: '2000',
+  WEB_ORIGINS: 'http://localhost:3000',
+  ALLOW_INTERNAL_APPROVAL: 'true',
+  AI_SIMULATE: 'true',
+  LOCAL_GPU: 'false', // like this laptop (S1): GPU engines are unavailable, CPU ones (Kokoro, whisper.cpp) work
+  BREAKER_THRESHOLD: '3',
+  BREAKER_COOLDOWN_MS: '400',
+  RENDER_WIDTH: '108', // tiny 9:16 renders keep real FFmpeg/Chromium work fast in tests
+  RENDER_HEIGHT: '192',
+  RENDER_TIMEOUT_FLOOR_MS: '90000', // render steps do real work, so the scaled watchdog would be too short
+  PUBLISH_TICK_MS: '100', // fast publish loop
+  PUBLISH_LEASE_MS: '1500', // a 'crashed' worker's post is recovered quickly (CH-09)
+  PUBLISH_POLL_MS: '100',
+  PUBLISH_BACKOFF_MS: '200',
+  LOCAL_VOICE: 'sim', // instant voice engines (the real Kokoro/Whisper path is covered by scripts/voice-smoke.mjs)
+});

@@ -1,0 +1,307 @@
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  CreateBucketCommand,
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  HeadBucketCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { Prisma } from '@prisma/client';
+import { createHash, randomUUID } from 'crypto';
+import { Readable, Transform } from 'stream';
+import { config, s3ForcePathStyle } from '../../../platform/config';
+import { AppError, Errors } from '../../../platform/errors';
+import { logger } from '../../../platform/logger';
+import { PrismaService } from '../../../platform/platform.module';
+
+export type MediaKind = 'audio' | 'timings' | 'preview' | 'image' | 'clip' | 'motion_html' | 'upload' | 'render' | 'thumbnail';
+export const MEDIA_KINDS: readonly MediaKind[] = ['audio', 'timings', 'preview', 'image', 'clip', 'motion_html', 'upload', 'render', 'thumbnail'];
+
+export interface PutMediaInput {
+  workspaceId: string;
+  projectId?: string | null;
+  runId?: string | null;
+  kind: MediaKind;
+  body: Buffer;
+  mime: string;
+  durationMs?: number | null;
+  providerId?: string | null;
+  licence?: string | null;
+  idempotencyKey: string;
+}
+
+export interface PutMediaResult {
+  id: string;
+  storageKey: string;
+  sha256: string;
+  bytes: number;
+}
+
+const EXT_BY_MIME: Record<string, string> = {
+  'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a',
+  'audio/ogg': 'ogg', 'audio/webm': 'weba', 'audio/flac': 'flac',
+  'application/json': 'json', 'text/html': 'html', 'text/plain': 'txt', 'text/vtt': 'vtt', 'application/x-subrip': 'srt',
+  'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/avif': 'avif',
+  'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov',
+  'application/pdf': 'pdf', 'application/zip': 'zip',
+};
+const extFor = (mime: string) => EXT_BY_MIME[mime.split(';')[0].trim().toLowerCase()] ?? 'bin';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const unavailable = () => new AppError(503, 'DEPENDENCY_UNAVAILABLE', 'Media storage is unavailable. Try again shortly.');
+
+/** HTTP status of an S3 SDK error, or undefined for network-level failures (refused, reset, timeout). */
+const s3Status = (err: unknown): number | undefined => (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+const isNotFound = (err: unknown) => {
+  const name = (err as { name?: string })?.name;
+  return name === 'NotFound' || name === 'NoSuchKey' || name === 'NoSuchBucket' || s3Status(err) === 404;
+};
+
+/**
+ * Media storage (docs/07 §1 media, docs/08 media_assets): content-addressed objects in S3-compatible storage
+ * (RustFS locally, R2 later) plus a media_assets row per logical asset. Objects are private; the UI reaches them
+ * through short-lived signed URLs (docs/11) via the stable `/api/v1/media/:id/file` redirect.
+ */
+@Injectable()
+export class MediaService implements OnModuleInit, OnModuleDestroy {
+  private readonly s3: S3Client;
+  private readonly signer: S3Client;
+  private bucketReady: Promise<void> | null = null;
+
+  constructor(private readonly prisma: PrismaService) {
+    const base = {
+      region: config.S3_REGION,
+      forcePathStyle: s3ForcePathStyle,
+      credentials: { accessKeyId: config.S3_ACCESS_KEY, secretAccessKey: config.S3_SECRET_KEY },
+      // Fail fast when storage is down instead of hanging a request or a worker job.
+      maxAttempts: 2,
+      requestHandler: { connectionTimeout: 3_000, requestTimeout: 60_000 },
+    };
+    this.s3 = new S3Client({ ...base, endpoint: config.S3_ENDPOINT });
+    // Signing is offline; sign against the host the browser can reach when it differs from the internal one.
+    this.signer = config.S3_PUBLIC_ENDPOINT ? new S3Client({ ...base, endpoint: config.S3_PUBLIC_ENDPOINT }) : this.s3;
+  }
+
+  /** Best effort: make sure the bucket exists at startup. Storage being down must never stop the process. */
+  async onModuleInit() {
+    await this.ensureBucket().catch((err) => logger.warn({ err: String(err) }, 'media: object storage not reachable at startup; will retry on first use'));
+  }
+
+  onModuleDestroy() {
+    this.s3.destroy();
+    if (this.signer !== this.s3) this.signer.destroy();
+  }
+
+  /**
+   * Stores bytes and registers a media_assets row. Idempotent: the same idempotencyKey returns the existing asset
+   * (no second upload). Key layout: `ws/<workspaceId>/<kind>/<sha256>.<ext>` (content-addressed, so identical bytes
+   * in one workspace share one object).
+   */
+  async put(input: PutMediaInput): Promise<PutMediaResult> {
+    if (!input.idempotencyKey) throw Errors.validation({ idempotencyKey: 'required' });
+    if (!MEDIA_KINDS.includes(input.kind)) throw Errors.validation({ kind: `must be one of ${MEDIA_KINDS.join(', ')}` });
+    if (!Buffer.isBuffer(input.body)) throw Errors.validation({ body: 'must be a Buffer' });
+
+    const existing = await this.prisma.mediaAsset.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
+    if (existing) return this.reuse(existing, input.workspaceId);
+
+    const sha256 = createHash('sha256').update(input.body).digest('hex');
+    const storageKey = `ws/${input.workspaceId}/${input.kind}/${sha256}.${extFor(input.mime)}`;
+    await this.upload(storageKey, input.body, input.mime);
+
+    try {
+      const row = await this.prisma.mediaAsset.create({
+        data: {
+          workspaceId: input.workspaceId,
+          projectId: input.projectId ?? null,
+          runId: input.runId ?? null,
+          kind: input.kind,
+          storageKey,
+          sha256,
+          bytes: input.body.length,
+          mime: input.mime,
+          durationMs: input.durationMs == null ? null : Math.round(input.durationMs),
+          providerId: input.providerId ?? null,
+          licence: input.licence ?? null,
+          idempotencyKey: input.idempotencyKey,
+        },
+      });
+      return { id: row.id, storageKey: row.storageKey, sha256: row.sha256, bytes: row.bytes };
+    } catch (err) {
+      // Lost a race with a concurrent put using the same key: return the winner (the object is identical or harmless).
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const winner = await this.prisma.mediaAsset.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
+        if (winner) return this.reuse(winner, input.workspaceId);
+      }
+      throw err;
+    }
+  }
+
+  async getBuffer(assetId: string): Promise<Buffer> {
+    const asset = await this.find(assetId);
+    if (!asset) throw Errors.notFound('Media asset');
+    await this.ensureBucket();
+    try {
+      const out = await this.s3.send(new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: asset.storageKey }));
+      if (!out.Body) throw Errors.notFound('Media file');
+      return Buffer.from(await out.Body.transformToByteArray());
+    } catch (err) {
+      throw this.mapError(err, 'Media file');
+    }
+  }
+
+  /** A short-lived signed GET URL (docs/11). Default 300 s. `download` makes the browser save it under that file name. */
+  async signedUrl(assetId: string, ttlSeconds: number = config.MEDIA_URL_TTL_S, download?: string): Promise<string> {
+    const asset = await this.find(assetId);
+    if (!asset) throw Errors.notFound('Media asset');
+    const expiresIn = Math.max(1, Math.min(Math.round(ttlSeconds), 7 * 24 * 3600));
+    const filename = download?.replace(/[^\w.\- ]/g, '_');
+    return getSignedUrl(
+      this.signer,
+      new GetObjectCommand({
+        Bucket: config.S3_BUCKET, Key: asset.storageKey, ResponseContentType: asset.mime,
+        ...(filename ? { ResponseContentDisposition: `attachment; filename="${filename}"` } : {}),
+      }),
+      { expiresIn },
+    );
+  }
+
+  /**
+   * A user upload (FR-MED-02), streamed straight to storage: hashed on the way, size-checked against the declared
+   * Content-Length (a mismatch deletes the object), then registered as a `upload` asset with its checksum.
+   */
+  async putStream(input: { workspaceId: string; projectId?: string | null; mime: string; bytes: number; name: string; stream: Readable; idempotencyKey: string }): Promise<PutMediaResult> {
+    await this.ensureBucket();
+    const storageKey = `ws/${input.workspaceId}/upload/${randomUUID()}.${extFor(input.mime)}`;
+    const hash = createHash('sha256');
+    let seen = 0;
+    const counter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        seen += chunk.length;
+        if (seen > input.bytes) return cb(new Error('The upload is larger than its declared size'));
+        hash.update(chunk);
+        cb(null, chunk);
+      },
+    });
+    input.stream.on('error', (e) => counter.destroy(e));
+    input.stream.pipe(counter);
+    try {
+      await this.s3.send(new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: storageKey, Body: counter, ContentType: input.mime, ContentLength: input.bytes }));
+    } catch (err) {
+      await this.s3.send(new DeleteObjectCommand({ Bucket: config.S3_BUCKET, Key: storageKey })).catch(() => {});
+      if ((err as Error).message?.includes('declared size')) throw Errors.validation({ body: 'The upload is larger than its declared size' });
+      throw this.mapError(err, 'Media bucket');
+    }
+    if (seen !== input.bytes) {
+      await this.s3.send(new DeleteObjectCommand({ Bucket: config.S3_BUCKET, Key: storageKey })).catch(() => {});
+      throw Errors.validation({ body: `Received ${seen} bytes, expected ${input.bytes}` });
+    }
+    const row = await this.prisma.mediaAsset.create({
+      data: { workspaceId: input.workspaceId, projectId: input.projectId ?? null, kind: 'upload', storageKey, sha256: hash.digest('hex'), bytes: seen, mime: input.mime, name: input.name, idempotencyKey: input.idempotencyKey },
+    });
+    return { id: row.id, storageKey: row.storageKey, sha256: row.sha256, bytes: row.bytes };
+  }
+
+  /** Stable same-origin URL the UI can embed; the controller redirects it to a fresh signed URL. */
+  fileUrl(assetId: string): string {
+    return `/api/v1/media/${assetId}/file`;
+  }
+
+  /** The asset if it exists and belongs to this workspace, else null (cross-workspace reads look like 404s). */
+  async findInWorkspace(assetId: string, workspaceId: string) {
+    const asset = await this.find(assetId);
+    return asset && asset.workspaceId === workspaceId ? asset : null;
+  }
+
+  // ---------- internals ----------
+
+  private find(assetId: string) {
+    if (typeof assetId !== 'string' || !UUID.test(assetId)) return Promise.resolve(null);
+    return this.prisma.mediaAsset.findUnique({ where: { id: assetId } });
+  }
+
+  private reuse(row: { id: string; workspaceId: string; storageKey: string; sha256: string; bytes: number }, workspaceId: string): PutMediaResult {
+    // Idempotency keys are global; never hand one workspace another workspace's asset.
+    if (row.workspaceId !== workspaceId) throw Errors.conflict('This idempotency key is already used by another asset.');
+    return { id: row.id, storageKey: row.storageKey, sha256: row.sha256, bytes: row.bytes };
+  }
+
+  private async upload(key: string, body: Buffer, mime: string) {
+    await this.ensureBucket();
+    try {
+      // Content-addressed: if these exact bytes are already stored, skip the upload.
+      const head = await this.s3.send(new HeadObjectCommand({ Bucket: config.S3_BUCKET, Key: key })).catch((err) => {
+        if (isNotFound(err)) return null;
+        throw err;
+      });
+      if (head && head.ContentLength === body.length) return;
+      await this.s3.send(
+        new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: key, Body: body, ContentType: mime, ContentLength: body.length }),
+      );
+    } catch (err) {
+      throw this.mapError(err, 'Media bucket');
+    }
+  }
+
+  /** Creates the bucket if missing (Compose normally does). Cached once it succeeds; retried after a failure. */
+  private ensureBucket(): Promise<void> {
+    if (!this.bucketReady) {
+      this.bucketReady = (async () => {
+        try {
+          await this.s3.send(new HeadBucketCommand({ Bucket: config.S3_BUCKET }));
+        } catch (err) {
+          if (!isNotFound(err)) throw this.mapError(err, 'Media bucket');
+          try {
+            await this.s3.send(new CreateBucketCommand({ Bucket: config.S3_BUCKET }));
+            logger.info({ bucket: config.S3_BUCKET }, 'media: created bucket');
+          } catch (e) {
+            const name = (e as { name?: string })?.name;
+            if (name !== 'BucketAlreadyOwnedByYou' && name !== 'BucketAlreadyExists') throw this.mapError(e, 'Media bucket');
+          }
+        }
+      })().catch((err) => {
+        this.bucketReady = null;
+        throw err;
+      });
+    }
+    return this.bucketReady;
+  }
+
+  private mapError(err: unknown, what: string): Error {
+    if (err instanceof AppError) return err;
+    if (isNotFound(err)) return Errors.notFound(what);
+    const status = s3Status(err);
+    if (status === undefined || status >= 500 || status === 429) {
+      logger.warn({ err: String(err), status }, 'media: object storage error');
+      return unavailable();
+    }
+    return err instanceof Error ? err : new Error(String(err));
+  }
+
+  /**
+   * Retention purge (ADR-010): deletes every stored object of a workspace (keys are always under ws/<workspaceId>/).
+   * Returns how many objects were removed. Safe to repeat.
+   */
+  async deleteWorkspaceObjects(workspaceId: string): Promise<number> {
+    if (!/^[0-9a-f-]{36}$/.test(workspaceId)) throw new Error('bad workspace id');
+    const prefix = `ws/${workspaceId}/`;
+    let removed = 0;
+    let token: string | undefined;
+    do {
+      const page = await this.s3.send(new ListObjectsV2Command({ Bucket: config.S3_BUCKET, Prefix: prefix, ContinuationToken: token, MaxKeys: 1000 }));
+      const keys = (page.Contents ?? []).map((o) => o.Key!).filter((k) => k.startsWith(prefix));
+      if (keys.length) {
+        await this.s3.send(new DeleteObjectsCommand({ Bucket: config.S3_BUCKET, Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: true } }));
+        removed += keys.length;
+      }
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+    return removed;
+  }
+
+}

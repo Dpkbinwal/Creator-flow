@@ -1,0 +1,118 @@
+// Final assembly (docs/07 §9): scene clips (normalised to W×H@fps, concatenated, padded/trimmed to the voice),
+// burned-in ASS captions, voice + optional generated music bed ducked under the voice (sidechaincompress),
+// loudness normalised to -14 LUFS / TP -1.5 → H.264 High yuv420p + AAC 48 kHz, +faststart.
+import { promises as fsp } from 'fs';
+import * as path from 'path';
+import { PermanentError } from '@cf/shared';
+import { ambientBed, parseWavHeader } from './audio';
+import { ffmpeg, probeFile } from './ffmpeg';
+import { JobScope, makeTempDir } from './util';
+
+export interface AssembleInput {
+  clips: Buffer[];
+  voiceWav: Buffer;
+  captionsAss?: string | null;
+  music?: 'ambient' | null;
+  width: number;
+  height: number;
+  fps: number;
+}
+
+const TARGET_I = -14;
+const LIMIT_DB = -2.0; // sample-peak ceiling; true peak lands ≈ -1.5 dBTP
+const LOUDNESS_TOLERANCE = 0.3;
+
+/** ebur128 summary of an audio-only graph: integrated loudness and true peak. */
+export async function measureLoudness(inputs: string[], graph: string, scope: JobScope, cwd: string): Promise<{ i: number | null; tp: number | null }> {
+  let i: number | null = null, tp: number | null = null, section = '';
+  await ffmpeg([...inputs.flatMap((f) => ['-i', f]), '-filter_complex', `${graph},ebur128=peak=true:framelog=verbose[m]`, '-map', '[m]', '-f', 'null', '-'], {
+    signal: scope.signal,
+    cwd,
+    onStderrLine: (l) => parseEbur128Line(l),
+  });
+  function parseEbur128Line(l: string) {
+    if (/Integrated loudness:/.test(l)) section = 'I';
+    else if (/True peak:/.test(l)) section = 'TP';
+    const mi = l.match(/^\s+I:\s+(-?[\d.]+|-inf)\s+LUFS/);
+    if (mi && section === 'I') i = mi[1] === '-inf' ? null : +mi[1];
+    const mp = l.match(/^\s+Peak:\s+(-?[\d.]+|-inf)\s+dBFS/);
+    if (mp && section === 'TP') tp = mp[1] === '-inf' ? null : +mp[1];
+  }
+  return { i, tp };
+}
+
+export async function assemble(input: AssembleInput, workRoot: string, scope: JobScope): Promise<{ mp4: Buffer; durationMs: number }> {
+  const { width: W, height: H, fps } = input;
+  if (!input.clips.length) throw PermanentError('assemble needs at least one clip');
+  const tmp = await makeTempDir(workRoot);
+  try {
+    const clipFiles = input.clips.map((_, i) => `clip-${String(i).padStart(3, '0')}.mp4`);
+    await Promise.all(input.clips.map((c, i) => fsp.writeFile(path.join(tmp.dir, clipFiles[i]), c)));
+    await fsp.writeFile(path.join(tmp.dir, 'voice.wav'), input.voiceWav);
+    const wav = parseWavHeader(input.voiceWav);
+    const voiceMs = wav?.durationMs ?? (await probeFile(path.join(tmp.dir, 'voice.wav'), scope.signal)).durationMs;
+    if (!(voiceMs > 0)) throw PermanentError('The voice track is empty or unreadable');
+    const D = (voiceMs / 1000).toFixed(3);
+    const hasCaptions = !!input.captionsAss?.trim();
+    if (hasCaptions) await fsp.writeFile(path.join(tmp.dir, 'captions.ass'), input.captionsAss!, 'utf8');
+    const hasMusic = input.music === 'ambient';
+    if (hasMusic) await fsp.writeFile(path.join(tmp.dir, 'music.wav'), await ambientBed(voiceMs / 1000 + 0.1, scope.signal));
+
+    // ----- audio graph (voice is input V, music input M) -----
+    const audioGraph = (V: number, M: number) => {
+      const fmt = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
+      const voice = `[${V}:a:0]${fmt},apad=whole_dur=${D},atrim=0:${D},asetpts=PTS-STARTPTS`;
+      if (!hasMusic) return `${voice}[mix]`;
+      return [
+        `${voice},asplit=2[vm][vsc]`,
+        `[${M}:a:0]${fmt},lowpass=f=3200,aecho=0.8:0.6:70|140:0.22|0.12,volume=0.45,apad=whole_dur=${D},atrim=0:${D},asetpts=PTS-STARTPTS[mus]`,
+        `[mus][vsc]sidechaincompress=threshold=0.015:ratio=8:attack=20:release=450[duck]`,
+        `[vm][duck]amix=inputs=2:duration=first:normalize=0[mix]`,
+      ].join(';');
+    };
+    const audioInputs = ['voice.wav', ...(hasMusic ? ['music.wav'] : [])];
+    // Loudness: measured gain + limiter, re-measured until within tolerance (single-pass loudnorm undershoots on
+    // peaky speech because its true-peak limiter holds the level down).
+    let gain = 0;
+    const chain = (g: number) => `[mix]volume=${g.toFixed(2)}dB,alimiter=limit=${Math.pow(10, LIMIT_DB / 20).toFixed(4)}:attack=5:release=60:level=false:latency=true`;
+    const m0 = await measureLoudness(audioInputs, `${audioGraph(0, 1)};${chain(0)}`, scope, tmp.dir);
+    if (m0.i !== null) {
+      gain = TARGET_I - m0.i;
+      for (let k = 0; k < 3; k++) {
+        const m = await measureLoudness(audioInputs, `${audioGraph(0, 1)};${chain(gain)}`, scope, tmp.dir);
+        if (m.i === null || Math.abs(m.i - TARGET_I) <= LOUDNESS_TOLERANCE) break;
+        gain += TARGET_I - m.i;
+      }
+    }
+    gain = Math.max(-40, Math.min(40, gain));
+
+    // ----- video graph (clips are inputs 0..n-1) -----
+    const n = clipFiles.length;
+    const V = n, M = n + 1;
+    const vparts = clipFiles.map(
+      (_, i) => `[${i}:v:0]fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`,
+    );
+    const concat = `${clipFiles.map((_, i) => `[v${i}]`).join('')}concat=n=${n}:v=1:a=0[vc]`;
+    const vout = `[vc]tpad=stop_mode=clone:stop_duration=${D},trim=duration=${D},setpts=PTS-STARTPTS${hasCaptions ? ',subtitles=filename=captions.ass' : ''},format=yuv420p[vout]`;
+    const graph = [...vparts, concat, vout, audioGraph(V, M), `${chain(gain)},aresample=48000[aout]`].join(';');
+
+    const args = [
+      '-y', '-loglevel', 'error',
+      ...clipFiles.flatMap((f) => ['-i', f]),
+      '-i', 'voice.wav',
+      ...(hasMusic ? ['-i', 'music.wav'] : []),
+      '-filter_complex', graph,
+      '-map', '[vout]', '-map', '[aout]',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(fps), '-g', String(fps * 2),
+      '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
+      '-t', D, '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', 'out.mp4',
+    ];
+    await ffmpeg(args, { signal: scope.signal, cwd: tmp.dir });
+    const outFile = path.join(tmp.dir, 'out.mp4');
+    const p = await probeFile(outFile, scope.signal);
+    const mp4 = await fsp.readFile(outFile);
+    return { mp4, durationMs: p.durationMs };
+  } finally {
+    await tmp.cleanup();
+  }
+}

@@ -1,0 +1,384 @@
+import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Prisma, type Approval, type ReviewComment, type ReviewLink } from '@prisma/client';
+import { createHash, randomBytes } from 'crypto';
+import {
+  REVIEW_TTL_DAYS_DEFAULT,
+  type ApprovalStatus, type ApprovalView, type ReviewCommentBody, type ReviewCommentView, type ReviewDecisionBody, type ReviewLinkView,
+  type ReviewPortalView, type SendForReviewBody, type SendForReviewResult,
+} from '@cf/shared';
+import { config, runsWorker, webPublicUrl } from '../../../platform/config';
+import { AppError, Errors } from '../../../platform/errors';
+import { logger } from '../../../platform/logger';
+import { PrismaService, RedisService } from '../../../platform/platform.module';
+import { RealtimePublisher } from '../../../platform/realtime';
+import { AuditService } from '../../audit/public';
+import type { AuthContext } from '../../auth/public';
+import { MediaService } from '../../media/public';
+import { MessagesService } from '../../notifications/public';
+
+type Tx = Prisma.TransactionClient;
+type ApprovalFull = Approval & { links: ReviewLink[]; comments: ReviewComment[] };
+
+/** What orchestration does when a client decides (registered at start-up: approval never imports orchestration). */
+export interface ApprovalDecisionEvent {
+  kind: 'approved' | 'changes_requested' | 'reopened';
+  approvalId: string; workspaceId: string; runId: string | null; mediaVersionId: string; by: string; comment: string | null;
+}
+export type ApprovalDecisionHandler = (e: ApprovalDecisionEvent) => Promise<void>;
+
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const invalidLink = () => new AppError(401, 'REVIEW_LINK_INVALID', 'This review link is no longer valid. Ask the team for a new one.');
+const conflict = (message: string) => new AppError(409, 'INVALID_TRANSITION', message);
+const LIVE: ApprovalStatus[] = ['pending', 'changes_requested', 'approved'];
+
+/** Client approval bound to one media version and its SHA-256 (FR-APR-01..06, docs/07 §5.3, docs/11 §3.2). */
+@Injectable()
+export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy {
+  private handlers: ApprovalDecisionHandler[] = [];
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly realtime: RealtimePublisher,
+    private readonly media: MediaService,
+    private readonly audit: AuditService,
+    private readonly messages: MessagesService,
+  ) {}
+
+  private reminderTimer?: NodeJS.Timeout;
+  onApplicationBootstrap() {
+    if (runsWorker) this.reminderTimer = setInterval(() => void this.remind().catch(() => {}), config.APPROVAL_REMINDER_TICK_MS);
+  }
+  onModuleDestroy() { if (this.reminderTimer) clearInterval(this.reminderTimer); }
+
+  /** The review e-mail (FR-APR-01): link, version, due date and the team's message. */
+  private async emailClient(workspaceId: string, approvalId: string, to: string, url: string, reminder: boolean) {
+    const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: approvalId }, include: { mediaVersion: { select: { version: true } } } });
+    const p = await this.prisma.project.findUniqueOrThrow({ where: { id: r.projectId }, select: { title: true, workspace: { select: { name: true } } } });
+    const due = r.dueAt ? `Please review by ${r.dueAt.toUTCString()}.\n` : '';
+    return this.messages.send({
+      workspaceId, channel: 'email', to, kind: reminder ? 'approval.reminder' : 'approval.review_link',
+      subject: `${reminder ? 'Reminder: ' : ''}${p.workspace.name} sent "${p.title}" (v${r.mediaVersion.version}) for your review`,
+      body: `${r.message ? r.message + '\n\n' : ''}${due}Watch, comment and approve here (no login needed):\n${url}\n\nThis link only works for this version. Do not forward it.`,
+    });
+  }
+
+  /**
+   * FR-APR-07: remind the client 24 h before the due date and when overdue, at most once a day. A review link's token
+   * is never stored, so each reminder carries a fresh link (the earlier ones keep working until they expire).
+   */
+  async remind() {
+    const soon = new Date(Date.now() + 24 * 3600_000);
+    const dayAgo = new Date(Date.now() - 24 * 3600_000);
+    const due = await this.prisma.approval.findMany({ where: { status: 'pending', clientEmail: { not: null }, dueAt: { not: null, lte: soon }, OR: [{ remindedAt: null }, { remindedAt: { lt: dayAgo } }] }, take: 50 });
+    let sent = 0;
+    for (const a of due) {
+      const claimed = await this.prisma.approval.updateMany({ where: { id: a.id, OR: [{ remindedAt: null }, { remindedAt: { lt: dayAgo } }] }, data: { remindedAt: new Date() } });
+      if (!claimed.count) continue;
+      const token = randomBytes(32).toString('base64url');
+      const link = await this.prisma.reviewLink.create({ data: { workspaceId: a.workspaceId, approvalId: a.id, tokenHash: sha(token), expiresAt: new Date(Math.max(Date.now() + 7 * 86_400_000, (a.dueAt?.getTime() ?? 0) + 3 * 86_400_000)) } });
+      await this.emailClient(a.workspaceId, a.id, a.clientEmail!, `${webPublicUrl}/review/${token}`, true);
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'system', action: 'approval.reminder', targetType: 'approval', targetId: a.id, after: { linkId: link.id, overdue: !!a.dueAt && a.dueAt < new Date() } });
+      sent++;
+    }
+    return { sent };
+  }
+
+  onDecision(h: ApprovalDecisionHandler) { this.handlers.push(h); }
+
+  private async notify(e: ApprovalDecisionEvent) {
+    this.realtime.workspace(e.workspaceId, { type: 'approval.updated', payload: { approvalId: e.approvalId, versionId: e.mediaVersionId, status: e.kind === 'reopened' ? 'pending' : e.kind, at: new Date().toISOString() } });
+    for (const h of this.handlers) {
+      try { await h(e); } catch (err) { logger.error({ err: (err as Error).message, approvalId: e.approvalId }, 'approval decision handler failed'); }
+    }
+  }
+  private changed(workspaceId: string, a: Approval) {
+    this.realtime.workspace(workspaceId, { type: 'approval.updated', payload: { approvalId: a.id, versionId: a.mediaVersionId, status: a.status, at: new Date().toISOString() } });
+  }
+
+  // ───────────────────────── views ─────────────────────────
+
+  private linkView(l: ReviewLink, names: Map<string, string>): ReviewLinkView {
+    const status = l.revokedAt ? 'revoked' : l.expiresAt <= new Date() ? 'expired' : 'active';
+    return { id: l.id, expiresAt: l.expiresAt.toISOString(), revokedAt: l.revokedAt?.toISOString() ?? null, createdAt: l.createdAt.toISOString(), lastUsedAt: l.lastUsedAt?.toISOString() ?? null, createdByName: l.createdBy ? names.get(l.createdBy) ?? null : null, status };
+  }
+  commentView(c: ReviewComment): ReviewCommentView {
+    return { id: c.id, atMs: c.atMs, authorKind: c.authorKind as 'client' | 'team', authorName: c.authorName, body: c.body, parentId: c.parentId, resolvedAt: c.resolvedAt?.toISOString() ?? null, createdAt: c.createdAt.toISOString(), isDecision: c.isDecision };
+  }
+
+  private async views(rows: ApprovalFull[], withComments: boolean): Promise<ApprovalView[]> {
+    if (!rows.length) return [];
+    const versions = await this.prisma.mediaVersion.findMany({ where: { id: { in: rows.map((r) => r.mediaVersionId) } } });
+    const projects = await this.prisma.project.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.projectId))] } }, select: { id: true, title: true, clientId: true, client: { select: { name: true } } } });
+    const latest = await this.prisma.mediaVersion.groupBy({ by: ['projectId'], where: { projectId: { in: projects.map((p) => p.id) }, format: '9x16' }, _max: { version: true } });
+    const userIds = [...new Set(rows.flatMap((r) => r.links.map((l) => l.createdBy)).filter((x): x is string => !!x))];
+    const users = userIds.length ? await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [];
+    const names = new Map(users.map((u) => [u.id, u.name]));
+    const now = new Date();
+    return rows.map((r) => {
+      const v = versions.find((x) => x.id === r.mediaVersionId)!;
+      const p = projects.find((x) => x.id === r.projectId)!;
+      const newest = latest.find((x) => x.projectId === r.projectId)?._max.version ?? v.version;
+      return {
+        id: r.id, status: r.status as ApprovalStatus, projectId: r.projectId, projectTitle: p.title, clientId: p.clientId, clientName: p.client.name,
+        runId: r.runId, mediaVersionId: r.mediaVersionId, version: v.version, sha256: r.sha256,
+        videoUrl: this.media.fileUrl(v.assetId), thumbUrl: v.thumbAssetId ? this.media.fileUrl(v.thumbAssetId) : null, durationMs: v.durationMs,
+        dueAt: r.dueAt?.toISOString() ?? null, overdue: !!r.dueAt && r.dueAt < now && (r.status === 'pending' || r.status === 'changes_requested'),
+        message: r.message, clientEmail: r.clientEmail, decidedAt: r.decidedAt?.toISOString() ?? null, decidedByName: r.decidedByName, decisionComment: r.decisionComment,
+        createdAt: r.createdAt.toISOString(), commentCount: r.comments.length, openCommentCount: r.comments.filter((c) => !c.resolvedAt).length,
+        links: r.links.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).map((l) => this.linkView(l, names)),
+        comments: withComments ? r.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.commentView(c)) : undefined,
+        newerVersion: r.status === 'void' && newest > v.version ? newest : null,
+      };
+    });
+  }
+
+  // ───────────────────────── team side ─────────────────────────
+
+  async list(a: AuthContext, q: { status: string; projectId?: string }) {
+    const status = q.status === 'open' ? { in: ['pending', 'changes_requested'] } : q.status === 'all' ? undefined : q.status;
+    const rows = await this.prisma.approval.findMany({
+      where: { workspaceId: a.workspaceId, ...(status ? { status } : {}), ...(q.projectId ? { projectId: q.projectId } : {}) },
+      include: { links: true, comments: true }, orderBy: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }], take: 200,
+    });
+    return { items: await this.views(rows, false) };
+  }
+
+  private async find(a: AuthContext, id: string) {
+    const r = await this.prisma.approval.findFirst({ where: { id, workspaceId: a.workspaceId }, include: { links: true, comments: true } });
+    if (!r) throw Errors.notFound('Approval');
+    return r;
+  }
+
+  async get(a: AuthContext, id: string) {
+    return (await this.views([await this.find(a, id)], true))[0]!;
+  }
+
+  /** The live (not void) approval of a version, if any (publishing checks status + sha256, FR-PUB-03). */
+  liveFor(mediaVersionId: string) {
+    return this.prisma.approval.findFirst({ where: { mediaVersionId, status: { not: 'void' } } });
+  }
+
+  /** The live approval for a version, created if missing. Refuses a version that a newer render replaced. */
+  async ensureLive(tx: Tx, v: { id: string; workspaceId: string; projectId: string; runId: string | null; version: number; sha256: string }, createdBy: string | null, id?: string) {
+    const live = await tx.approval.findFirst({ where: { mediaVersionId: v.id, status: { not: 'void' } } });
+    if (live) return { approval: live, created: false };
+    const newer = await tx.mediaVersion.count({ where: { projectId: v.projectId, format: '9x16', version: { gt: v.version } } });
+    if (newer) throw conflict(`Version ${v.version} was replaced by a newer render. Send the newest version instead.`);
+    const approval = await tx.approval.create({ data: { ...(id ? { id } : {}), workspaceId: v.workspaceId, projectId: v.projectId, runId: v.runId, mediaVersionId: v.id, sha256: v.sha256, createdBy } });
+    return { approval, created: true };
+  }
+
+  async send(a: AuthContext, versionId: string, body: SendForReviewBody): Promise<SendForReviewResult> {
+    const v = await this.prisma.mediaVersion.findFirst({ where: { id: versionId, workspaceId: a.workspaceId } });
+    if (!v) throw Errors.notFound('Media version');
+    const token = randomBytes(32).toString('base64url'); // 256 bits; only its hash is stored
+    const days = body.expiresInDays ?? REVIEW_TTL_DAYS_DEFAULT;
+    let reopened: Approval | null = null;
+    const { approval, link } = await this.prisma.$transaction(async (tx) => {
+      const { approval: live } = await this.ensureLive(tx, v, a.userId);
+      let approval = live;
+      // Sending a version again after "changes requested" means the team stands by it: it is open for a decision again.
+      if (live.status === 'changes_requested') {
+        approval = await tx.approval.update({ where: { id: live.id }, data: { status: 'pending', decidedAt: null, decidedByName: null, decisionComment: null, version: { increment: 1 } } });
+        reopened = approval;
+      }
+      approval = await tx.approval.update({
+        where: { id: approval.id },
+        data: { ...(body.dueAt !== undefined ? { dueAt: new Date(body.dueAt) } : {}), ...(body.message !== undefined ? { message: body.message || null } : {}), ...(body.clientEmail !== undefined ? { clientEmail: body.clientEmail } : {}), version: { increment: 1 } },
+      });
+      const link = await tx.reviewLink.create({ data: { workspaceId: a.workspaceId, approvalId: approval.id, tokenHash: sha(token), expiresAt: new Date(Date.now() + days * 86_400_000), createdBy: a.userId } });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'review_link.create', targetType: 'approval', targetId: approval.id, after: { linkId: link.id, mediaVersionId: v.id, version: v.version, expiresAt: link.expiresAt, clientEmail: body.clientEmail ?? null }, ip: a.ip }, tx);
+      return { approval, link };
+    });
+    if (reopened) await this.notify({ kind: 'reopened', approvalId: approval.id, workspaceId: a.workspaceId, runId: approval.runId, mediaVersionId: v.id, by: 'team', comment: null });
+    else this.changed(a.workspaceId, approval);
+    const view = await this.get(a, approval.id);
+    const url = `${webPublicUrl}/review/${token}`;
+    const names = new Map([[a.userId, (await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true } }))?.name ?? '']]);
+    // E-mail delivery arrives with the notifications work (Phase 9); until then the team copies the link.
+    let emailed = false;
+    let emailNote = 'Copy the link and send it to your client.';
+    if (body.clientEmail) {
+      const m = await this.emailClient(a.workspaceId, approval.id, body.clientEmail, url, false);
+      emailed = m.status === 'sent';
+      emailNote = m.status === 'sent' ? `Emailed to ${body.clientEmail}. You can also copy the link.`
+        : m.status === 'simulated' ? `Email sending is not set up yet (simulated: the message is in Ops → Messages), so nothing was sent to ${body.clientEmail}. Copy the link and send it yourself.`
+        : `The email to ${body.clientEmail} failed (${m.error ?? 'unknown error'}). Copy the link and send it yourself.`;
+    }
+    return { approval: view, link: { ...this.linkView(link, names), url }, emailed, emailNote };
+  }
+
+  async revoke(a: AuthContext, linkId: string): Promise<ReviewLinkView> {
+    const l = await this.prisma.reviewLink.findFirst({ where: { id: linkId, workspaceId: a.workspaceId } });
+    if (!l) throw Errors.notFound('Review link');
+    const updated = l.revokedAt ? l : await this.prisma.reviewLink.update({ where: { id: l.id }, data: { revokedAt: new Date() } });
+    if (!l.revokedAt) await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'review_link.revoke', targetType: 'approval', targetId: l.approvalId, after: { linkId: l.id }, ip: a.ip });
+    const names = new Map<string, string>();
+    return this.linkView(updated, names);
+  }
+
+  async teamComment(a: AuthContext, id: string, body: { atMs: number; body: string; parentId?: string }) {
+    const r = await this.find(a, id);
+    if (body.parentId && !r.comments.some((c) => c.id === body.parentId)) throw Errors.notFound('Comment');
+    const me = await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true } });
+    const c = await this.prisma.reviewComment.create({ data: { workspaceId: a.workspaceId, approvalId: r.id, atMs: body.atMs, authorKind: 'team', authorName: me?.name ?? 'Team', authorId: a.userId, body: body.body, parentId: body.parentId ?? null } });
+    this.changed(a.workspaceId, r);
+    return this.commentView(c);
+  }
+
+  async resolveComment(a: AuthContext, id: string, commentId: string) {
+    const r = await this.find(a, id);
+    const c = r.comments.find((x) => x.id === commentId);
+    if (!c) throw Errors.notFound('Comment');
+    const updated = c.resolvedAt ? c : await this.prisma.reviewComment.update({ where: { id: c.id }, data: { resolvedAt: new Date(), resolvedBy: a.userId } });
+    this.changed(a.workspaceId, r);
+    return this.commentView(updated);
+  }
+
+  /**
+   * A new final render exists: every other live approval on the project is void (FR-APR-05). Called in the same
+   * transaction that creates the media version, so an approval can never outlive the version it approved.
+   */
+  async voidForNewVersion(tx: Tx, projectId: string, newVersionId: string) {
+    const r = await tx.approval.updateMany({ where: { projectId, mediaVersionId: { not: newVersionId }, status: { in: LIVE } }, data: { status: 'void', voidedAt: new Date(), version: { increment: 1 } } });
+    return r.count;
+  }
+
+  /** Dev/test shortcut behind ALLOW_INTERNAL_APPROVAL: record a team approval (audited, marked as internal). */
+  async approveInternally(a: AuthContext, approvalId: string) {
+    const me = await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true } });
+    const r = await this.prisma.approval.updateMany({
+      where: { id: approvalId, workspaceId: a.workspaceId, status: { in: ['pending', 'changes_requested'] } },
+      data: { status: 'approved', decidedAt: new Date(), decidedByName: `${me?.name ?? 'Team'} (internal)`, version: { increment: 1 } },
+    });
+    if (r.count) {
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'approval.approve_internal', targetType: 'approval', targetId: approvalId, ip: a.ip });
+      this.realtime.workspace(a.workspaceId, { type: 'approval.updated', payload: { approvalId, status: 'approved', at: new Date().toISOString() } });
+    }
+  }
+
+  // ───────────────────────── client portal ─────────────────────────
+
+  /**
+   * Authorization: Review <token>. Unknown, expired or revoked → 401 REVIEW_LINK_INVALID; 60 requests/min per token.
+   * An IP that sends REVIEW_BAD_TOKENS_PER_MIN invalid tokens within a minute gets 429 before any lookup: the tokens
+   * cannot be guessed, this just stops the noise and the database work.
+   */
+  async resolveToken(header: string | undefined, ip: string | null = null) {
+    const badKey = `cf:rl:review-bad:${ip ?? 'unknown'}`;
+    const bad = await this.redis.get(badKey).catch(() => null);
+    if (bad && Number(bad) >= config.REVIEW_BAD_TOKENS_PER_MIN) throw Errors.rateLimited();
+    const fail = async () => {
+      try {
+        const n = await this.redis.incr(badKey);
+        if (n === 1) await this.redis.expire(badKey, 60);
+      } catch { /* fail open, like the other limiters */ }
+      return invalidLink();
+    };
+    const m = /^Review\s+([A-Za-z0-9_-]{20,200})$/.exec(header?.trim() ?? '');
+    if (!m) throw await fail();
+    const hash = sha(m[1]!);
+    try {
+      const key = `cf:rl:review:${hash.slice(0, 32)}`;
+      const n = await this.redis.incr(key);
+      if (n === 1) await this.redis.expire(key, 60);
+      if (n > config.REVIEW_RATE_LIMIT_PER_MIN) throw Errors.rateLimited();
+    } catch (e) {
+      if ((e as { code?: string }).code === 'RATE_LIMITED') throw e;
+      logger.warn({ err: (e as Error).message }, 'review rate limiter unavailable; failing open');
+    }
+    const link = await this.prisma.reviewLink.findUnique({ where: { tokenHash: hash }, include: { approval: true } });
+    if (!link || link.revokedAt || link.expiresAt <= new Date()) throw await fail();
+    if (!link.lastUsedAt || Date.now() - link.lastUsedAt.getTime() > 60_000) {
+      await this.prisma.reviewLink.update({ where: { id: link.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
+    }
+    return link;
+  }
+
+  private async captions(runId: string | null, versionId: string) {
+    if (!runId) return [];
+    const out = await this.prisma.stepOutput.findFirst({ where: { runId, node: 'edit', data: { path: ['mediaVersionId'], equals: versionId } }, orderBy: { version: 'desc' } });
+    const assetId = (out?.data as { captionsAssetId?: string | null } | null)?.captionsAssetId;
+    if (!assetId) return [];
+    const ass = (await this.media.getBuffer(assetId)).toString('utf8');
+    const t = (s: string) => { const [h, m, sec] = s.split(':'); return Math.round(((Number(h) * 60 + Number(m)) * 60 + Number(sec)) * 1000); };
+    return ass.split(/\r?\n/).filter((l) => l.startsWith('Dialogue:')).map((l) => {
+      const parts = l.slice('Dialogue:'.length).split(',');
+      const text = parts.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\N/g, ' ').replace(/\s+/g, ' ').trim();
+      return { startMs: t(parts[1]!.trim()), endMs: t(parts[2]!.trim()), text };
+    }).filter((c) => c.text);
+  }
+
+  async portal(header: string | undefined, ip: string | null = null): Promise<ReviewPortalView> {
+    const link = await this.resolveToken(header, ip);
+    return this.portalView(link.approvalId, link.expiresAt);
+  }
+
+  async portalVersion(header: string | undefined, version: number, ip: string | null = null): Promise<ReviewPortalView> {
+    const link = await this.resolveToken(header, ip);
+    const v = await this.prisma.mediaVersion.findUniqueOrThrow({ where: { id: link.approval.mediaVersionId }, select: { version: true } });
+    if (v.version !== version) throw Errors.notFound('Version');
+    return this.portalView(link.approvalId, link.expiresAt);
+  }
+
+  private async portalView(approvalId: string, expiresAt: Date): Promise<ReviewPortalView> {
+    const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: approvalId }, include: { comments: true, mediaVersion: true } });
+    const v = r.mediaVersion;
+    const p = await this.prisma.project.findUniqueOrThrow({ where: { id: r.projectId }, include: { client: { include: { brandKit: true } }, workspace: { select: { name: true } } } });
+    const versions = await this.prisma.mediaVersion.findMany({ where: { projectId: r.projectId, format: '9x16' }, orderBy: { version: 'desc' }, include: { approvals: { orderBy: { createdAt: 'desc' }, take: 1 } } });
+    const colors = (p.client.brandKit?.colors ?? {}) as Record<string, string>;
+    return {
+      approvalId: r.id, status: r.status as ApprovalStatus, workspaceName: p.workspace.name, clientName: p.client.name, projectTitle: p.title,
+      brandColor: colors.primary ?? colors.accent ?? null,
+      version: v.version, sha256: r.sha256,
+      // Short-lived signed URLs straight from storage: the portal has no session, so the same-origin /media route can't serve it.
+      videoUrl: await this.media.signedUrl(v.assetId, 3600), posterUrl: v.thumbAssetId ? await this.media.signedUrl(v.thumbAssetId, 3600) : null,
+      durationMs: v.durationMs, width: v.width, height: v.height,
+      captions: await this.captions(r.runId ?? v.runId, v.id),
+      platforms: p.platforms, publishAt: p.publishAt?.toISOString() ?? null,
+      dueAt: r.dueAt?.toISOString() ?? null, message: r.message, expiresAt: expiresAt.toISOString(),
+      decidedAt: r.decidedAt?.toISOString() ?? null, decidedByName: r.decidedByName, decisionComment: r.decisionComment,
+      comments: r.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.commentView(c)),
+      history: versions.map((x) => ({ version: x.version, createdAt: x.createdAt.toISOString(), status: (x.approvals[0]?.status as ApprovalStatus | undefined) ?? null, current: x.id === v.id })),
+      newerVersion: r.status === 'void' && versions[0] && versions[0].version > v.version ? versions[0].version : null,
+    };
+  }
+
+  async clientComment(header: string | undefined, body: ReviewCommentBody, ip: string | null) {
+    const link = await this.resolveToken(header, ip);
+    const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: link.approvalId }, include: { comments: { select: { id: true } } } });
+    if (r.status === 'void') throw conflict('This version was replaced by a newer one, so it can no longer be commented on.');
+    if (body.parentId && !r.comments.some((c) => c.id === body.parentId)) throw Errors.notFound('Comment');
+    const c = await this.prisma.reviewComment.create({ data: { workspaceId: r.workspaceId, approvalId: r.id, atMs: body.atMs, authorKind: 'client', authorName: body.authorName, body: body.body, parentId: body.parentId ?? null } });
+    await this.audit.record({ workspaceId: r.workspaceId, actorKind: 'client', action: 'review.comment', targetType: 'approval', targetId: r.id, after: { commentId: c.id, atMs: body.atMs, by: body.authorName, linkId: link.id }, ip });
+    this.changed(r.workspaceId, r);
+    return this.commentView(c);
+  }
+
+  /** Approve this exact version, or request changes (comment required). Audited with the reviewer's name and IP. */
+  async decide(header: string | undefined, body: ReviewDecisionBody, ip: string | null): Promise<ReviewPortalView> {
+    const link = await this.resolveToken(header, ip);
+    const approve = body.decision === 'approve';
+    const r = await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.approval.findUniqueOrThrow({ where: { id: link.approvalId }, include: { mediaVersion: { select: { sha256: true } } } });
+      if (cur.status === 'void') throw conflict('This version was replaced by a newer one. The team will send you a new link.');
+      if (cur.status === 'approved') throw conflict('This version is already approved.');
+      if (!approve && cur.status === 'changes_requested') throw conflict('Changes were already requested for this version.');
+      if (cur.mediaVersion.sha256 !== cur.sha256) throw conflict('This video changed after it was sent for review. Ask the team for a new link.');
+      // Conditional update: two decisions racing on the same approval can't both win.
+      const upd = await tx.approval.updateMany({
+        where: { id: cur.id, status: cur.status, version: cur.version },
+        data: { status: approve ? 'approved' : 'changes_requested', decidedAt: new Date(), decidedByName: body.authorName, decisionComment: body.comment?.trim() || null, version: { increment: 1 } },
+      });
+      if (!upd.count) throw conflict('Someone else just decided on this version. Reload to see it.');
+      if (body.comment?.trim()) {
+        await tx.reviewComment.create({ data: { workspaceId: cur.workspaceId, approvalId: cur.id, atMs: body.atMs ?? 0, authorKind: 'client', authorName: body.authorName, body: body.comment.trim(), isDecision: !approve } });
+      }
+      await this.audit.record({ workspaceId: cur.workspaceId, actorKind: 'client', action: approve ? 'approval.approve' : 'approval.request_changes', targetType: 'approval', targetId: cur.id, before: { status: cur.status }, after: { status: approve ? 'approved' : 'changes_requested', by: body.authorName, sha256: cur.sha256, linkId: link.id }, ip }, tx);
+      return cur;
+    });
+    await this.notify({ kind: approve ? 'approved' : 'changes_requested', approvalId: r.id, workspaceId: r.workspaceId, runId: r.runId, mediaVersionId: r.mediaVersionId, by: body.authorName, comment: body.comment?.trim() || null });
+    return this.portalView(r.id, link.expiresAt);
+  }
+}

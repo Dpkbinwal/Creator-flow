@@ -1,0 +1,108 @@
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import type { Project } from '@prisma/client';
+import { CreateProjectBody, ListQuery, UpdateProjectBody } from '@cf/shared';
+import { Errors } from '../../../platform/errors';
+import { page, parse, requireIfMatch, setEtag } from '../../../platform/http';
+import { PrismaService } from '../../../platform/platform.module';
+import { AuditService } from '../../audit/public';
+import { AuthContext, CurrentAuth } from '../../auth/public';
+
+const view = (p: Project & { client?: { name: string } }) => ({
+  ...p,
+  budgetCap: p.budgetCap === null ? null : Number(p.budgetCap), // Decimal → number for JSON
+  voiceSpeed: Number(p.voiceSpeed),
+});
+
+/** Projects (docs/09 §2.2). EDT+; scoped to the caller's workspace. */
+@Controller('projects')
+export class ProjectsController {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  private async find(workspaceId: string, id: string) {
+    const p = await this.prisma.project.findFirst({ where: { id, workspaceId }, include: { client: { select: { name: true } } } });
+    if (!p) throw Errors.notFound('Project');
+    return p;
+  }
+
+  @Get()
+  async list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
+    const { cursor, limit, clientId } = parse(ListQuery, q);
+    const rows = await this.prisma.project.findMany({
+      where: { workspaceId: a.workspaceId, ...(clientId ? { clientId } : {}), ...(cursor ? { id: { lt: cursor } } : {}) },
+      orderBy: { id: 'desc' },
+      take: limit + 1,
+      include: { client: { select: { name: true } } },
+    });
+    const r = page(rows, limit);
+    return { ...r, items: r.items.map(view) };
+  }
+
+  @Post()
+  async create(@CurrentAuth() a: AuthContext, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    const input = parse(CreateProjectBody, body);
+    const client = await this.prisma.client.findFirst({ where: { id: input.clientId, workspaceId: a.workspaceId } });
+    if (!client) throw Errors.notFound('Client');
+    if (client.archivedAt) throw Errors.conflict('This client is archived.');
+    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
+
+    const p = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.project.create({
+        data: {
+          workspaceId: a.workspaceId,
+          clientId: client.id,
+          title: input.title,
+          videoMode: input.videoMode ?? ws.defaultVideoMode,
+          platforms: input.platforms ?? client.defaultPlatforms,
+          language: input.language ?? client.language,
+          publishAt: input.publishAt ? new Date(input.publishAt) : null,
+          noFreeTiers: input.noFreeTiers,
+          budgetCap: input.budgetCap ?? null,
+          topic: input.topic ?? null,
+          ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}),
+        },
+        include: { client: { select: { name: true } } },
+      });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.create', targetType: 'project', targetId: created.id, after: view(created), ip: a.ip }, tx);
+      return created;
+    });
+    res.status(201);
+    setEtag(res, p.version);
+    return view(p);
+  }
+
+  @Get(':id')
+  async get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
+    const p = await this.find(a.workspaceId, id);
+    setEtag(res, p.version);
+    return view(p);
+  }
+
+  @Patch(':id')
+  async update(
+    @CurrentAuth() a: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+    @Headers('if-match') ifMatch: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const input = parse(UpdateProjectBody, body);
+    const version = requireIfMatch(ifMatch);
+    const before = await this.find(a.workspaceId, id);
+    const data = {
+      ...input,
+      ...(input.publishAt !== undefined ? { publishAt: input.publishAt ? new Date(input.publishAt) : null } : {}),
+    };
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const r = await tx.project.updateMany({ where: { id, workspaceId: a.workspaceId, version }, data: { ...data, version: { increment: 1 } } });
+      if (r.count === 0) throw Errors.precondition('This project was changed by someone else. Reload and try again.', { currentVersion: before.version });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.update', targetType: 'project', targetId: id, before: view(before), after: input, ip: a.ip }, tx);
+      return tx.project.findUniqueOrThrow({ where: { id }, include: { client: { select: { name: true } } } });
+    });
+    setEtag(res, updated.version);
+    return view(updated);
+  }
+}

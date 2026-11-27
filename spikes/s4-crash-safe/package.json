@@ -1,0 +1,22 @@
+{
+  "name": "@cf/spike-s4",
+  "version": "0.1.0",
+  "private": true,
+  "description": "POC-2 spike S4: crash-safe pipeline core (outbox + BullMQ + reconciler) with chaos tests",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "chaos": "tsc -p tsconfig.json && node dist/chaos.js"
+  },
+  "dependencies": {
+    "bullmq": "~5.81.6",
+    "dotenv": "^16.4.7",
+    "ioredis": "^5.4.2",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.6.3"
+  }
+}

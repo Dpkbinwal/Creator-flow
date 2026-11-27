@@ -1,0 +1,79 @@
+{
+  "name": "@cf/backend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "ts-node-dev --respawn --transpile-only src/main.ts",
+    "start": "node dist/main.js",
+    "prisma": "node scripts/prisma.mjs",
+    "db:generate": "node scripts/prisma.mjs generate",
+    "db:deploy": "node scripts/prisma.mjs migrate deploy",
+    "seed": "tsc -p tsconfig.json && node dist/seed.js",
+    "platform:grant": "tsc -p tsconfig.json && node dist/platform-grant.js",
+    "test": "jest --runInBand",
+    "chaos": "tsc -p tsconfig.json && node chaos/run-chaos.mjs",
+    "load": "tsc -p tsconfig.json && node load/run-load.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.8.0",
+    "@aws-sdk/client-s3": "^3.1178.0",
+    "@aws-sdk/s3-request-presigner": "^3.1178.0",
+    "@bull-board/api": "^6.7.0",
+    "@bull-board/express": "^6.7.0",
+    "@cf/shared": "workspace:*",
+    "@huggingface/transformers": "3.8.1",
+    "@nestjs/common": "^10.4.15",
+    "@nestjs/core": "^10.4.15",
+    "@nestjs/platform-express": "^10.4.15",
+    "@node-rs/argon2": "^2.0.2",
+    "@prisma/client": "6.19.3",
+    "@sentry/node": "^9",
+    "bullmq": "~5.81.6",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "ffmpeg-static": "5.3.0",
+    "ioredis": "^5.4.2",
+    "kokoro-js": "1.2.1",
+    "pg": "^8.13.1",
+    "phonemizer": "1.2.1",
+    "pino": "^9.6.0",
+    "pino-http": "^10.4.0",
+    "playwright": "1.65.1",
+    "prisma": "6.19.3",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "socket.io": "^4.8.1",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@nestjs/testing": "^10.4.15",
+    "@types/cookie-parser": "^1.4.8",
+    "@types/express": "^4.17.21",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
+    "@types/supertest": "^6.0.2",
+    "autocannon": "^9.0.0",
+    "jest": "^29.7.0",
+    "socket.io-client": "^4.8.1",
+    "supertest": "^7.0.0",
+    "ts-jest": "^29.2.5",
+    "ts-node-dev": "^2.0.0",
+    "typescript": "^5.6.3"
+  },
+  "jest": {
+    "preset": "ts-jest",
+    "testEnvironment": "node",
+    "rootDir": ".",
+    "testMatch": [
+      "<rootDir>/test/**/*.spec.ts"
+    ],
+    "setupFiles": [
+      "<rootDir>/test/setup-env.ts"
+    ],
+    "globalSetup": "<rootDir>/test/global-setup.ts",
+    "testTimeout": 60000
+  }
+}

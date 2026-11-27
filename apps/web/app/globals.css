@@ -1,0 +1,53 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Design tokens from prototype v2 (docs/18 §5). Light on :root; dark via system preference
+   unless the user forced light, or via data-theme="dark". */
+:root {
+  --bg: #fafafa; --surface: #ffffff; --surface-2: #f5f5f6; --surface-3: #ededef; --line: #ececee; --line-2: #dddde1;
+  --fg: #111113; --fg-2: #56575f; --fg-3: #696a72;
+  --ink: #111113; --ink-fg: #ffffff;
+  --accent: #5a46d4; --accent-soft: rgba(90, 70, 212, 0.08);
+  --ok: #12733a; --ok-soft: rgba(18, 115, 58, 0.07); --warn: #965a06; --warn-soft: rgba(202, 138, 4, 0.09);
+  --bad: #c42f3c; --bad-soft: rgba(196, 47, 60, 0.06); --info: #2f62c9; --info-soft: rgba(47, 98, 201, 0.07);
+  --shadow: 0 1px 2px rgba(17, 17, 19, 0.04), 0 12px 32px rgba(17, 17, 19, 0.08);
+  /* Platform marks (prototype --s1..--s4): YouTube, Instagram, Facebook, Threads. */
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #0c0c0e; --surface: #131315; --surface-2: #19191c; --surface-3: #222226; --line: #202024; --line-2: #2d2d32;
+    --fg: #ededef; --fg-2: #a1a2a9; --fg-3: #8b8c94;
+    --ink: #ededef; --ink-fg: #111113;
+    --accent: #9e91f7; --accent-soft: rgba(158, 145, 247, 0.11);
+    --ok: #47c47c; --ok-soft: rgba(71, 196, 124, 0.09); --warn: #e3ad4b; --warn-soft: rgba(227, 173, 75, 0.09);
+    --bad: #ef6672; --bad-soft: rgba(239, 102, 114, 0.09); --info: #78a3f4; --info-soft: rgba(120, 163, 244, 0.09);
+    --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500;
+    color-scheme: dark;
+  }
+}
+:root[data-theme='dark'] {
+  --bg: #0c0c0e; --surface: #131315; --surface-2: #19191c; --surface-3: #222226; --line: #202024; --line-2: #2d2d32;
+  --fg: #ededef; --fg-2: #a1a2a9; --fg-3: #8b8c94;
+  --ink: #ededef; --ink-fg: #111113;
+  --accent: #9e91f7; --accent-soft: rgba(158, 145, 247, 0.11);
+  --ok: #47c47c; --ok-soft: rgba(71, 196, 124, 0.09); --warn: #e3ad4b; --warn-soft: rgba(227, 173, 75, 0.09);
+  --bad: #ef6672; --bad-soft: rgba(239, 102, 114, 0.09); --info: #78a3f4; --info-soft: rgba(120, 163, 244, 0.09);
+  --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500;
+  color-scheme: dark;
+}
+
+html, body { background: var(--bg); color: var(--fg); }
+body { font-size: 14px; line-height: 20px; -webkit-font-smoothing: antialiased; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Sidebar: a thin scrollbar that only shows on hover, so it never covers the resize edge. */
+.cf-sidebar-scroll { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.cf-sidebar-scroll:hover, .cf-sidebar-scroll:focus-within { scrollbar-color: var(--line-2) transparent; }
+.cf-sidebar-scroll::-webkit-scrollbar { width: 6px; }
+.cf-sidebar-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 6px; }
+.cf-sidebar-scroll:hover::-webkit-scrollbar-thumb { background: var(--line-2); }

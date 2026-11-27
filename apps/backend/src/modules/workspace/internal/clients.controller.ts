@@ -1,0 +1,118 @@
+import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { BrandKitBody, CreateClientBody, ListQuery, UpdateClientBody } from '@cf/shared';
+import { Errors } from '../../../platform/errors';
+import { page, parse, requireIfMatch, setEtag } from '../../../platform/http';
+import { PrismaService } from '../../../platform/platform.module';
+import { AuditService } from '../../audit/public';
+import { AuthContext, CurrentAuth } from '../../auth/public';
+import { EntitlementsService } from '../../billing/public/entitlements';
+
+/** Clients and brand kits (docs/09 §2.2). EDT+; every query is scoped to the caller's workspace. */
+@Controller('clients')
+export class ClientsController {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+    private readonly entitlements: EntitlementsService,
+  ) {}
+
+  private async find(workspaceId: string, id: string) {
+    const c = await this.prisma.client.findFirst({ where: { id, workspaceId } });
+    if (!c) throw Errors.notFound('Client'); // also for other workspaces' clients
+    return c;
+  }
+
+  @Get()
+  async list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
+    const { cursor, limit } = parse(ListQuery, q);
+    const rows = await this.prisma.client.findMany({
+      where: { workspaceId: a.workspaceId, ...(cursor ? { id: { lt: cursor } } : {}) },
+      orderBy: { id: 'desc' },
+      take: limit + 1,
+      include: { _count: { select: { projects: true } } },
+    });
+    return page(rows, limit);
+  }
+
+  @Post()
+  async create(@CurrentAuth() a: AuthContext, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    const input = parse(CreateClientBody, body);
+    await this.entitlements.assert(a.workspaceId, 'client'); // Phase C: 402 PLAN_LIMIT at 100%
+    const c = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.client.create({ data: { ...input, workspaceId: a.workspaceId } });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.create', targetType: 'client', targetId: created.id, after: created, ip: a.ip }, tx);
+      return created;
+    });
+    res.status(201);
+    setEtag(res, c.version);
+    return c;
+  }
+
+  @Get(':id')
+  async get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
+    const c = await this.find(a.workspaceId, id);
+    setEtag(res, c.version);
+    return c;
+  }
+
+  @Patch(':id')
+  async update(
+    @CurrentAuth() a: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+    @Headers('if-match') ifMatch: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { archived, ...input } = parse(UpdateClientBody, body);
+    const version = requireIfMatch(ifMatch);
+    const before = await this.find(a.workspaceId, id);
+    const data = { ...input, ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }) };
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const r = await tx.client.updateMany({ where: { id, workspaceId: a.workspaceId, version }, data: { ...data, version: { increment: 1 } } });
+      if (r.count === 0) throw Errors.precondition('This client was changed by someone else. Reload and try again.', { currentVersion: before.version });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.update', targetType: 'client', targetId: id, before, after: data, ip: a.ip }, tx);
+      return tx.client.findUniqueOrThrow({ where: { id } });
+    });
+    setEtag(res, updated.version);
+    return updated;
+  }
+
+  @Get(':id/brand-kit')
+  async getBrandKit(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
+    await this.find(a.workspaceId, id);
+    const kit = await this.prisma.brandKit.findUnique({ where: { clientId: id } });
+    if (!kit) throw Errors.notFound('Brand kit');
+    setEtag(res, kit.version);
+    return kit;
+  }
+
+  /** Creates the kit if missing; replacing an existing kit requires If-Match. */
+  @Put(':id/brand-kit')
+  async putBrandKit(
+    @CurrentAuth() a: AuthContext,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+    @Headers('if-match') ifMatch: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const input = parse(BrandKitBody, body);
+    await this.find(a.workspaceId, id);
+    const kit = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.brandKit.findUnique({ where: { clientId: id } });
+      let result;
+      if (!existing) {
+        result = await tx.brandKit.create({ data: { ...input, clientId: id, workspaceId: a.workspaceId } });
+      } else {
+        const version = requireIfMatch(ifMatch);
+        const r = await tx.brandKit.updateMany({ where: { clientId: id, version }, data: { ...input, version: { increment: 1 } } });
+        if (r.count === 0) throw Errors.precondition('The brand kit was changed by someone else. Reload and try again.', { currentVersion: existing.version });
+        result = await tx.brandKit.findUniqueOrThrow({ where: { clientId: id } });
+      }
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: existing ? 'brand_kit.update' : 'brand_kit.create', targetType: 'client', targetId: id, before: existing, after: input, ip: a.ip }, tx);
+      return result;
+    });
+    setEtag(res, kit.version);
+    return kit;
+  }
+}

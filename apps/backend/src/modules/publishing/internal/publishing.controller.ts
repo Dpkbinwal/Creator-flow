@@ -1,0 +1,162 @@
+import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { AccountsQuery, CreatePostsBody, PLATFORM_RULES, PostsQuery, SOCIAL_PLATFORMS, UpdatePostBody, type SocialPlatform } from '@cf/shared';
+import { publishSimulation } from '../../../platform/config';
+import { parse } from '../../../platform/http';
+import { PrismaService } from '../../../platform/platform.module';
+import { AuthContext, CurrentAuth, Public, RequireVerifiedEmail } from '../../auth/public';
+import { MediaService } from '../../media/public';
+import { AccountsService } from './accounts.service';
+import { PostsService } from './posts.service';
+
+const platformOf = (p: string): SocialPlatform => {
+  if (!(SOCIAL_PLATFORMS as readonly string[]).includes(p)) throw new NotFoundException('Unknown platform');
+  return p as SocialPlatform;
+};
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+/** Social accounts + OAuth (docs/09 §2.7). Any workspace member. */
+@Controller('social-accounts')
+export class AccountsController {
+  constructor(private readonly accounts: AccountsService) {}
+
+  @Get()
+  list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
+    return this.accounts.list(a, parse(AccountsQuery, q).clientId);
+  }
+
+  /** Which platforms connect for real (credentials configured) and which use the simulator. */
+  @Get('modes')
+  modes() {
+    return { items: this.accounts.modes() };
+  }
+
+  /** Starts OAuth: a browser navigation that redirects to the platform's consent page. */
+  @Get('connect/:platform')
+  @RequireVerifiedEmail()
+  async connect(@CurrentAuth() a: AuthContext, @Param('platform') p: string, @Query('clientId', ParseUUIDPipe) clientId: string, @Query('returnTo') returnTo: string | undefined, @Res() res: Response) {
+    res.redirect(302, await this.accounts.connectUrl(a, platformOf(p), clientId, returnTo));
+  }
+
+  /** The platform redirects back here with a code (or an error). */
+  @Get('callback/:platform')
+  async callback(@CurrentAuth() a: AuthContext, @Param('platform') p: string, @Query() q: { state?: string; code?: string; error?: string }, @Res() res: Response) {
+    res.redirect(302, await this.accounts.callback(a, platformOf(p), q));
+  }
+
+  /** Simulation only: the stand-in for the platform's consent screen. */
+  @Public()
+  @Get('sim-consent/:platform')
+  async consent(@Param('platform') p: string, @Query('state') state: string, @Res() res: Response) {
+    if (!publishSimulation) throw new NotFoundException();
+    res.type('html').set('Cache-Control', 'no-store').send(await this.accounts.consentPage(platformOf(p), state ?? ''));
+  }
+
+  @Delete(':id')
+  disconnect(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.accounts.disconnect(a, id);
+  }
+
+  @Post(':id/refresh')
+  @HttpCode(200)
+  check(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.accounts.check(a, id);
+  }
+}
+
+/** Posts and the calendar (docs/09 §2.7). */
+@Controller()
+export class PostsController {
+  constructor(private readonly posts: PostsService) {}
+
+  @Get('versions/:id/publish-setup')
+  setup(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.posts.setup(a, id);
+  }
+
+  @Post('versions/:id/posts')
+  create(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.posts.create(a, id, parse(CreatePostsBody, body));
+  }
+
+  @Get('posts')
+  list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
+    return this.posts.list(a, parse(PostsQuery, q));
+  }
+
+  @Get('posts/:id')
+  get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.posts.get(a, id);
+  }
+
+  @Patch('posts/:id')
+  update(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.posts.update(a, id, parse(UpdatePostBody, body));
+  }
+
+  @Post('posts/:id/retry')
+  @HttpCode(200)
+  retry(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.posts.retry(a, id);
+  }
+
+  @Post('posts/:id/publish-now')
+  @HttpCode(200)
+  publishNow(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.posts.retry(a, id, true);
+  }
+
+  @Delete('posts/:id')
+  cancel(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.posts.cancel(a, id);
+  }
+
+  @Get('posts/:id/attempts')
+  attempts(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.posts.attempts(a, id);
+  }
+}
+
+/**
+ * Meta's data deletion callback (App Review) and the status page it links people to. Public: Meta signs the request
+ * with the app secret; the status is looked up by its one-time confirmation code.
+ */
+@Public()
+@Controller()
+export class DataDeletionController {
+  constructor(private readonly accounts: AccountsService) {}
+
+  @Post('platforms/meta/data-deletion')
+  @HttpCode(200)
+  meta(@Body() body: { signed_request?: string } | undefined) {
+    return this.accounts.metaDataDeletion(body?.signed_request);
+  }
+
+  @Get('data-deletion/:code')
+  status(@Param('code') code: string) {
+    return this.accounts.deletionStatus(code.toUpperCase());
+  }
+}
+
+/** Simulation only: the "live post" page a permalink opens (E2E-06: links open). */
+@Public()
+@Controller('sim-platform')
+export class SimPlatformController {
+  constructor(private readonly prisma: PrismaService, private readonly media: MediaService) {}
+
+  @Get(':platform/:externalId')
+  async page(@Param('platform') p: string, @Param('externalId') externalId: string, @Res() res: Response) {
+    if (!publishSimulation) throw new NotFoundException();
+    const platform = platformOf(p);
+    const row = await this.prisma.simPlatformPost.findFirst({ where: { platform, externalId, status: 'published' } });
+    if (!row) throw new NotFoundException('This post does not exist on the simulated platform.');
+    const name = PLATFORM_RULES[platform].name;
+    const video = row.assetId ? await this.media.signedUrl(row.assetId, 3600) : null;
+    const caption = row.caption.replace(/\ncf:[0-9a-f]{12}$/, '');
+    res.type('html').set('Cache-Control', 'no-store').send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(row.title ?? caption.slice(0, 60) ?? name)} · ${name} (simulated)</title>
+<style>body{margin:0;font:15px/1.5 system-ui,Segoe UI,Arial;background:#0f0f10;color:#f4f4f5;display:grid;place-items:center;min-height:100vh}main{max-width:420px;width:calc(100% - 24px);padding:16px 0}
+video{width:100%;aspect-ratio:9/16;background:#000;border-radius:14px}.t{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#a1a1aa}h1{font-size:18px;margin:10px 0 6px}p{white-space:pre-wrap;color:#d4d4d8}</style></head>
+<body><main><p class="t">${esc(name)} · simulated live post · ${esc(externalId)}</p>${video ? `<video src="${esc(video)}" controls playsinline></video>` : ''}
+${row.synthetic ? `<p class="t" data-ai-label>ⓘ ${esc(PLATFORM_RULES[platform].aiLabel)}</p>` : ''}<h1>${esc(row.title ?? '')}</h1><p>${esc(caption)}</p><p class="t">Published ${row.publishedAt?.toISOString() ?? ''} · account ${esc(row.accountExternalId)}</p></main></body></html>`);
+  }
+}

@@ -1,0 +1,12 @@
+[17:03:24.034] load test · prefix cfload-3d5784 · 20 connections × 20 s · phases idle
+[17:03:24.444] started API (measure) pid=33124 on :4101
+[17:04:09.931] idle  /projects                      p50 163.6 p95 266 p99 338.2 ms · 115.3 req/s · non2xx 0
+[17:04:31.178] idle  /runs?status=active            p50 132.5 p95 258.3 p99 350.8 ms · 137.8 req/s · non2xx 0
+[17:05:05.062] idle  /dashboard                     p50 4097.2 p95 6480.6 p99 6983.9 ms · 4.1 req/s · non2xx 0
+[17:05:38.744] idle  /analytics/summary?range=30    p50 3911 p95 4782.8 p99 5103.8 ms · 5 req/s · non2xx 0
+[17:06:04.490] idle  /approvals                     p50 122.7 p95 210.3 p99 244.9 ms · 149.2 req/s · non2xx 0
+[17:06:26.111] idle  /posts                         p50 535.9 p95 796.9 p99 901.5 ms · 35.3 req/s · non2xx 0
+[17:06:47.161] idle  /media                         p50 119.9 p95 207.1 p99 328.8 ms · 152.6 req/s · non2xx 0
+[17:07:11.691] idle  /ops/summary                   p50 547.7 p95 742.8 p99 797.6 ms · 35 req/s · non2xx 0
+[17:07:11.699] report: apps/backend/load/REPORT.md
+[17:07:11.944] stopped API pid=33124
