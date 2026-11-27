@@ -23,7 +23,7 @@ jobs:
     env:
       TARGET: ${{ github.event.inputs.target || vars.ZAP_TARGET }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
         if: env.TARGET == ''
       - uses: actions/setup-node@v4
