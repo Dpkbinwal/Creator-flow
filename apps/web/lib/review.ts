@@ -2,6 +2,7 @@
 // `Authorization: Review <token>` and never sends cookies or a CSRF token. The token is kept out of query strings,
 // logs and error messages; it only lives in the page URL the team shared.
 import type { ApiErrorBody } from '@cf/shared';
+import type { BatchPortalView } from '@cf/shared';
 import { ApiError, type ReviewCommentView, type ReviewPortalView } from './api';
 
 export async function reviewApi<T>(token: string, path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -42,3 +43,10 @@ export function readReviewerName(): string {
 export function saveReviewerName(name: string) {
   try { localStorage.setItem(NAME_KEY, name); } catch { /* private mode or blocked storage: keep it for this visit only */ }
 }
+
+// ───────── project review link (docs/23 P5): every video of a project waiting for the client ─────────
+export const getBatch = (token: string) => reviewApi<BatchPortalView>(token, '/review/batch');
+export const postBatchDecision = (token: string, approvalId: string, body: { decision: 'approve' | 'request_changes'; comment?: string; authorName: string }) =>
+  reviewApi<BatchPortalView>(token, `/review/batch/approvals/${approvalId}/decision`, { method: 'POST', body });
+export const postBatchLate = (token: string, videoId: string, body: { decision: 'post_late' | 'skip'; authorName: string }) =>
+  reviewApi<BatchPortalView>(token, `/review/batch/videos/${videoId}/late-decision`, { method: 'POST', body });

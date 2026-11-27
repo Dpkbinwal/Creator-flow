@@ -19,7 +19,7 @@ export const pk = {
   attempts: (id: string) => ['publishing', 'attempts', id] as const,
 };
 
-export interface PostFilters { from?: string; to?: string; clientId?: string; projectId?: string; platform?: SocialPlatform; status?: PostStatus }
+export interface PostFilters { from?: string; to?: string; clientId?: string; projectId?: string; videoId?: string; platform?: SocialPlatform; status?: PostStatus }
 
 // ───────── queries ─────────
 /** GET /social-accounts?clientId= (every client's accounts when clientId is null). */

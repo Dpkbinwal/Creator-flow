@@ -1,0 +1,107 @@
+// Multi-video projects (docs/23, ADR-013). Every per-video row (run, script, storyboard, voice, media version,
+// approval, post) belongs to one Video; a Video's settings are overrides on top of its Project's defaults.
+import { Prisma, type PrismaClient, type Project, type Video, type VideoStatus } from '@prisma/client';
+import type { SocialPlatform } from '@cf/shared';
+import { Errors } from './errors';
+
+type Db = PrismaClient | Prisma.TransactionClient;
+
+/** What the pipeline uses for a video: its own value when set, else the project's. */
+export interface VideoSettings {
+  title: string;
+  topic: string | null;
+  language: 'en' | 'hi';
+  targetSeconds: number;
+  videoMode: Project['videoMode'];
+  voice: string | null;
+  voiceSpeed: number;
+  platforms: SocialPlatform[];
+  publishAt: Date | null;
+}
+
+export function videoTitle(project: Pick<Project, 'title'>, video: Pick<Video, 'title' | 'seq'>) {
+  return video.title ?? (video.seq === 1 ? project.title : `${project.title} #${video.seq}`);
+}
+
+export function settingsOf(project: Project, video: Video): VideoSettings {
+  const lang = video.language ?? project.language;
+  return {
+    title: videoTitle(project, video),
+    topic: video.topic ?? project.topic,
+    language: lang === 'hi' ? 'hi' : 'en',
+    targetSeconds: video.targetSeconds ?? project.targetSeconds,
+    videoMode: video.videoMode ?? project.videoMode,
+    voice: video.voice ?? project.voice,
+    voiceSpeed: Number(video.voiceSpeed ?? project.voiceSpeed),
+    platforms: (video.platforms.length ? video.platforms : project.platforms) as SocialPlatform[],
+    publishAt: video.slotAt ?? (video.seq === 1 ? project.publishAt : null),
+  };
+}
+
+/** The project's newest video; creates Video #1 for a project that has none (projects made before videos, tests). */
+export async function latestVideo(db: Db, project: Pick<Project, 'id' | 'workspaceId' | 'clientId'>): Promise<Video> {
+  const v = await db.video.findFirst({ where: { projectId: project.id }, orderBy: { seq: 'desc' } });
+  if (v) return v;
+  await db.video.createMany({ data: [{ workspaceId: project.workspaceId, projectId: project.id, clientId: project.clientId, seq: 1 }], skipDuplicates: true });
+  return db.video.findFirstOrThrow({ where: { projectId: project.id }, orderBy: { seq: 'desc' } });
+}
+
+export interface VideoScope { project: Project; video: Video; settings: VideoSettings }
+
+/**
+ * Resolves the video a request is about, inside the caller's workspace (404 otherwise).
+ * `{ videoId }` = that video; `{ projectId }` = the project's newest video (the pre-multi-video project routes).
+ */
+export async function resolveVideo(db: Db, workspaceId: string, ref: { videoId: string } | { projectId: string }): Promise<VideoScope> {
+  if ('videoId' in ref) {
+    const video = await db.video.findFirst({ where: { id: ref.videoId, workspaceId } });
+    if (!video) throw Errors.notFound('Video');
+    const project = await db.project.findUniqueOrThrow({ where: { id: video.projectId } });
+    return { project, video, settings: settingsOf(project, video) };
+  }
+  const project = await db.project.findFirst({ where: { id: ref.projectId, workspaceId } });
+  if (!project) throw Errors.notFound('Project');
+  const video = await latestVideo(db, project);
+  return { project, video, settings: settingsOf(project, video) };
+}
+
+/** The video a run belongs to, with its project and effective settings (pipeline steps). */
+export async function runVideo(db: Db, run: { projectId: string; videoId: string }): Promise<VideoScope> {
+  const [project, video] = await Promise.all([db.project.findUniqueOrThrow({ where: { id: run.projectId } }), db.video.findUniqueOrThrow({ where: { id: run.videoId } })]);
+  return { project, video, settings: settingsOf(project, video) };
+}
+
+const FINAL: VideoStatus[] = ['skipped', 'cancelled'];
+
+/**
+ * Recomputes a video's status from what happened to it (latest run, approvals, posts). Called after a run starts or
+ * ends, an approval changes, or a post changes. `late` (set by the planner) is kept until the video is approved;
+ * skipped / cancelled are final.
+ */
+export async function refreshVideoStatus(db: Db, videoId: string): Promise<VideoStatus | null> {
+  const rows = await db.$queryRaw<{ status: VideoStatus; next: VideoStatus }[]>(Prisma.sql`
+    SELECT v.status,
+      (CASE
+        WHEN EXISTS (SELECT 1 FROM posts x WHERE x.video_id = v.id AND x.status = 'published') THEN 'published'
+        WHEN EXISTS (SELECT 1 FROM posts x WHERE x.video_id = v.id AND x.status NOT IN ('cancelled', 'failed')) THEN 'scheduled'
+        WHEN EXISTS (SELECT 1 FROM approvals x WHERE x.video_id = v.id AND x.status = 'approved') THEN 'approved'
+        WHEN v.status = 'late' THEN 'late'
+        WHEN EXISTS (SELECT 1 FROM approvals x WHERE x.video_id = v.id AND x.status IN ('pending', 'changes_requested')) THEN 'in_review'
+        WHEN (SELECT r.status::text FROM workflow_runs r WHERE r.video_id = v.id ORDER BY r.started_at DESC LIMIT 1) IN ('running', 'paused', 'waiting') THEN 'producing'
+        WHEN (SELECT r.status::text FROM workflow_runs r WHERE r.video_id = v.id ORDER BY r.started_at DESC LIMIT 1) = 'failed' THEN 'failed'
+        WHEN EXISTS (SELECT 1 FROM posts x WHERE x.video_id = v.id AND x.status = 'failed') THEN 'failed'
+        ELSE 'planned'
+      END)::"VideoStatus" AS next
+    FROM videos v WHERE v.id = ${videoId}::uuid`);
+  const r = rows[0];
+  if (!r) return null;
+  if (FINAL.includes(r.status) || r.status === r.next) return r.status;
+  await db.video.update({ where: { id: videoId }, data: { status: r.next, version: { increment: 1 } } });
+  return r.next;
+}
+
+/** Same, never throwing (status is a convenience view; it must not fail the work that triggered it). */
+export function touchVideo(db: Db, videoId: string | null | undefined) {
+  if (!videoId) return Promise.resolve(null);
+  return refreshVideoStatus(db, videoId).catch(() => null);
+}

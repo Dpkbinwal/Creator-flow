@@ -8,7 +8,8 @@ import { useEffect, useRef, useState } from 'react';
 import { REVIEW_TTL_DAYS_DEFAULT } from '@cf/shared';
 import { ApiError, type ApprovalView, type ReviewLinkView, type Run, type RunStep, type SendForReviewResult } from '../lib/api';
 import { activeLinks, lastSent, lastViewed, useApproval, useApprovals, useRevokeLink, useSendForReview } from '../lib/approvals';
-import { regenerateState, useVideo } from '../lib/content';
+import { regenerateState, useRunVideo } from '../lib/content';
+import { videoRoot } from '../lib/video-scope';
 import { Dialog } from './dialog';
 import { Icon } from './icons';
 import { ApprovalBadge, cx, fmtAgo, fmtClock, fmtWhen } from './review-ui';
@@ -288,7 +289,7 @@ export function DecisionNote({ a, onSeek }: { a: ApprovalView; onSeek?: (ms: num
 /** The approval behind an approval step: from its output, else the newest one for the version on screen. */
 function useStepApproval(step: RunStep, run: Run) {
   const out = (step.output ?? {}) as { approvalId?: string; mediaVersionId?: string };
-  const video = useVideo(run.projectId);
+  const video = useRunVideo(run);
   const versionId = out.mediaVersionId ?? video.data?.final?.id ?? null;
   // Older step outputs may lack the approval id: find it in the project's approvals by version.
   const list = useApprovals('all', run.projectId, { enabled: !out.approvalId });
@@ -379,7 +380,7 @@ export function ChangesRequestedGate({ step, run, busy, onRerender }: { step: Ru
         <Button disabled={busy || !regen.ok} title={regen.ok ? 'Render the final video again; it is checked again automatically' : regen.reason} onClick={onRerender}>
           <Icon name="film" className="h-4 w-4" />Re-render
         </Button>
-        <Link href={`/projects/${run.projectId}/video#scenes`} className={linkCls('secondary')}>Open Video Studio<Icon name="chevron" className="h-3.5 w-3.5" /></Link>
+        <Link href={`${videoRoot(run.projectId, run.videoId)}/video#scenes`} className={linkCls('secondary')}>Open Video Studio<Icon name="chevron" className="h-3.5 w-3.5" /></Link>
         {approval && <Link href={`/approvals?id=${approval.id}`} className={linkCls('ghost')}>See all comments</Link>}
       </div>
     </Card>

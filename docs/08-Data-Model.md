@@ -158,6 +158,15 @@ erDiagram
 | `data_deletion_requests` | id, platform, platform_user_id, confirmation_code, status (`completed`/`no_data`), accounts, requested_at, completed_at | unique(confirmation_code) | Meta's data deletion callback |
 | `sim_platform_posts` | … + **synthetic** | — | Simulation only: whether the AI-content label was sent |
 
+### 3.10 Multi-video projects (docs/23, migrations 0025–0028)
+
+| Table | Key columns | Constraints | Notes |
+|---|---|---|---|
+| `videos` | id, workspace_id, project_id, client_id, seq, title, topic, idea_id, target_seconds, video_mode, language, voice, voice_speed, platforms, slot_at, status (`planned`/`producing`/`in_review`/`late`/`approved`/`scheduled`/`published`/`failed`/`skipped`/`cancelled`), status_reason, origin (`manual`/`schedule`), late_decision, late_decided_by, late_decided_at, budget_cap, cost_actual, created_by, version | **unique(project_id, seq)**, **unique(project_id, slot_at)**, idx(workspace_id, status), idx(workspace_id, slot_at), idx(client_id, slot_at), idx(status, slot_at) | Settings are overrides: NULL (or `[]` for platforms) = the project's. Status is derived from runs, approvals and posts (`refreshVideoStatus`); late / skipped / cancelled are set explicitly |
+| `posting_schedules` | id, workspace_id, project_id, enabled, timezone, slots jsonb, account_ids, start_date, end_date, lead_hours, topic_queue jsonb, approval_mode (`team`/`client`), auto_approve, late_default (`post_late`/`skip`), late_max_hours, daily_budget_cap, paused_reason, created_by, last_planned_at, failures_in_row, digest_sent_at, version | **unique(project_id)**, idx(workspace_id, enabled) | `created_by` is the teammate whose access the planner's runs use |
+| `project_review_links` | id, workspace_id, project_id, token_hash, expires_at, revoked_at, last_used_at, client_email, message, created_by | **unique(token_hash)**, idx(project_id) | One link per project for the client; only the SHA-256 of the token is stored |
+| (per-video tables) | `video_id` on workflow_runs, scripts, storyboards, voice_tracks, motion_versions, media_versions, approvals, posts (required); media_assets, media_uploads (optional); content_ideas (= the video that used the idea) | Version keys per video: scripts (video_id, language, version), storyboards and voice_tracks (video_id, version), motion_versions (video_id, scene_no, version), media_versions (video_id, format, version); `one_active_run_per_video` (partial unique) | Trigger `cf_fill_video_id` attaches a row written with project_id only to the project's newest video (creating Video #1 if needed): a safety net for older writers, kept on purpose |
+
 ## 4. Data retention
 
 | Data | Retention |
@@ -183,3 +192,4 @@ erDiagram
 | Redis | Not backed up. AOF only, because the queues can be rebuilt from Postgres |
 
 Restore procedures are in [15-Operations-Runbook](15-Operations-Runbook.md).
+

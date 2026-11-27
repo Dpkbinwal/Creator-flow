@@ -59,6 +59,8 @@ export interface CallScope {
   simulate?: SimulateOptions;
   /** Shown in fallback notes, e.g. "Script generation". */
   label?: string;
+  /** A provider to try first (FR-MOT-02: the project's Motion HTML writer). The route stays as the fallback. */
+  prefer?: string | null;
 }
 
 export type CallRequest =
@@ -67,9 +69,16 @@ export type CallRequest =
   | { kind: 'speech'; text: string; voice: string; speed: number; language: 'en' | 'hi' }
   | { kind: 'transcribe'; wav: Buffer; text: string; language: 'en' | 'hi'; durationMs: number }
   /** A still per scene (Cheap and Premium modes). Returns a PNG. */
-  | { kind: 'image'; prompt: string; caption: string; palette: { bg: string; fg: string; accent: string }; sceneNo: number; seed: string; width: number; height: number }
+  | { kind: 'image'; prompt: string; caption: string; palette: { bg: string; fg: string; accent: string }; sceneNo: number; seed: string; width: number; height: number;
+      /** FR-SB-03: the storyboard's character reference image, for providers that accept an image input. */
+      reference?: Buffer }
   /** Image-to-video per scene (Premium mode). Returns an MP4 without audio. */
   | { kind: 'video'; png: Buffer; prompt: string; durationMs: number; seed: string; width: number; height: number; fps: number }
+  /**
+   * FR-VID-02: a stock clip for a Cheap-mode scene. Returns StockClip | null (null = no good match: use Ken Burns).
+   * `png` is the scene's still, used only by the simulator to stand in for footage.
+   */
+  | { kind: 'stock'; query: string; durationMs: number; png: Buffer }
   /** Phase 2/3 stand-in for nodes whose real processors arrive later (image, video). */
   | { kind: 'node'; req: NodeRequest };
 

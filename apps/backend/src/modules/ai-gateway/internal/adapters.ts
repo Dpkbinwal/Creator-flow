@@ -8,16 +8,45 @@
 // Until an adapter exists, a provider with a real key shows "Live adapter not built yet" and the router skips it
 // in live mode, so nothing silently falls back to simulated output.
 import { claudeAdapter } from './claude';
+import { cloudflareImageAdapter } from './cloudflare';
+import type { AlignOutput, SynthInput, SynthOutput } from './engines/voice';
+import { geminiTextAdapter, geminiTtsAdapter } from './gemini';
+import { groqTextAdapter, groqWhisperAdapter } from './groq';
+import { replicateVideoAdapter } from './replicate';
+import { pexelsAdapter, pixabayAdapter, type StockClip, type StockInput } from './stock';
 import type { NodeRequest } from './types';
+
+type Units = Record<string, number>;
 
 /** A text call as the content steps make it: a versioned system prompt, the user prompt, and an output budget. */
 export interface TextInput { promptId: string; system: string; user: string; maxOutTokens: number }
+/** One still per scene. The adapter returns PNG or JPEG bytes; Ken Burns scales and crops them to the frame. */
+export interface ImageInput {
+  prompt: string; width: number; height: number; seed: string;
+  /** FR-SB-03: a character reference image. Providers with image input use it; text-only ones (FLUX schnell on
+   * Cloudflare) rely on the character description, which is always in the prompt too. */
+  reference?: Buffer;
+}
+/** Word timings for a known script (alignment, not recognition: captions keep the script words; spike S6). */
+export interface TranscribeInput { wav: Buffer; text: string; language: 'en' | 'hi'; durationMs: number }
+/** Image-to-video for one scene (Premium). The production step conforms the result to the scene's size and length. */
+export interface VideoInput { png: Buffer; prompt: string; durationMs: number; width: number; height: number; fps: number; seed: string }
 
 export interface LiveAdapter {
   /** Whole-node calls (providers that produce a step's output directly). */
-  invoke?(req: NodeRequest, key: string, signal: AbortSignal): Promise<{ data: Record<string, unknown>; units: Record<string, number> }>;
+  invoke?(req: NodeRequest, key: string, signal: AbortSignal): Promise<{ data: Record<string, unknown>; units: Units }>;
   /** Text generation for the content steps and Motion HTML: returns the model's answer (JSON text) and usage units. */
-  text?(input: TextInput, key: string, signal: AbortSignal): Promise<{ text: string; units: Record<string, number> }>;
+  text?(input: TextInput, key: string, signal: AbortSignal): Promise<{ text: string; units: Units }>;
+  /** Image generation (Cheap and Premium modes). */
+  image?(input: ImageInput, key: string, signal: AbortSignal): Promise<{ data: Buffer; units: Units }>;
+  /** Text to speech: a WAV, like the local engines return. */
+  speech?(input: SynthInput, key: string, signal: AbortSignal): Promise<{ data: SynthOutput; units: Units }>;
+  /** Speech to word timings, mapped onto the script words. */
+  transcribe?(input: TranscribeInput, key: string, signal: AbortSignal): Promise<{ data: AlignOutput; units: Units }>;
+  /** Scene video (Premium): MP4 bytes at the provider's own size, fps and length. */
+  video?(input: VideoInput, key: string, signal: AbortSignal): Promise<{ data: Buffer; units: Units }>;
+  /** Stock footage search + download (FR-VID-02). null = no good match. */
+  stock?(input: StockInput, key: string, signal: AbortSignal): Promise<{ data: StockClip | null; units: Units }>;
   /** Cheapest possible authenticated call, for the "Test key" button. */
   test(key: string, signal: AbortSignal): Promise<void>;
 }
@@ -26,4 +55,12 @@ export const LIVE_ADAPTERS: Record<string, LiveAdapter> = {
   'claude-haiku-5-5': claudeAdapter('claude-haiku-5-5'),
   'claude-sonnet-5-5': claudeAdapter('claude-sonnet-5-5'),
   'claude-opus-5-5': claudeAdapter('claude-opus-5-5'),
+  'gemini-flash': geminiTextAdapter(),
+  'gemini-tts': geminiTtsAdapter(),
+  'groq-llama': groqTextAdapter(),
+  'groq-whisper': groqWhisperAdapter(),
+  'cloudflare-flux': cloudflareImageAdapter(),
+  'replicate-wan': replicateVideoAdapter(),
+  pexels: pexelsAdapter(),
+  pixabay: pixabayAdapter(),
 };

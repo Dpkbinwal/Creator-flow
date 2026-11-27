@@ -16,6 +16,7 @@ import {
   type PostTarget, type PostView, type PublishSetupView, type SocialAccountView, type SocialPlatform, type Visibility,
 } from '../../../../../../lib/api';
 import { useProject, useVideo } from '../../../../../../lib/content';
+import { scopeOf, useScope, useVideoId } from '../../../../../../lib/video-scope';
 import {
   connectUrl, dayKey, fmtTz, fromZoned, isApprovalRequired, isLive, timeKey, useCreatePosts, usePublishingLive, usePublishSetup, usable, zoneAbbr, zoneLabel,
 } from '../../../../../../lib/publishing';
@@ -42,6 +43,7 @@ export default function PublishPage() {
 
 function Publish() {
   const { id: projectId } = useParams<{ id: string }>();
+  const scope = useScope(projectId);
   const params = useSearchParams();
   const router = useRouter();
   const project = useProject(projectId);
@@ -61,7 +63,7 @@ function Publish() {
     if (!connected && !error) return;
     setFlash(connected ? { ok: true, text: `${PLATFORM_RULES[connected as SocialPlatform]?.name ?? connected} connected. Choose it on its tab.` } : { ok: false, text: get('message') || `The connection failed (${error}).` });
     const version = get('version')?.match(/[0-9a-f-]{36}/i)?.[0];
-    router.replace(`/projects/${projectId}/publish${version ? `?version=${version}` : ''}`, { scroll: false });
+    router.replace(scope.href(`publish${version ? `?version=${version}` : ''}`), { scroll: false });
   }, [router, projectId]);
 
   if (video.isLoading || (versionId && setup.isLoading)) return <Spinner />;
@@ -72,7 +74,7 @@ function Publish() {
         <Empty
           title="No final video yet"
           body="Publishing starts from a rendered, approved version. Render the final video in the Video Studio and send it to the client for approval."
-          action={<Link href={`/projects/${projectId}/video#edit`} className={linkCls('primary')}>Open Video Studio</Link>}
+          action={<Link href={scope.href('video#edit')} className={linkCls('primary')}>Open Video Studio</Link>}
         />
       </>
     );
@@ -82,7 +84,7 @@ function Publish() {
     return (
       <>
         <PageHeader title="Publish" />
-        {gone ? <Empty title="Version not found" body="It may belong to another project. Open the project's latest version instead." action={<Link href={`/projects/${projectId}/publish`} className={linkCls('secondary')}>Latest version</Link>} /> : <ErrorBanner error={setup.error} />}
+        {gone ? <Empty title="Version not found" body="It may belong to another project. Open the project's latest version instead." action={<Link href={scope.href('publish')} className={linkCls('secondary')}>Latest version</Link>} /> : <ErrorBanner error={setup.error} />}
       </>
     );
   }
@@ -101,7 +103,7 @@ function Publish() {
             {versions.length > 1 && (
               <label className="flex items-center gap-2 text-sm text-fg-2">
                 <span>Version</span>
-                <Select className="!h-9 !w-auto" value={s.mediaVersionId} onChange={(e) => router.replace(`/projects/${projectId}/publish?version=${e.target.value}`, { scroll: false })}>
+                <Select className="!h-9 !w-auto" value={s.mediaVersionId} onChange={(e) => router.replace(scope.href(`publish?version=${e.target.value}`), { scroll: false })}>
                   {versions.map((v) => <option key={v.id} value={v.id}>v{v.version}{v.id === video.data?.final?.id ? ' (latest)' : ''}</option>)}
                 </Select>
               </label>
@@ -220,7 +222,7 @@ function PublishForm({ s, projectId }: { s: PublishSetupView; projectId: string 
   const [open, setOpen] = useState<PostView | null>(null);
   const create = useCreatePosts(s.mediaVersionId);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const returnTo = `/projects/${projectId}/publish?version=${s.mediaVersionId}`;
+  const returnTo = scopeOf(projectId, useVideoId()).href(`publish?version=${s.mediaVersionId}`);
 
   // Accounts connected later (back from OAuth, another tab) fill an empty account choice.
   useEffect(() => {

@@ -33,7 +33,7 @@ export interface MediaVersionView {
   qcStatus: 'pending' | 'pass' | 'warn' | 'fail' | 'overridden';
 }
 export interface VideoView {
-  projectId: string; runId: string | null; runStatus: string | null; videoMode: VideoMode; storyboardVersion: number | null;
+  projectId: string; /** docs/23: the video this studio view is for. */ videoId?: string; runId: string | null; runStatus: string | null; videoMode: VideoMode; storyboardVersion: number | null;
   scenes: VideoSceneView[]; final: MediaVersionView | null; versions: MediaVersionView[]; qc: QcReportView | null;
   estimateUsd: number; actualUsd: number;
 }

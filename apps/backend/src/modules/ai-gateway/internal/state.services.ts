@@ -1,7 +1,7 @@
 // Small stateful pieces of the gateway: keys (Postgres, encrypted), routes (Postgres), circuit breakers and
 // simulation faults (Redis, rebuildable), daily quotas (Postgres, survives a Redis wipe).
 import { Injectable } from '@nestjs/common';
-import { CAPABILITIES, maskKey, PRESET_ROUTES, providerDef, type AiRouteView, type Capability, type Mode, type Preset, type Price, type SimFault } from '@cf/shared';
+import { CAPABILITIES, maskKey, PRESET_ROUTES, providerDef, type AiRouteView, type Capability, type Mode, type Preset, type Price, type ProviderDef, type SimFault } from '@cf/shared';
 import { aiSimulation, config } from '../../../platform/config';
 import { decryptSecret, encryptSecret } from '../../../platform/crypto';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
@@ -195,18 +195,62 @@ export class QuotaService {
     return new Map(rows.map((r) => [r.providerId, r.used]));
   }
 
-  async exhausted(ws: string, id: string): Promise<boolean> {
-    const rpd = providerDef(id)?.limits.rpd;
-    if (!rpd) return false;
-    const r = await this.prisma.providerQuota.findUnique({ where: { workspaceId_providerId_day: { workspaceId: ws, providerId: id, day: today() } } });
+  /** `def` is the EFFECTIVE provider (OverridesService.apply): a workspace can change the daily limit (FR-AI-07). */
+  async exhausted(ws: string, def: ProviderDef): Promise<boolean> {
+    const rpd = def.limits.rpd;
+    if (rpd === undefined) return false;
+    const r = await this.prisma.providerQuota.findUnique({ where: { workspaceId_providerId_day: { workspaceId: ws, providerId: def.id, day: today() } } });
     return (r?.used ?? 0) >= rpd;
   }
 
-  async count(ws: string, id: string) {
-    if (!providerDef(id)?.limits.rpd) return;
+  async count(ws: string, def: ProviderDef) {
+    if (def.limits.rpd === undefined) return;
     await this.prisma.$executeRaw`
-      INSERT INTO provider_quotas (workspace_id, provider_id, day, used) VALUES (${ws}::uuid, ${id}, ${today()}::date, 1)
+      INSERT INTO provider_quotas (workspace_id, provider_id, day, used) VALUES (${ws}::uuid, ${def.id}, ${today()}::date, 1)
       ON CONFLICT (workspace_id, provider_id, day) DO UPDATE SET used = provider_quotas.used + 1`;
+  }
+}
+
+// ───────────────────────── price and limit overrides (FR-AI-07) ─────────────────────────
+
+export interface ProviderOverrideState { price: Price | null; rpd: number | null; hasRpd: boolean; updatedAt: Date }
+
+/** The catalog is code (packages/shared ai.ts); a workspace may set its own price and daily limit per provider. */
+@Injectable()
+export class OverridesService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async all(ws: string): Promise<Map<string, ProviderOverrideState>> {
+    const rows = await this.prisma.providerOverride.findMany({ where: { workspaceId: ws } });
+    return new Map(rows.map((r) => [r.providerId, { price: (r.price as Price | null) ?? null, rpd: r.rpd, hasRpd: r.hasRpd, updatedAt: r.updatedAt }]));
+  }
+
+  /** The catalog entry with the workspace's overrides applied (a copy; the catalog is never mutated). */
+  static apply(def: ProviderDef, o: ProviderOverrideState | undefined): ProviderDef {
+    if (!o) return def;
+    const limits = { ...def.limits };
+    if (o.hasRpd) { if (o.rpd === null) delete limits.rpd; else limits.rpd = o.rpd; }
+    return { ...def, price: o.price ?? def.price, limits };
+  }
+
+  async effective(ws: string, id: string): Promise<ProviderDef | undefined> {
+    const def = providerDef(id);
+    if (!def) return undefined;
+    const r = await this.prisma.providerOverride.findUnique({ where: { workspaceId_providerId: { workspaceId: ws, providerId: id } } });
+    return r ? OverridesService.apply(def, { price: (r.price as Price | null) ?? null, rpd: r.rpd, hasRpd: r.hasRpd, updatedAt: r.updatedAt }) : def;
+  }
+
+  async set(ws: string, id: string, body: { price?: Price; rpd?: number | null }, userId: string) {
+    const data = {
+      ...(body.price !== undefined ? { price: body.price as object } : {}),
+      ...(body.rpd !== undefined ? { rpd: body.rpd, hasRpd: true } : {}),
+      updatedBy: userId,
+    };
+    return this.prisma.providerOverride.upsert({ where: { workspaceId_providerId: { workspaceId: ws, providerId: id } }, create: { workspaceId: ws, providerId: id, ...data }, update: data });
+  }
+
+  async remove(ws: string, id: string): Promise<boolean> {
+    return (await this.prisma.providerOverride.deleteMany({ where: { workspaceId: ws, providerId: id } })).count > 0;
   }
 }
 

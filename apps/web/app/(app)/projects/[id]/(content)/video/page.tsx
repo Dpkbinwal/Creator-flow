@@ -24,6 +24,7 @@ import {
   BUSY_STEP, ck, fmtBytes, fmtClock, fmtSec, fmtUsd, fmtWhen, regenerateState, useModeEstimates, useProject, useRun, useSetVideoMode, useStepCommand,
   useStoryboard, useVideo, useVoiceTrack,
 } from '../../../../../../lib/content';
+import { useScope } from '../../../../../../lib/video-scope';
 
 type Tab = 'scenes' | 'motion' | 'edit' | 'qc';
 const TABS: Tab[] = ['scenes', 'motion', 'edit', 'qc'];
@@ -260,12 +261,13 @@ function SceneCard({ projectId, scene: s, run, storyScene, projectMode, busy, on
   onRetry: (node: 'image' | 'video') => void; onPlay: () => void; onRegenerate: () => void;
 }) {
   const qc = useQueryClient();
+  const scope = useScope(projectId);
   const [flash, setFlash] = useState<string | null>(null);
   const override = useMutation({
     mutationFn: async (value: VideoMode | null) => (await api<StoryboardView>(`/scenes/${storyScene!.id}`, { method: 'PATCH', body: { videoModeOverride: value } })).data,
     onSuccess: (sb, value) => {
-      qc.setQueryData(ck.storyboard(projectId), sb);
-      qc.invalidateQueries({ queryKey: ck.video(projectId) });
+      qc.setQueryData(ck.storyboard(scope.sid), sb);
+      qc.invalidateQueries({ queryKey: ck.video(scope.sid) });
       setFlash(`Scene ${s.sceneNo} set to ${value ? MODE_INFO[value].name : `the project mode (${MODE_INFO[projectMode].name})`} · storyboard v${sb.version}.`);
     },
   });
@@ -498,6 +500,7 @@ const stageLabelText = (s: VideoSceneView) => ({ pending: 'Not rendered yet', ru
 
 function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView; run: Run | undefined; voice: { durationMs: number; words: { w: string; s: number; e: number }[]; label: string } | null }) {
   const cmd = useStepCommand(projectId);
+  const scope = useScope(projectId);
   const [sel, setSel] = useState<string | null>(null);
   const shown: MediaVersionView | null = v.versions.find((x) => x.id === sel) ?? v.final;
   const player = useRef<HTMLVideoElement>(null);
@@ -614,7 +617,7 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
                           <SendForReviewButton versionId={shown.id} version={shown.version} approval={shownApproval} variant="secondary" className="!h-8 !px-2.5 !text-sm" />
                         )}
                         {shownApproval?.status === 'approved' && (
-                          <Link href={`/projects/${projectId}/publish?version=${shown.id}`} className={linkBtn('primary', 'sm')}><Icon name="share" className="h-3.5 w-3.5" />Publish v{shown.version}</Link>
+                          <Link href={scope.href(`publish?version=${shown.id}`)} className={linkBtn('primary', 'sm')}><Icon name="share" className="h-3.5 w-3.5" />Publish v{shown.version}</Link>
                         )}
                         {shownApproval && <Link href={`/approvals?id=${shownApproval.id}`} className={linkBtn('ghost', 'sm')}>Open in Client Approval<Icon name="chevron" className="h-3.5 w-3.5" /></Link>}
                       </div>
@@ -651,7 +654,7 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
                     <span className="min-w-0 flex-1 text-xs text-fg-3">{fmtClock(x.durationMs)} · {fmtBytes(x.sizeBytes)} · {fmtWhen(x.createdAt)}<span className="block"><Hash value={x.sha256} /></span></span>
                     <span className="flex gap-1">
                       {approvalOf.get(x.id)?.status === 'approved' && (
-                        <Link href={`/projects/${projectId}/publish?version=${x.id}`} className={linkBtn('secondary', 'sm')} aria-label={`Publish v${x.version}`}>
+                        <Link href={scope.href(`publish?version=${x.id}`)} className={linkBtn('secondary', 'sm')} aria-label={`Publish v${x.version}`}>
                           <Icon name="share" className="h-3.5 w-3.5" />Publish
                         </Link>
                       )}

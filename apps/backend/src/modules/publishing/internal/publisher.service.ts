@@ -110,7 +110,12 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
           AND (p.lease_until IS NULL OR p.lease_until < now())
           AND (p.next_try_at IS NULL OR p.next_try_at <= now())
           AND NOT EXISTS (SELECT 1 FROM posts o WHERE o.account_id = p.account_id AND o.id <> p.id AND o.lease_until > now() AND o.status IN ('queued', 'uploading', 'processing'))
-        ORDER BY p.publish_at NULLS FIRST, p.created_at
+        -- docs/23 P6: YouTube's upload quota is shared by every workspace, so when uploads compete the workspace with the
+        -- fewest YouTube uploads in the last 24 h goes first (round robin); other platforms and ties keep slot order.
+        ORDER BY (CASE WHEN p.platform = 'youtube' THEN (
+            SELECT count(*) FROM publish_attempts a JOIN posts q ON q.id = a.post_id
+            WHERE q.workspace_id = p.workspace_id AND a.platform = 'youtube' AND a.container_id IS NOT NULL AND a.started_at >= now() - interval '1 day'
+          ) ELSE 0 END), p.publish_at NULLS FIRST, p.created_at
         LIMIT 1 FOR UPDATE SKIP LOCKED)
       UPDATE posts SET lease_until = now() + make_interval(secs => ${config.PUBLISH_LEASE_MS / 1000}), lease_owner = ${this.owner}
       FROM c WHERE posts.id = c.id RETURNING posts.id`;

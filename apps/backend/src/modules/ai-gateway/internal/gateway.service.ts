@@ -10,7 +10,7 @@ import { RealtimePublisher } from '../../../platform/realtime';
 import { LIVE_ADAPTERS } from './adapters';
 import { BudgetService } from './budget.service';
 import { BASE_SECONDS, simulatedOutput, USAGE } from './content';
-import { BreakerService, costOf, KeysService, QuotaService, round6, RoutesService, SimulationService, type BreakerState, type KeyState } from './state.services';
+import { BreakerService, costOf, KeysService, OverridesService, QuotaService, round6, RoutesService, SimulationService, type BreakerState, type KeyState } from './state.services';
 import { GateRequired, markExhausted, type CallRequest, type CallResult, type CallScope, type NodeRequest, type NodeResult } from './types';
 import { voiceEngines } from './engines/voice';
 import { RenderService } from '../../render/public';
@@ -37,6 +37,7 @@ function unitsFor(r: CallRequest, _when: 'estimate'): Record<string, number> {
     case 'transcribe': return { minutes: r.durationMs / 60_000 };
     case 'image': return { images: 1 };
     case 'video': return { seconds: Math.round(r.durationMs / 100) / 10 };
+    case 'stock': return { searches: 1 };
     case 'node': return USAGE[r.req.node] ?? { calls: 1 };
   }
 }
@@ -66,6 +67,7 @@ export class AiGatewayService {
     private readonly sim: SimulationService,
     private readonly budget: BudgetService,
     private readonly render: RenderService,
+    private readonly overrides: OverridesService,
   ) {}
 
   // ───────────────────────── availability ─────────────────────────
@@ -123,10 +125,17 @@ export class AiGatewayService {
     const incidents: string[] = [];
     const failures: StepError[] = [];
     let budgetBlock: string | null = null;
+    const overrides = await this.overrides.all(ws);
+    // FR-MOT-02: a project can prefer a provider (e.g. its Motion HTML writer). It goes first, but every rule below
+    // (mode, free tiers, key, quota, breaker, budget) still applies, and the rest of the route stays as the fallback.
+    const order = scope.prefer && providerDef(scope.prefer)?.capabilities.includes(capability)
+      ? [scope.prefer, ...route.order.filter((id) => id !== scope.prefer)]
+      : route.order;
 
-    for (const id of route.order) {
-      const def = providerDef(id);
-      if (!def || !def.capabilities.includes(capability)) continue;
+    for (const id of order) {
+      const catalogDef = providerDef(id);
+      if (!catalogDef || !catalogDef.capabilities.includes(capability)) continue;
+      const def = OverridesService.apply(catalogDef, overrides.get(id));
       if (!tierAllowed(def.tier, route.mode)) { skipped.push(`${def.label}: not allowed in this mode`); continue; }
       if (project?.noFreeTiers && def.tier === 'cloud_free') { skipped.push(`${def.label}: free tiers are off for this project`); continue; }
       const avail = await this.availability(ws, def);
@@ -135,7 +144,7 @@ export class AiGatewayService {
         if (avail.incident) incidents.push(`${def.label} skipped (${avail.reason})`);
         continue;
       }
-      if (await this.quota.exhausted(ws, id)) { skipped.push(`${def.label}: daily free quota used`); incidents.push(`${def.label} skipped (daily free quota used)`); continue; }
+      if (await this.quota.exhausted(ws, def)) { skipped.push(`${def.label}: daily free quota used`); incidents.push(`${def.label} skipped (daily free quota used)`); continue; }
       if (!(await this.breaker.allow(ws, id))) { skipped.push(`${def.label}: circuit open`); incidents.push(`${def.label} skipped (circuit open after repeated failures)`); continue; }
 
       const estimate = round6(costOf(def.price, estUnits));
@@ -150,7 +159,7 @@ export class AiGatewayService {
       try {
         const { data, units, simulated } = await this.invoke(ws, def, scope, request, signal);
         const latencyMs = Date.now() - t0;
-        await Promise.all([this.breaker.success(ws, id), this.breaker.setLatency(ws, id, latencyMs), this.quota.count(ws, id)]);
+        await Promise.all([this.breaker.success(ws, id), this.breaker.setLatency(ws, id, latencyMs), this.quota.count(ws, def)]);
         // The hold covered the worst case; the charge is the actual usage (never above the hold for text: max_tokens).
         const costUsd = Math.min(round6(costOf(def.price, units)), estimate || Infinity);
         return {
@@ -199,6 +208,28 @@ export class AiGatewayService {
         const r = await live.text({ promptId: request.promptId, system: request.system, user: request.user, maxOutTokens: request.maxOutTokens }, key.secret!, signal);
         return { data: r.text, units: r.units, simulated: false };
       }
+      if (request.kind === 'image' && live.image) {
+        const r = await live.image({ prompt: request.prompt, width: request.width, height: request.height, seed: `${def.id}|${request.seed}`, ...(request.reference ? { reference: request.reference } : {}) }, key.secret!, signal);
+        return { data: r.data, units: r.units, simulated: false };
+      }
+      if (request.kind === 'speech' && live.speech) {
+        const r = await live.speech({ text: request.text, voice: request.voice, speed: request.speed, language: request.language }, key.secret!, signal);
+        return { data: r.data, units: r.units, simulated: false };
+      }
+      if (request.kind === 'transcribe' && live.transcribe) {
+        const r = await live.transcribe({ wav: request.wav, text: request.text, language: request.language, durationMs: request.durationMs }, key.secret!, signal);
+        return { data: r.data, units: r.units, simulated: false };
+      }
+      if (request.kind === 'video' && live.video) {
+        const r = await live.video({ png: request.png, prompt: request.prompt, durationMs: request.durationMs, width: request.width, height: request.height, fps: request.fps, seed: `${def.id}|${request.seed}` }, key.secret!, signal);
+        return { data: r.data, units: r.units, simulated: false };
+      }
+      if (request.kind === 'stock' && live.stock) {
+        const r = await live.stock({ query: request.query, durationMs: request.durationMs }, key.secret!, signal);
+        return { data: r.data, units: r.units, simulated: false };
+      }
+      // Live mode must never answer with simulated output; the router moves on to the next provider.
+      throw PermanentError(`${def.label} has no live adapter for ${request.kind} requests.`);
     }
     const fault = await this.sim.fault(ws, def.id);
     const pace = (fault === 'slow' ? 6 : 1) * config.FAKE_SPEED * def.speed * 1000;
@@ -211,18 +242,23 @@ export class AiGatewayService {
         return { data: raw, units: { tokensIn: tokens(request.system + request.user), tokensOut: Math.min(tokens(raw), request.maxOutTokens) }, simulated: true };
       }
       case 'speech': {
-        // Kokoro is local and free: the real engine runs here even in simulation mode (LOCAL_VOICE=real).
-        const engine = voiceEngines(def.id === 'kokoro' ? (config.LOCAL_VOICE as 'real' | 'sim') : 'sim');
+        // Kokoro is local and free: the real engine runs here even in simulation mode (LOCAL_VOICE=real). A simulated
+        // CLOUD voice (Gemini TTS, ElevenLabs…) is spoken by the same local engine too, so a simulated video has a real,
+        // audible voice-over (like simulated images are real pixels). The track stays marked simulated.
+        const engine = voiceEngines(config.LOCAL_VOICE as 'real' | 'sim');
         if (engine.mode === 'sim') await sleep(Math.round(BASE_SECONDS.voice * pace), signal);
         if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
         const out = await engine.synthesize({ text: request.text, voice: request.voice, speed: request.speed, language: request.language }, signal);
-        return { data: out, units: { chars: request.text.length }, simulated: engine.mode === 'sim' };
+        // Only a local engine running for real is a real result; a cloud provider here is always a stand-in.
+        return { data: out, units: { chars: request.text.length }, simulated: def.tier !== 'local' || engine.mode === 'sim' };
       }
       case 'transcribe': {
-        const engine = voiceEngines(def.id === 'whisper-cpp' ? (config.LOCAL_VOICE as 'real' | 'sim') : 'sim');
+        // Same for caption timings: a simulated cloud transcriber (Groq Whisper) aligns with the local Whisper, so captions
+        // stay in sync with the real voice above.
+        const engine = voiceEngines(config.LOCAL_VOICE as 'real' | 'sim');
         if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
         const out = await engine.align({ wav: request.wav, text: request.text, language: request.language }, signal);
-        return { data: out, units: { minutes: request.durationMs / 60_000 }, simulated: engine.mode === 'sim' };
+        return { data: out, units: { minutes: request.durationMs / 60_000 }, simulated: def.tier !== 'local' || engine.mode === 'sim' };
       }
       case 'image': {
         // Simulated image provider: real art rendered locally (Chromium) from the prompt, so every later step works on real pixels.
@@ -236,6 +272,16 @@ export class AiGatewayService {
         if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
         const mp4 = await this.render.simulatedVideoClip(request.png, { durationMs: request.durationMs, width: request.width, height: request.height, fps: request.fps, seed: `${def.id}|${request.seed}` }, signal);
         return { data: mp4, units: { seconds: Math.round(request.durationMs / 100) / 10 }, simulated: true };
+      }
+      case 'stock': {
+        // Simulated stock library: "footage" is a camera move over the scene's still, clearly labelled as such.
+        await sleep(Math.round(BASE_SECONDS.video * pace * 0.3), signal);
+        if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
+        const mp4 = await this.render.simulatedVideoClip(request.png, { durationMs: request.durationMs, width: 540, height: 960, fps: 30, seed: `${def.id}|${request.query}` }, signal);
+        return {
+          data: { mp4, sourceUrl: `simulated:${def.id}`, author: 'Simulator', licence: `Simulated ${def.label} (no real footage)`, widthPx: 540, heightPx: 960, durationS: request.durationMs / 1000 },
+          units: { searches: 1 }, simulated: true,
+        };
       }
       case 'node': {
         const req = request.req;
@@ -273,7 +319,8 @@ export class AiGatewayService {
   /** Expected cost of a run: the first provider each capability would use, ignoring transient health. */
   async estimate(ws: string, nodes: NodeId[], projectId?: string, videoMode?: 'cheap' | 'motion' | 'premium') {
     const { routes } = await this.routes.all(ws);
-    const project = projectId ? await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: ws }, select: { noFreeTiers: true, videoMode: true } }) : null;
+    const overrides = await this.overrides.all(ws);
+    const project = projectId ? await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: ws }, select: { noFreeTiers: true, videoMode: true, motionWriter: true } }) : null;
     const mode = videoMode ?? project?.videoMode ?? (await this.prisma.workspace.findUniqueOrThrow({ where: { id: ws }, select: { defaultVideoMode: true } })).defaultVideoMode;
     let total = 0;
     const lines: { node: NodeId; providerId: string | null; costUsd: number }[] = [];
@@ -290,8 +337,11 @@ export class AiGatewayService {
       if (!cap) continue;
       const route = routes.find((r) => r.capability === cap)!;
       let chosen: ProviderDef | undefined;
-      for (const id of route.order) {
-        const def = providerDef(id);
+      const prefer = cap === 'motion_html' ? project?.motionWriter : null;
+      const order = prefer ? [prefer, ...route.order.filter((id) => id !== prefer)] : route.order;
+      for (const id of order) {
+        const catalogDef = providerDef(id);
+        const def = catalogDef && catalogDef.capabilities.includes(cap) ? OverridesService.apply(catalogDef, overrides.get(id)) : undefined;
         if (!def || !tierAllowed(def.tier, route.mode) || (project?.noFreeTiers && def.tier === 'cloud_free')) continue;
         if ((await this.availability(ws, def, undefined, 'none')).ok) { chosen = def; break; }
       }
@@ -306,11 +356,13 @@ export class AiGatewayService {
   // ───────────────────────── views & admin ─────────────────────────
 
   async providers(ws: string): Promise<AiProviderView[]> {
-    const [keys, faults, used] = await Promise.all([this.keys.all(ws), this.sim.faults(ws, PROVIDERS.map((p) => p.id)), this.quota.usedToday(ws)]);
+    const [keys, faults, used, overrides] = await Promise.all([this.keys.all(ws), this.sim.faults(ws, PROVIDERS.map((p) => p.id)), this.quota.usedToday(ws), this.overrides.all(ws)]);
     const tomorrow = new Date(new Date().toISOString().slice(0, 10));
     tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
     return Promise.all(
-      PROVIDERS.map(async (def) => {
+      PROVIDERS.map(async (catalogDef) => {
+        const o = overrides.get(catalogDef.id);
+        const def = OverridesService.apply(catalogDef, o);
         const { speed: _speed, ...rest } = def;
         const fault = faults.get(def.id) ?? 'none';
         const stored = keys.get(def.id);
@@ -332,6 +384,8 @@ export class AiGatewayService {
           breaker,
           quota: { used: q, limit: def.limits.rpd ?? null, resetAt: tomorrow.toISOString() },
           simFault: fault,
+          catalog: { price: catalogDef.price, limits: catalogDef.limits },
+          override: o ? { price: o.price, rpd: o.rpd, hasRpd: o.hasRpd, updatedAt: o.updatedAt.toISOString() } : null,
         };
       }),
     );

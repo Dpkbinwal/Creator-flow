@@ -14,6 +14,8 @@ import { Breadcrumbs, Button, Card, ErrorBanner, Field, Input, PLATFORM_LABEL, S
 import { ModePicker } from '../../../../../components/video';
 import { api, type Project, type RunSummary, type Template, type VideoMode } from '../../../../../lib/api';
 import { fmtUsd, useModeEstimates, useSetVideoMode } from '../../../../../lib/content';
+import { useScope } from '../../../../../lib/video-scope';
+import { useVideoDetail } from '../../../../../lib/videos';
 import { SCRIPT_LANGUAGES } from '@cf/shared';
 
 const ALL_NODES: [string, string][] = [
@@ -38,7 +40,10 @@ export default function StartRun() {
   const router = useRouter();
   const project = useQuery({ queryKey: ['project', id], queryFn: () => api<Project>(`/projects/${id}`) });
   const templates = useQuery({ queryKey: ['templates'], queryFn: async () => (await api<{ items: Template[] }>('/templates')).data.items });
-  const runs = useQuery({ queryKey: ['runs', 'project', id], queryFn: async () => (await api<{ items: RunSummary[] }>(`/projects/${id}/runs`)).data.items });
+  // docs/23: on /projects/:id/videos/:videoId/automation the run is for that video; on the project route, the newest video.
+  const scope = useScope(id);
+  const video = useVideoDetail(scope.videoId).data?.data;
+  const runs = useQuery({ queryKey: ['runs', 'project', scope.sid], queryFn: async () => (await api<{ items: RunSummary[] }>(`${scope.api}/runs`)).data.items });
 
   const [templateKey, setTemplateKey] = useState('full');
   const [custom, setCustom] = useState<string[]>(['script', 'voice']);
@@ -50,8 +55,11 @@ export default function StartRun() {
   const [seconds, setSeconds] = useState('60');
   const [touched, setTouched] = useState(false);
   const p = project.data?.data;
-  // Start from the project's saved topic and length.
-  useEffect(() => { if (p) { setTopic(p.topic ?? ''); setSeconds(String(p.targetSeconds ?? 60)); } }, [p?.id]);
+  // Start from the video's (else the project's) saved topic and length.
+  useEffect(() => {
+    if (scope.videoId) { if (video) { setTopic(video.settings.topic ?? ''); setSeconds(String(video.settings.targetSeconds)); } return; }
+    if (p) { setTopic(p.topic ?? ''); setSeconds(String(p.targetSeconds ?? 60)); }
+  }, [p?.id, video?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const nodesFor = (key: string): string[] => {
     if (key === 'custom') {
@@ -66,7 +74,7 @@ export default function StartRun() {
   // FR-VID-01/04: the estimate for the project's video mode; all three modes are fetched, so switching is instant.
   const visual = nodes.some((n) => ['image', 'video', 'edit'].includes(n));
   const est = useModeEstimates({ projectId: id, templateKey, nodes: templateKey === 'custom' ? nodes.filter((n) => n !== 'start') : undefined, enabled: !!p && nodes.length > 0 });
-  const mode: VideoMode = picked ?? p?.videoMode ?? 'cheap';
+  const mode: VideoMode = picked ?? (scope.videoId ? video?.settings.videoMode : undefined) ?? p?.videoMode ?? 'cheap';
   const estimate = est.data[mode];
 
   // Without a research step there is no idea to write from, so the topic is required (FR-ORC-02 'Bring your own topic').
@@ -77,7 +85,7 @@ export default function StartRun() {
 
   const start = useMutation({
     mutationFn: () =>
-      api<{ runId: string }>(`/projects/${id}/runs`, {
+      api<{ runId: string }>(`${scope.api}/runs`, {
         method: 'POST',
         body: {
           templateKey,
@@ -117,6 +125,7 @@ export default function StartRun() {
         { label: 'Projects', href: '/projects' },
         ...(p?.client?.name ? [{ label: p.client.name, href: `/clients/${p.clientId}` }] : []),
         { label: p?.title ?? 'Project', href: `/projects/${id}` },
+        ...(video ? [{ label: `#${video.seq} ${video.title}`, href: scope.href() }] : []),
         { label: 'New run' },
       ]} />
 
@@ -128,11 +137,11 @@ export default function StartRun() {
           <div className="min-w-0 flex-1">
             <h1 className="text-[24px] font-semibold leading-[30px] tracking-[-0.025em]">New automation run</h1>
             <p className="mt-1 text-sm text-fg-2">
-              For <Link href={`/projects/${id}`} className="font-medium text-fg underline-offset-4 hover:underline">{p?.title}</Link>
+              For <Link href={scope.href()} className="font-medium text-fg underline-offset-4 hover:underline">{video ? `#${video.seq} ${video.title}` : p?.title}</Link>
               {p?.client?.name && <> · <Link href={`/clients/${p.clientId}`} className="underline-offset-4 hover:text-fg hover:underline">{p.client.name}</Link></>}
             </p>
           </div>
-          <Link href={`/projects/${id}`}><Button variant="secondary">Cancel</Button></Link>
+          <Link href={scope.href()}><Button variant="secondary">Cancel</Button></Link>
         </div>
         <ol className="relative flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-6 py-3 text-sm" aria-label="Progress">
           {['Choose project', 'Set up the run', 'Watch it build'].map((s, i) => (

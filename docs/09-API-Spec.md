@@ -239,6 +239,26 @@ All changes are audited. Workspace actions and the support view also appear in t
 
 Posts (§2.7) also carry `aiDisclosure` (default `true`), the platform's AI-content label.
 
+### 2.12 Multi-video projects (docs/23)
+
+| Method | Path | Role | Purpose |
+|---|---|---|---|
+| GET · POST | `/projects/:id/videos` | EDT+ | List (with counts per status) · create a video (all fields optional; empty = the project's) |
+| GET · PATCH | `/videos/:videoId` | EDT+ | Detail with effective settings and which ones it overrides · edit (If-Match; `null` = back to the project's) |
+| POST | `/videos/:videoId/cancel` | EDT+ | Cancel a video with no active run and no live posts |
+| GET · POST | `/videos/:videoId/…` (ideas, ideas/:ideaId/choose, scripts, scripts/:v, scripts/:v/restore, storyboard, voice, voice/preview, studio, versions, video-mode, runs) | EDT+ | Per-video versions of the content, production and run routes; the `/projects/:id/…` ones act on the newest video |
+| GET | `/projects/:id/idea-backlog` | EDT+ | Every idea of the project and the video that used it |
+| GET · PUT | `/projects/:id/schedule` | EDT+ | The posting schedule with capacity (blockers / warnings) · save (If-Match honoured; turning it on with blockers → 409 `details.blockers`) |
+| POST | `/projects/:id/schedule/pause` · `/projects/:id/schedule/resume` | EDT+ | Pause · turn on again |
+| GET | `/projects/:id/schedule/preview?days=` | EDT+ | Slots of the next days with their video, or why they wait |
+| POST | `/videos/:videoId/late-decision` | EDT+ | `{decision: post_late or skip}` for a late video |
+| POST | `/approvals/:id/decision` | EDT+ | Team approval: `{decision: approve or request_changes, comment}` |
+| GET · POST | `/projects/:id/review-links` | EDT+ | Project review links · create one (`{expiresInDays, clientEmail?, message?}`; the URL is returned once) |
+| DELETE | `/project-review-links/:id` | EDT+ | Revoke |
+| GET | `/review/batch` | public (Review token) | The client's page: videos to review, late videos, done in the last 7 days |
+| POST | `/review/batch/approvals/:approvalId/decision` · `/review/batch/videos/:videoId/late-decision` | public (Review token) | The client decides; ids must belong to the link's project |
+| GET | `/videos?from&to&clientId` · `/videos/attention` | EDT+ | Planned videos for the calendar (at most 62 days) · Dashboard "Needs you" (late, due within 6 h, paused schedules) |
+
 ## 3. WebSocket (Socket.IO)
 
 **Connection:** `wss://<host>/ws` with the session cookie. The client then joins rooms; joining is authorised per workspace.

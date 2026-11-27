@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Icon, type IconName } from '../../../components/icons';
+import { HelpCard } from '../../../components/help-card';
 import { NotificationSettingsCard } from '../../../components/notification-settings';
 import { initials } from '../../../components/shell';
 import { Badge, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PageHeader, Select, Skeleton } from '../../../components/ui';
@@ -18,6 +19,7 @@ const SECTIONS: { id: string; label: string; icon: IconName; admin?: boolean }[]
   { id: 'appearance', label: 'Appearance', icon: 'sun' },
   { id: 'workspace', label: 'Workspace', icon: 'building' },
   { id: 'notifications', label: 'Notifications', icon: 'bell', admin: true },
+  { id: 'help', label: 'Help', icon: 'compass' },
 ];
 
 const THEMES: { id: Theme; label: string; hint: string }[] = [
@@ -191,6 +193,10 @@ export default function SettingsPage() {
               <NotificationSettingsCard />
             </Section>
           )}
+
+          <Section id="help" title="Help" desc="Guides, where to look when something is stuck, and the system status.">
+            <HelpCard isAdmin={isAdmin} />
+          </Section>
         </div>
       </div>
     </>

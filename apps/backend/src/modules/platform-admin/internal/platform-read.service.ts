@@ -164,7 +164,7 @@ export class PlatformReadService {
       this.prisma.workspaceMember.groupBy({ by: ['workspaceId'], where: { workspaceId: { in: ids } }, _max: { lastActiveAt: true } }),
       this.prisma.workflowRun.groupBy({ by: ['workspaceId'], where: { workspaceId: { in: ids }, startedAt: { gte: d30 } }, _count: { _all: true } }),
       this.prisma.$queryRaw<{ workspace_id: string; n: number }[]>`
-        SELECT w.id AS workspace_id, (SELECT count(DISTINCT mv.project_id) FROM media_versions mv
+        SELECT w.id AS workspace_id, (SELECT count(DISTINCT mv.video_id) FROM media_versions mv
           WHERE mv.workspace_id = w.id AND mv.created_at >= coalesce(s.period_start, w.created_at))::int AS n
         FROM workspaces w LEFT JOIN subscriptions s ON s.workspace_id = w.id
         WHERE w.id = ANY(${ids}::uuid[])`,
@@ -250,7 +250,7 @@ export class PlatformReadService {
   private async usageCounts(id: string, periodStart: Date) {
     const r = await this.prisma.$queryRaw<{ videos: number; clients: number; accounts: number; seats: number }[]>`
       SELECT
-        (SELECT count(DISTINCT project_id) FROM media_versions WHERE workspace_id = ${id}::uuid AND created_at >= ${periodStart})::int AS videos,
+        (SELECT count(DISTINCT video_id) FROM media_versions WHERE workspace_id = ${id}::uuid AND created_at >= ${periodStart})::int AS videos,
         (SELECT count(*) FROM clients WHERE workspace_id = ${id}::uuid AND archived_at IS NULL)::int AS clients,
         (SELECT count(*) FROM social_accounts WHERE workspace_id = ${id}::uuid AND status <> 'disconnected')::int AS accounts,
         (SELECT count(*) FROM workspace_members WHERE workspace_id = ${id}::uuid AND deactivated_at IS NULL)::int AS seats`;

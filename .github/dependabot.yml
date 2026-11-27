@@ -1,0 +1,26 @@
+# NFR-SEC-06 (docs/22 G6): weekly dependency and security updates as pull requests (CI runs on each one).
+# Security fixes come as soon as GitHub publishes an advisory; version bumps are grouped to keep the PR count low.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Kolkata }
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Majors that need a planned migration (ADR / docs/21): Nest 11+, Prisma 7+, Next 16+, BullMQ 6.
+      - dependency-name: "@nestjs/*"
+        update-types: [version-update:semver-major]
+      - dependency-name: "prisma"
+        update-types: [version-update:semver-major]
+      - dependency-name: "@prisma/client"
+        update-types: [version-update:semver-major]
+      - dependency-name: "next"
+        update-types: [version-update:semver-major]
+      - dependency-name: "bullmq"
+        update-types: [version-update:semver-major]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Kolkata }

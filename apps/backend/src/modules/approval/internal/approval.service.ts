@@ -11,6 +11,7 @@ import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
+import { settingsOf, touchVideo, videoTitle } from '../../../platform/videos';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
 import { MediaService } from '../../media/public';
@@ -23,6 +24,8 @@ type ApprovalFull = Approval & { links: ReviewLink[]; comments: ReviewComment[] 
 export interface ApprovalDecisionEvent {
   kind: 'approved' | 'changes_requested' | 'reopened';
   approvalId: string; workspaceId: string; runId: string | null; mediaVersionId: string; by: string; comment: string | null;
+  /** Who decided (docs/23, ADR-013): the client in the review portal (default), a team member in the app, or auto-approve. */
+  via?: 'client' | 'team' | 'auto';
 }
 export type ApprovalDecisionHandler = (e: ApprovalDecisionEvent) => Promise<void>;
 
@@ -54,7 +57,9 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   /** The review e-mail (FR-APR-01): link, version, due date and the team's message. */
   private async emailClient(workspaceId: string, approvalId: string, to: string, url: string, reminder: boolean) {
     const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: approvalId }, include: { mediaVersion: { select: { version: true } } } });
-    const p = await this.prisma.project.findUniqueOrThrow({ where: { id: r.projectId }, select: { title: true, workspace: { select: { name: true } } } });
+    const proj = await this.prisma.project.findUniqueOrThrow({ where: { id: r.projectId }, select: { title: true, workspace: { select: { name: true } } } });
+    const video = await this.prisma.video.findUniqueOrThrow({ where: { id: r.videoId }, select: { title: true, seq: true } });
+    const p = { ...proj, title: videoTitle(proj, video) };
     const due = r.dueAt ? `Please review by ${r.dueAt.toUTCString()}.\n` : '';
     return this.messages.send({
       workspaceId, channel: 'email', to, kind: reminder ? 'approval.reminder' : 'approval.review_link',
@@ -86,7 +91,14 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
 
   onDecision(h: ApprovalDecisionHandler) { this.handlers.push(h); }
 
+  /** Keeps the video's status in step with its approval (docs/23). */
+  private async touch(approvalId: string) {
+    const r = await this.prisma.approval.findUnique({ where: { id: approvalId }, select: { videoId: true } });
+    await touchVideo(this.prisma, r?.videoId);
+  }
+
   private async notify(e: ApprovalDecisionEvent) {
+    await this.touch(e.approvalId);
     this.realtime.workspace(e.workspaceId, { type: 'approval.updated', payload: { approvalId: e.approvalId, versionId: e.mediaVersionId, status: e.kind === 'reopened' ? 'pending' : e.kind, at: new Date().toISOString() } });
     for (const h of this.handlers) {
       try { await h(e); } catch (err) { logger.error({ err: (err as Error).message, approvalId: e.approvalId }, 'approval decision handler failed'); }
@@ -110,7 +122,8 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     if (!rows.length) return [];
     const versions = await this.prisma.mediaVersion.findMany({ where: { id: { in: rows.map((r) => r.mediaVersionId) } } });
     const projects = await this.prisma.project.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.projectId))] } }, select: { id: true, title: true, clientId: true, client: { select: { name: true } } } });
-    const latest = await this.prisma.mediaVersion.groupBy({ by: ['projectId'], where: { projectId: { in: projects.map((p) => p.id) }, format: '9x16' }, _max: { version: true } });
+    const latest = await this.prisma.mediaVersion.groupBy({ by: ['videoId'], where: { videoId: { in: [...new Set(rows.map((r) => r.videoId))] }, format: '9x16' }, _max: { version: true } });
+    const videos = await this.prisma.video.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.videoId))] } }, select: { id: true, title: true, seq: true } });
     const userIds = [...new Set(rows.flatMap((r) => r.links.map((l) => l.createdBy)).filter((x): x is string => !!x))];
     const users = userIds.length ? await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [];
     const names = new Map(users.map((u) => [u.id, u.name]));
@@ -118,9 +131,11 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     return rows.map((r) => {
       const v = versions.find((x) => x.id === r.mediaVersionId)!;
       const p = projects.find((x) => x.id === r.projectId)!;
-      const newest = latest.find((x) => x.projectId === r.projectId)?._max.version ?? v.version;
+      const newest = latest.find((x) => x.videoId === r.videoId)?._max.version ?? v.version;
+      const vid = videos.find((x) => x.id === r.videoId);
       return {
         id: r.id, status: r.status as ApprovalStatus, projectId: r.projectId, projectTitle: p.title, clientId: p.clientId, clientName: p.client.name,
+        videoId: r.videoId, videoTitle: vid ? videoTitle(p, vid) : p.title,
         runId: r.runId, mediaVersionId: r.mediaVersionId, version: v.version, sha256: r.sha256,
         videoUrl: this.media.fileUrl(v.assetId), thumbUrl: v.thumbAssetId ? this.media.fileUrl(v.thumbAssetId) : null, durationMs: v.durationMs,
         dueAt: r.dueAt?.toISOString() ?? null, overdue: !!r.dueAt && r.dueAt < now && (r.status === 'pending' || r.status === 'changes_requested'),
@@ -135,10 +150,10 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
 
   // ───────────────────────── team side ─────────────────────────
 
-  async list(a: AuthContext, q: { status: string; projectId?: string }) {
+  async list(a: AuthContext, q: { status: string; projectId?: string; videoId?: string }) {
     const status = q.status === 'open' ? { in: ['pending', 'changes_requested'] } : q.status === 'all' ? undefined : q.status;
     const rows = await this.prisma.approval.findMany({
-      where: { workspaceId: a.workspaceId, ...(status ? { status } : {}), ...(q.projectId ? { projectId: q.projectId } : {}) },
+      where: { workspaceId: a.workspaceId, ...(status ? { status } : {}), ...(q.projectId ? { projectId: q.projectId } : {}), ...(q.videoId ? { videoId: q.videoId } : {}) },
       include: { links: true, comments: true }, orderBy: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }], take: 200,
     });
     return { items: await this.views(rows, false) };
@@ -160,12 +175,12 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   }
 
   /** The live approval for a version, created if missing. Refuses a version that a newer render replaced. */
-  async ensureLive(tx: Tx, v: { id: string; workspaceId: string; projectId: string; runId: string | null; version: number; sha256: string }, createdBy: string | null, id?: string) {
+  async ensureLive(tx: Tx, v: { id: string; workspaceId: string; projectId: string; videoId: string; runId: string | null; version: number; sha256: string }, createdBy: string | null, id?: string) {
     const live = await tx.approval.findFirst({ where: { mediaVersionId: v.id, status: { not: 'void' } } });
     if (live) return { approval: live, created: false };
-    const newer = await tx.mediaVersion.count({ where: { projectId: v.projectId, format: '9x16', version: { gt: v.version } } });
+    const newer = await tx.mediaVersion.count({ where: { videoId: v.videoId, format: '9x16', version: { gt: v.version } } });
     if (newer) throw conflict(`Version ${v.version} was replaced by a newer render. Send the newest version instead.`);
-    const approval = await tx.approval.create({ data: { ...(id ? { id } : {}), workspaceId: v.workspaceId, projectId: v.projectId, runId: v.runId, mediaVersionId: v.id, sha256: v.sha256, createdBy } });
+    const approval = await tx.approval.create({ data: { ...(id ? { id } : {}), workspaceId: v.workspaceId, projectId: v.projectId, videoId: v.videoId, runId: v.runId, mediaVersionId: v.id, sha256: v.sha256, createdBy } });
     return { approval, created: true };
   }
 
@@ -192,7 +207,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
       return { approval, link };
     });
     if (reopened) await this.notify({ kind: 'reopened', approvalId: approval.id, workspaceId: a.workspaceId, runId: approval.runId, mediaVersionId: v.id, by: 'team', comment: null });
-    else this.changed(a.workspaceId, approval);
+    else { this.changed(a.workspaceId, approval); await this.touch(approval.id); }
     const view = await this.get(a, approval.id);
     const url = `${webPublicUrl}/review/${token}`;
     const names = new Map([[a.userId, (await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true } }))?.name ?? '']]);
@@ -237,11 +252,11 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   }
 
   /**
-   * A new final render exists: every other live approval on the project is void (FR-APR-05). Called in the same
+   * A new final render exists: every other live approval on the video is void (FR-APR-05). Called in the same
    * transaction that creates the media version, so an approval can never outlive the version it approved.
    */
-  async voidForNewVersion(tx: Tx, projectId: string, newVersionId: string) {
-    const r = await tx.approval.updateMany({ where: { projectId, mediaVersionId: { not: newVersionId }, status: { in: LIVE } }, data: { status: 'void', voidedAt: new Date(), version: { increment: 1 } } });
+  async voidForNewVersion(tx: Tx, videoId: string, newVersionId: string) {
+    const r = await tx.approval.updateMany({ where: { videoId, mediaVersionId: { not: newVersionId }, status: { in: LIVE } }, data: { status: 'void', voidedAt: new Date(), version: { increment: 1 } } });
     return r.count;
   }
 
@@ -254,6 +269,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     });
     if (r.count) {
       await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'approval.approve_internal', targetType: 'approval', targetId: approvalId, ip: a.ip });
+      await this.touch(approvalId);
       this.realtime.workspace(a.workspaceId, { type: 'approval.updated', payload: { approvalId, status: 'approved', at: new Date().toISOString() } });
     }
   }
@@ -326,17 +342,18 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: approvalId }, include: { comments: true, mediaVersion: true } });
     const v = r.mediaVersion;
     const p = await this.prisma.project.findUniqueOrThrow({ where: { id: r.projectId }, include: { client: { include: { brandKit: true } }, workspace: { select: { name: true } } } });
-    const versions = await this.prisma.mediaVersion.findMany({ where: { projectId: r.projectId, format: '9x16' }, orderBy: { version: 'desc' }, include: { approvals: { orderBy: { createdAt: 'desc' }, take: 1 } } });
+    const settings = settingsOf(p, await this.prisma.video.findUniqueOrThrow({ where: { id: r.videoId } }));
+    const versions = await this.prisma.mediaVersion.findMany({ where: { videoId: r.videoId, format: '9x16' }, orderBy: { version: 'desc' }, include: { approvals: { orderBy: { createdAt: 'desc' }, take: 1 } } });
     const colors = (p.client.brandKit?.colors ?? {}) as Record<string, string>;
     return {
-      approvalId: r.id, status: r.status as ApprovalStatus, workspaceName: p.workspace.name, clientName: p.client.name, projectTitle: p.title,
+      approvalId: r.id, status: r.status as ApprovalStatus, workspaceName: p.workspace.name, clientName: p.client.name, projectTitle: settings.title,
       brandColor: colors.primary ?? colors.accent ?? null,
       version: v.version, sha256: r.sha256,
       // Short-lived signed URLs straight from storage: the portal has no session, so the same-origin /media route can't serve it.
       videoUrl: await this.media.signedUrl(v.assetId, 3600), posterUrl: v.thumbAssetId ? await this.media.signedUrl(v.thumbAssetId, 3600) : null,
       durationMs: v.durationMs, width: v.width, height: v.height,
       captions: await this.captions(r.runId ?? v.runId, v.id),
-      platforms: p.platforms, publishAt: p.publishAt?.toISOString() ?? null,
+      platforms: settings.platforms, publishAt: settings.publishAt?.toISOString() ?? null,
       dueAt: r.dueAt?.toISOString() ?? null, message: r.message, expiresAt: expiresAt.toISOString(),
       decidedAt: r.decidedAt?.toISOString() ?? null, decidedByName: r.decidedByName, decisionComment: r.decisionComment,
       comments: r.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.commentView(c)),
@@ -354,6 +371,69 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     await this.audit.record({ workspaceId: r.workspaceId, actorKind: 'client', action: 'review.comment', targetType: 'approval', targetId: r.id, after: { commentId: c.id, atMs: body.atMs, by: body.authorName, linkId: link.id }, ip });
     this.changed(r.workspaceId, r);
     return this.commentView(c);
+  }
+
+  /**
+   * A team member (or the schedule's auto-approve) decides in the app (ADR-013: team approval is the default for
+   * scheduled videos). Same rules as the client portal: the exact version and its sha256, one decision wins.
+   */
+  async teamDecide(
+    actor: { workspaceId: string; userId: string | null; name: string; via: 'team' | 'auto'; ip: string | null },
+    approvalId: string,
+    body: { decision: 'approve' | 'request_changes'; comment?: string | null },
+  ): Promise<ApprovalView> {
+    const approve = body.decision === 'approve';
+    const comment = body.comment?.trim() || null;
+    if (!approve && !comment) throw Errors.validation([{ path: ['comment'], message: 'Say what should change.' }]);
+    const r = await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.approval.findFirst({ where: { id: approvalId, workspaceId: actor.workspaceId }, include: { mediaVersion: { select: { sha256: true, qcStatus: true } } } });
+      if (!cur) throw Errors.notFound('Approval');
+      if (cur.status === 'void') throw conflict('This version was replaced by a newer one. Review the newest version.');
+      if (cur.status === 'approved') throw conflict('This version is already approved.');
+      if (!approve && cur.status === 'changes_requested') throw conflict('Changes were already requested for this version.');
+      if (cur.mediaVersion.sha256 !== cur.sha256) throw conflict('This video changed after it was sent for review.');
+      if (actor.via === 'auto' && cur.mediaVersion.qcStatus !== 'pass') throw conflict('Auto-approve only approves a video that passed every quality check.');
+      const upd = await tx.approval.updateMany({
+        where: { id: cur.id, status: cur.status, version: cur.version },
+        data: { status: approve ? 'approved' : 'changes_requested', decidedAt: new Date(), decidedByName: actor.name, decisionComment: comment, version: { increment: 1 } },
+      });
+      if (!upd.count) throw conflict('Someone else just decided on this version. Reload to see it.');
+      if (comment) await tx.reviewComment.create({ data: { workspaceId: cur.workspaceId, approvalId: cur.id, atMs: 0, authorKind: 'team', authorName: actor.name, authorId: actor.userId, body: comment, isDecision: !approve } });
+      await this.audit.record({
+        workspaceId: cur.workspaceId, actorKind: actor.via === 'auto' ? 'system' : 'user', actorId: actor.userId,
+        action: approve ? (actor.via === 'auto' ? 'approval.auto_approve' : 'approval.team_approve') : 'approval.team_request_changes',
+        targetType: 'approval', targetId: cur.id, before: { status: cur.status }, after: { status: approve ? 'approved' : 'changes_requested', by: actor.name, sha256: cur.sha256 }, ip: actor.ip,
+      }, tx);
+      return cur;
+    });
+    await this.notify({ kind: approve ? 'approved' : 'changes_requested', approvalId: r.id, workspaceId: r.workspaceId, runId: r.runId, mediaVersionId: r.mediaVersionId, by: actor.name, comment, via: actor.via });
+    return (await this.views([await this.prisma.approval.findUniqueOrThrow({ where: { id: r.id }, include: { links: true, comments: true } })], true))[0]!;
+  }
+
+  /**
+   * The client decides on one approval through the project review link (docs/23 P5). The link was checked by
+   * BatchReviewService (token, project). Same rules as the single-version portal; audited with the name, link and IP.
+   */
+  async clientDecideOnProject(approvalId: string, body: { decision: 'approve' | 'request_changes'; comment?: string; authorName: string; linkId: string; ip: string | null }) {
+    const approve = body.decision === 'approve';
+    const comment = body.comment?.trim() || null;
+    if (!approve && !comment) throw Errors.validation([{ path: ['comment'], message: 'Say what should change.' }]);
+    const r = await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.approval.findUniqueOrThrow({ where: { id: approvalId }, include: { mediaVersion: { select: { sha256: true } } } });
+      if (cur.status === 'void') throw conflict('This version was replaced by a newer one. Reload to see the newest.');
+      if (cur.status === 'approved') throw conflict('This version is already approved.');
+      if (!approve && cur.status === 'changes_requested') throw conflict('Changes were already requested for this version.');
+      if (cur.mediaVersion.sha256 !== cur.sha256) throw conflict('This video changed after it was sent for review. Reload to see it.');
+      const upd = await tx.approval.updateMany({
+        where: { id: cur.id, status: cur.status, version: cur.version },
+        data: { status: approve ? 'approved' : 'changes_requested', decidedAt: new Date(), decidedByName: body.authorName, decisionComment: comment, version: { increment: 1 } },
+      });
+      if (!upd.count) throw conflict('Someone else just decided on this version. Reload to see it.');
+      if (comment) await tx.reviewComment.create({ data: { workspaceId: cur.workspaceId, approvalId: cur.id, atMs: 0, authorKind: 'client', authorName: body.authorName, body: comment, isDecision: !approve } });
+      await this.audit.record({ workspaceId: cur.workspaceId, actorKind: 'client', action: approve ? 'approval.approve' : 'approval.request_changes', targetType: 'approval', targetId: cur.id, before: { status: cur.status }, after: { status: approve ? 'approved' : 'changes_requested', by: body.authorName, sha256: cur.sha256, projectLinkId: body.linkId }, ip: body.ip }, tx);
+      return cur;
+    });
+    await this.notify({ kind: approve ? 'approved' : 'changes_requested', approvalId: r.id, workspaceId: r.workspaceId, runId: r.runId, mediaVersionId: r.mediaVersionId, by: body.authorName, comment, via: 'client' });
   }
 
   /** Approve this exact version, or request changes (comment required). Audited with the reviewer's name and IP. */

@@ -5,7 +5,9 @@ import { deflateSync } from 'zlib';
 import { BadOutputError, effectiveMode, nodeDef, PermanentError, TransientError, type NodeId, type VideoMode } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
-import { AiGateway, GateRequired, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { runVideo } from '../../../platform/videos';
+import { AiGateway, GateRequired, stockQuery, type CallScope, type NodeRequest, type NodeResult, type StockClip, type UsageCall } from '../../ai-gateway/public';
+import { logger } from '../../../platform/logger';
 import { ApprovalService } from '../../approval/public';
 import { MediaService } from '../../media/public';
 import { RenderService, type Palette, type WordTiming } from '../../render/public';
@@ -21,9 +23,13 @@ const FREE: Omit<UsageCall, 'latencyMs'> = { providerId: 'internal', model: 'loc
 const size = () => ({ width: config.RENDER_WIDTH, height: config.RENDER_HEIGHT, fps: config.RENDER_FPS });
 
 interface SceneCtx {
-  req: NodeRequest; scope: CallScope; sourceKey: string; projectId: string; workspaceId: string; videoMode: VideoMode;
+  req: NodeRequest; scope: CallScope; sourceKey: string; projectId: string; videoId: string; workspaceId: string; videoMode: VideoMode;
   storyboard: { id: string; style: string; character: { description: string } | null }; scene: Scene; sceneStartMs: number;
   palette: Palette; brandName: string; voiceWords: WordTiming[]; guidance: string | null;
+  /** FR-MOT-02: the project's preferred Motion HTML writer (null = the workspace route). */
+  motionWriter: string | null;
+  /** FR-VID-02: Cheap scenes try a stock clip before the Ken Burns still. */
+  stockFootage: boolean;
 }
 
 /**
@@ -46,13 +52,13 @@ export class ProductionProcessor {
 
   // ───────────────────────── shared context ─────────────────────────
 
-  private async storyboardFor(runId: string, projectId: string) {
-    // The storyboard this run made, else the project's latest.
+  private async storyboardFor(runId: string, videoId: string) {
+    // The storyboard this run made, else the video's latest.
     const story = await this.prisma.workflowStep.findFirst({ where: { runId, node: 'story', status: 'succeeded' }, select: { outputId: true } });
     const out = story?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: story.outputId } }) : null;
     const id = (out?.data as { storyboardId?: string } | null)?.storyboardId;
     const sb = (id && (await this.prisma.storyboard.findUnique({ where: { id }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } })))
-      || (await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } }));
+      || (await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } }));
     return sb;
   }
 
@@ -63,38 +69,44 @@ export class ProductionProcessor {
     return { project: p, palette, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
   }
 
-  private async voiceFor(projectId: string) {
-    const t = await this.prisma.voiceTrack.findFirst({ where: { projectId }, orderBy: { version: 'desc' } });
+  private async voiceFor(videoId: string) {
+    const t = await this.prisma.voiceTrack.findFirst({ where: { videoId }, orderBy: { version: 'desc' } });
     if (!t) return null;
     const words = (JSON.parse((await this.media.getBuffer(t.timingsAssetId)).toString('utf8')) as { words: WordTiming[] }).words;
     return { track: t, words };
   }
 
-  /** The scene's mode override in the project's newest storyboard, when that is newer than `currentId` (undefined = no newer version). */
-  async latestOverride(projectId: string, sceneNo: number, currentId: string) {
-    const latest = await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { where: { sceneNo }, select: { videoModeOverride: true } } } });
+  /**
+   * The scene's per-scene choices (mode override, FR-MED-03 library asset) in the video's newest storyboard, when that
+   * is newer than `currentId`: a choice made after this run's storyboard applies to regenerations too (undefined = no newer version).
+   */
+  async latestOverride(videoId: string, sceneNo: number, currentId: string) {
+    const latest = await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { where: { sceneNo }, select: { videoModeOverride: true, assetId: true } } } });
     if (!latest || latest.id === currentId || !latest.scenes[0]) return undefined;
-    return latest.scenes[0].videoModeOverride;
+    return latest.scenes[0];
   }
 
   private async sceneCtx(req: NodeRequest): Promise<SceneCtx> {
     const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
-    const sb = await this.storyboardFor(req.runId, run.projectId);
-    if (!sb) throw PermanentError('There is no storyboard for this project yet. Run the Storyboard step first.');
+    const sb = await this.storyboardFor(req.runId, run.videoId);
+    if (!sb) throw PermanentError('There is no storyboard for this video yet. Run the Storyboard step first.');
     const found = sb.scenes.find((s) => s.sceneNo === req.sceneNo);
     if (!found) throw PermanentError(`Scene ${req.sceneNo} is not in storyboard version ${sb.version}.`);
     // A per-scene mode set after this run's storyboard (it saves a newer storyboard version) applies to regenerations here too.
-    const override = await this.latestOverride(run.projectId, found.sceneNo, sb.id);
-    const scene = override === undefined ? found : { ...found, videoModeOverride: override };
+    const override = await this.latestOverride(run.videoId, found.sceneNo, sb.id);
+    const scene = override === undefined ? found : { ...found, videoModeOverride: override.videoModeOverride, assetId: override.assetId };
     const { project, palette, brandName } = await this.brand(run.projectId);
-    const voice = await this.voiceFor(run.projectId);
+    const { settings } = await runVideo(this.prisma, run);
+    const voice = await this.voiceFor(run.videoId);
     const sceneStartMs = sb.scenes.filter((s) => s.sceneNo < scene.sceneNo).reduce((n, s) => n + s.durationMs, 0);
     const task = await this.prisma.stepTask.findUniqueOrThrow({ where: { id: req.taskId! }, select: { regen: true, step: { select: { regen: true, guidance: true } } } });
     return {
       req, scope: { runId: req.runId, stepId: req.stepId, taskId: req.taskId, node: req.node, sceneNo: req.sceneNo, attempt: req.attempt, simulate: req.simulate },
-      sourceKey: `${req.taskId}:r${task.step.regen}.${task.regen}`, projectId: run.projectId, workspaceId: run.workspaceId,
-      videoMode: project.videoMode as VideoMode, storyboard: { id: sb.id, style: sb.style, character: sb.character as SceneCtx['storyboard']['character'] },
+      sourceKey: `${req.taskId}:r${task.step.regen}.${task.regen}`, projectId: run.projectId, videoId: run.videoId, workspaceId: run.workspaceId,
+      videoMode: settings.videoMode as VideoMode, storyboard: { id: sb.id, style: sb.style, character: sb.character as SceneCtx['storyboard']['character'] },
       scene, sceneStartMs, palette, brandName, voiceWords: voice?.words ?? [], guidance: task.step.guidance,
+      motionWriter: project.motionWriter,
+      stockFootage: project.stockFootage,
     };
   }
 
@@ -114,9 +126,9 @@ export class ProductionProcessor {
     };
   }
 
-  private async putThumb(ctx: { workspaceId: string; projectId: string; runId: string }, file: Buffer, key: string, atMs = 0) {
+  private async putThumb(ctx: { workspaceId: string; projectId: string; videoId: string; runId: string }, file: Buffer, key: string, atMs = 0) {
     const jpg = await this.render.thumbnail(file, { atMs, maxWidth: 360 });
-    return this.media.put({ workspaceId: ctx.workspaceId, projectId: ctx.projectId, runId: ctx.runId, kind: 'thumbnail', body: jpg, mime: 'image/jpeg', idempotencyKey: key });
+    return this.media.put({ workspaceId: ctx.workspaceId, projectId: ctx.projectId, videoId: ctx.videoId, runId: ctx.runId, kind: 'thumbnail', body: jpg, mime: 'image/jpeg', idempotencyKey: key });
   }
 
   async process(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
@@ -136,18 +148,55 @@ export class ProductionProcessor {
     const c = await this.sceneCtx(req);
     const mode = effectiveMode(c.scene.videoModeOverride, c.videoMode);
     const t0 = Date.now();
+    // FR-MED-03: a scene with a Media Library asset uses it instead of generating (whatever the mode).
+    const lib = await this.libraryAsset(c);
+    if (lib) {
+      // A clip gives its middle frame; a WebP/GIF/AVIF still is converted, since Ken Burns takes PNG or JPEG.
+      const imageAssetId = lib.isVideo || !/^image\/(png|jpeg)$/.test(lib.mime)
+        ? (await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: req.runId, kind: 'image', body: await this.render.thumbnail(lib.body, lib.isVideo ? { atMs: Math.round((lib.durationMs ?? 0) / 2) } : { maxWidth: 2160 }), mime: 'image/jpeg', providerId: 'media-library', idempotencyKey: `${c.sourceKey}:image` })).id
+        : lib.id;
+      return this.result({ sceneNo: c.scene.sceneNo, mode, imageAssetId, libraryAssetId: lib.id, providerId: 'media-library', storyboardId: c.storyboard.id }, [{ ...FREE, providerId: 'media-library', model: 'reuse', latencyMs: Date.now() - t0 }]);
+    }
     if (mode === 'motion') {
       // Motion scenes are drawn by HTML: no still needed.
       return this.result({ sceneNo: c.scene.sceneNo, mode, skipped: 'Motion scene: no image needed' }, [{ ...FREE, latencyMs: Date.now() - t0 }]);
     }
-    const prompt = c.scene.hasCharacter && c.storyboard.character ? `${c.scene.prompt} Character: ${c.storyboard.character.description}` : c.scene.prompt;
+    const character = c.scene.hasCharacter && c.storyboard.character ? c.storyboard.character : null;
+    const prompt = character ? `${c.scene.prompt} Character: ${character.description}` : c.scene.prompt;
     const { width, height } = size();
+    // FR-SB-03: every character scene carries the storyboard's one reference image (made on first need).
+    const ref = character ? await this.characterRef(c, character.description, signal) : null;
     const call = await this.gateway.call<Buffer>({ ...c.scope, label: `Image generation, scene ${c.scene.sceneNo}` }, 'image', {
       kind: 'image', prompt, caption: c.scene.caption, palette: c.palette, sceneNo: c.scene.sceneNo, seed: c.sourceKey, width, height,
+      ...(ref ? { reference: ref.body } : {}),
     }, signal);
-    const asset = await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, runId: req.runId, kind: 'image', body: call.data, mime: 'image/png', providerId: call.providerId, idempotencyKey: `${c.sourceKey}:image` });
+    const asset = await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: req.runId, kind: 'image', body: call.data, mime: call.data[0] === 0xff && call.data[1] === 0xd8 ? 'image/jpeg' : 'image/png', providerId: call.providerId, idempotencyKey: `${c.sourceKey}:image` });
     const { data: _d, capability: _cap, ...usage } = call;
-    return this.result({ sceneNo: c.scene.sceneNo, mode, imageAssetId: asset.id, providerId: call.providerId, storyboardId: c.storyboard.id }, [usage]);
+    return this.result(
+      { sceneNo: c.scene.sceneNo, mode, imageAssetId: asset.id, providerId: call.providerId, storyboardId: c.storyboard.id, ...(ref ? { characterRefAssetId: ref.id } : {}) },
+      ref?.usage ? [usage, ref.usage] : [usage],
+    );
+  }
+
+  /**
+   * FR-SB-03: the storyboard's character reference image. Made once from the character description (neutral
+   * background, full figure) the first time a character scene needs it, then reused by every character scene and kept
+   * on new storyboard versions. Scenes run in parallel, so two may race to make it: the first one stored wins (a
+   * conditional update) and the other's image is dropped; at worst that is one extra image call, never two references.
+   */
+  private async characterRef(c: SceneCtx, description: string, signal: AbortSignal): Promise<{ id: string; body: Buffer; usage: UsageCall | null }> {
+    const sb = await this.prisma.storyboard.findUniqueOrThrow({ where: { id: c.storyboard.id }, select: { characterRefAssetId: true } });
+    if (sb.characterRefAssetId) return { id: sb.characterRefAssetId, body: await this.media.getBuffer(sb.characterRefAssetId), usage: null };
+    const { width, height } = size();
+    const call = await this.gateway.call<Buffer>({ ...c.scope, label: 'Character reference image' }, 'image', {
+      kind: 'image', prompt: `Character reference sheet: ${description}. Full figure, front view, neutral plain background, even light.`,
+      caption: '', palette: c.palette, sceneNo: 0, seed: `${c.storyboard.id}:character`, width, height,
+    }, signal);
+    const asset = await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: c.req.runId, kind: 'image', body: call.data, mime: call.data[0] === 0xff && call.data[1] === 0xd8 ? 'image/jpeg' : 'image/png', providerId: call.providerId, idempotencyKey: `${c.storyboard.id}:character-ref` });
+    await this.prisma.storyboard.updateMany({ where: { id: c.storyboard.id, characterRefAssetId: null }, data: { characterRefAssetId: asset.id } });
+    const winner = (await this.prisma.storyboard.findUniqueOrThrow({ where: { id: c.storyboard.id }, select: { characterRefAssetId: true } })).characterRefAssetId!;
+    const { data: _d, capability: _cap, ...usage } = call;
+    return { id: winner, body: winner === asset.id ? call.data : await this.media.getBuffer(winner), usage: { ...usage, notes: [...usage.notes, 'Character reference image (made once per storyboard)'] } };
   }
 
   // ───────────────────────── video (per scene, by mode) ─────────────────────────
@@ -165,24 +214,42 @@ export class ProductionProcessor {
     const c = await this.sceneCtx(req);
     const mode = effectiveMode(c.scene.videoModeOverride, c.videoMode);
     const { width, height, fps } = size();
-    const meta = { workspaceId: c.workspaceId, projectId: c.projectId, runId: req.runId };
+    const meta = { workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: req.runId };
     const t0 = Date.now();
 
-    if (mode === 'cheap') {
+    // FR-MED-03: a library CLIP is the scene clip in any mode (fitted to the scene). A library image goes through the
+    // normal path below as the scene's still (the image step already used it).
+    const lib = await this.libraryAsset(c);
+    if (lib?.isVideo) {
+      const body = await this.render.conformClip(lib.body, { durationMs: c.scene.durationMs, width, height, fps }, signal);
+      const clip = await this.media.put({ ...meta, kind: 'clip', body, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: 'media-library', licence: lib.licence, idempotencyKey: `${c.sourceKey}:clip` });
+      const thumb = await this.putThumb(meta, body, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
+      return this.result({ sceneNo: c.scene.sceneNo, mode, clipAssetId: clip.id, thumbAssetId: thumb.id, libraryAssetId: lib.id, providerId: 'media-library' }, [{ ...FREE, providerId: 'media-library', model: 'reuse', latencyMs: Date.now() - t0 }]);
+    }
+    const sceneMode = lib && mode === 'motion' ? 'cheap' : mode; // a library still in a Motion scene moves like Cheap
+
+    if (sceneMode === 'cheap') {
       const png = await this.imageFor(req);
+      if (c.stockFootage && !lib) { // a scene with its own library image never swaps it for stock
+        const stock = await this.stockClip(c, png, signal);
+        if (stock) return stock;
+      }
       const mp4 = await this.render.kenBurns(png, { durationMs: c.scene.durationMs, width, height, fps, movement: c.scene.movement, seed: c.sourceKey }, signal);
       const clip = await this.media.put({ ...meta, kind: 'clip', body: mp4, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: 'ffmpeg-kenburns', idempotencyKey: `${c.sourceKey}:clip` });
       const thumb = await this.putThumb(meta, mp4, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
       return this.result({ sceneNo: c.scene.sceneNo, mode, clipAssetId: clip.id, thumbAssetId: thumb.id, providerId: 'ffmpeg-kenburns' }, [{ ...FREE, providerId: 'ffmpeg-kenburns', model: 'zoompan', latencyMs: Date.now() - t0 }]);
     }
 
-    if (mode === 'premium') {
+    if (sceneMode === 'premium') {
       const png = await this.imageFor(req);
       const call = await this.gateway.call<Buffer>({ ...c.scope, label: `AI video generation, scene ${c.scene.sceneNo}` }, 'video', {
         kind: 'video', png, prompt: c.scene.prompt, durationMs: c.scene.durationMs, seed: c.sourceKey, width, height, fps,
       }, signal);
-      const clip = await this.media.put({ ...meta, kind: 'clip', body: call.data, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: call.providerId, idempotencyKey: `${c.sourceKey}:clip` });
-      const thumb = await this.putThumb(meta, call.data, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
+      // A real provider returns its own size, fps and length; fit it to the scene so later scenes stay on the voice.
+      // (Simulated clips are already exact.)
+      const body = call.simulated ? call.data : await this.render.conformClip(call.data, { durationMs: c.scene.durationMs, width, height, fps }, signal);
+      const clip = await this.media.put({ ...meta, kind: 'clip', body, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: call.providerId, idempotencyKey: `${c.sourceKey}:clip` });
+      const thumb = await this.putThumb(meta, body, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
       const { data: _d, capability: _cap, ...usage } = call;
       return this.result({ sceneNo: c.scene.sceneNo, mode, clipAssetId: clip.id, thumbAssetId: thumb.id, providerId: call.providerId }, [usage]);
     }
@@ -190,10 +257,56 @@ export class ProductionProcessor {
     return this.motion(c, signal);
   }
 
+  /**
+   * FR-MED-03: the Media Library asset chosen for this scene (an image or a video in this workspace), or null.
+   * An asset that was deleted or is not a picture/clip is ignored, so the scene generates as usual.
+   */
+  private async libraryAsset(c: SceneCtx): Promise<{ id: string; mime: string; isVideo: boolean; body: Buffer; durationMs: number | null; licence: string | null } | null> {
+    const id = c.scene.assetId;
+    if (!id) return null;
+    const a = await this.prisma.mediaAsset.findFirst({ where: { id, workspaceId: c.workspaceId }, select: { id: true, mime: true, durationMs: true, licence: true } });
+    if (!a || !/^(image|video)\//.test(a.mime)) {
+      logger.warn({ assetId: id, sceneNo: c.scene.sceneNo }, 'scene library asset missing or not a picture/clip; generating instead');
+      return null;
+    }
+    return { id: a.id, mime: a.mime, isVideo: a.mime.startsWith('video/'), body: await this.media.getBuffer(a.id), durationMs: a.durationMs, licence: a.licence };
+  }
+
+  /**
+   * FR-VID-02: a matching stock clip for a Cheap scene, conformed to the scene, with its source, author and licence
+   * kept on the media asset. Stock is optional: no match, no stock provider, or a provider failure all return null and
+   * the scene uses the Ken Burns still instead (the run never waits or fails for stock).
+   */
+  private async stockClip(c: SceneCtx, png: Buffer, signal: AbortSignal): Promise<NodeResult | null> {
+    const { width, height, fps } = size();
+    const meta = { workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: c.req.runId };
+    const query = stockQuery(c.scene.prompt) || stockQuery(c.scene.caption);
+    if (!query) return null;
+    const t0 = Date.now();
+    let call;
+    try {
+      call = await this.gateway.call<StockClip | null>({ ...c.scope, label: `Stock footage, scene ${c.scene.sceneNo}` }, 'stock', { kind: 'stock', query, durationMs: c.scene.durationMs, png }, signal);
+    } catch (e) {
+      if (signal.aborted) throw e;
+      if (!(e instanceof GateRequired)) logger.warn({ err: (e as Error).message, sceneNo: c.scene.sceneNo }, 'stock footage unavailable; using the Ken Burns still');
+      return null;
+    }
+    const { data: found, capability: _cap, ...usage } = call;
+    if (!found) return null;
+    const body = await this.render.conformClip(found.mp4, { durationMs: c.scene.durationMs, width, height, fps }, signal);
+    const licence = `${found.licence} · ${found.author} · ${found.sourceUrl}`.slice(0, 500);
+    const clip = await this.media.put({ ...meta, kind: 'clip', body, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: call.providerId, licence, idempotencyKey: `${c.sourceKey}:clip` });
+    const thumb = await this.putThumb(meta, body, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
+    return this.result(
+      { sceneNo: c.scene.sceneNo, mode: 'cheap', clipAssetId: clip.id, thumbAssetId: thumb.id, providerId: call.providerId, stock: { query, sourceUrl: found.sourceUrl, author: found.author, licence: found.licence } },
+      [{ ...usage, latencyMs: Date.now() - t0 }],
+    );
+  }
+
   /** Motion mode (docs/07 §8): writer → sandbox validation → one repair → checkpointed deterministic render. */
   private async motion(c: SceneCtx, signal: AbortSignal): Promise<NodeResult> {
     const { width, height, fps } = size();
-    const meta = { workspaceId: c.workspaceId, projectId: c.projectId, runId: c.req.runId };
+    const meta = { workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: c.req.runId };
     const startS = c.sceneStartMs / 1000;
     const endS = startS + c.scene.durationMs / 1000;
     const words = c.voiceWords.filter((w) => w.s >= startS - 0.05 && w.s < endS).map((w) => ({ w: w.w, s: Math.max(0, w.s - startS), e: Math.max(0, w.e - startS) }));
@@ -205,7 +318,7 @@ export class ProductionProcessor {
     const user = motionUser(input);
     const calls: UsageCall[] = [];
     const write = async (prompt: string, broken: boolean, label: string) => {
-      const call = await this.gateway.call<string>({ ...c.scope, label }, 'motion_html', {
+      const call = await this.gateway.call<string>({ ...c.scope, label, prefer: c.motionWriter }, 'motion_html', {
         kind: 'text', promptId: 'motion', promptVersion: MOTION_PROMPT_VERSION, system: motionSystem, user: prompt, maxOutTokens: 16_000,
         simulate: () => JSON.stringify(simulateMotion(input, broken ? fault : undefined)),
       }, signal);
@@ -236,9 +349,9 @@ export class ProductionProcessor {
     const motionId = randomUUID();
     const persistMotion = async (tx: Prisma.TransactionClient) => {
       if (!htmlAsset) return;
-      const v = (await tx.motionVersion.aggregate({ where: { projectId: c.projectId, sceneNo: c.scene.sceneNo }, _max: { version: true } }))._max.version ?? 0;
+      const v = (await tx.motionVersion.aggregate({ where: { videoId: c.videoId, sceneNo: c.scene.sceneNo }, _max: { version: true } }))._max.version ?? 0;
       await tx.motionVersion.createMany({
-        data: [{ id: motionId, workspaceId: c.workspaceId, projectId: c.projectId, runId: c.req.runId, storyboardId: c.storyboard.id, sceneNo: c.scene.sceneNo, version: v + 1, htmlAssetId: htmlAsset.id, previewAssetId: preview?.id ?? null, writerProviderId: attempt.writer, status, problems: status === 'valid' ? [] : firstProblems.concat(status === 'failed' ? attempt.check.problems : []), sourceKey: `${c.sourceKey}:${status}` }],
+        data: [{ id: motionId, workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: c.req.runId, storyboardId: c.storyboard.id, sceneNo: c.scene.sceneNo, version: v + 1, htmlAssetId: htmlAsset.id, previewAssetId: preview?.id ?? null, writerProviderId: attempt.writer, status, problems: status === 'valid' ? [] : firstProblems.concat(status === 'failed' ? attempt.check.problems : []), sourceKey: `${c.sourceKey}:${status}` }],
         skipDuplicates: true,
       });
     };
@@ -266,7 +379,7 @@ export class ProductionProcessor {
     const step = await this.prisma.workflowStep.findUniqueOrThrow({ where: { id: req.stepId }, select: { regen: true } });
     const sourceKey = `${req.stepId}:r${step.regen}`;
     const { width, height, fps } = size();
-    const meta = { workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id };
+    const meta = { workspaceId: run.workspaceId, projectId: run.projectId, videoId: run.videoId, runId: run.id };
     const t0 = Date.now();
 
     const videoStep = await this.prisma.workflowStep.findFirst({ where: { runId: run.id, node: 'video' }, include: { tasks: { orderBy: { sceneNo: 'asc' } } } });
@@ -274,8 +387,8 @@ export class ProductionProcessor {
     if (!clipIds.length || clipIds.some((x) => !x)) throw PermanentError('Some scenes have no video clip yet. Finish the AI video generation step first.');
     const clips = await Promise.all(clipIds.map((id) => this.media.getBuffer(id!)));
 
-    const voice = await this.voiceFor(run.projectId);
-    const sb = await this.storyboardFor(run.id, run.projectId);
+    const voice = await this.voiceFor(run.videoId);
+    const sb = await this.storyboardFor(run.id, run.videoId);
     const totalMs = sb ? sb.scenes.reduce((n, s) => n + s.durationMs, 0) : 0;
     let voiceWav = voice ? await this.media.getBuffer(voice.track.audioAssetId) : silenceWav(totalMs || 10_000);
     const fault = req.simulate?.qcFault;
@@ -295,11 +408,11 @@ export class ProductionProcessor {
       [{ ...FREE, providerId: 'ffmpeg-assembly', model: 'libx264+aac', units: { seconds: Math.round(durationMs / 100) / 10 }, latencyMs: Date.now() - t0, notes: voice ? [] : ['Edit & render: no voice-over yet, so the video has silence where the voice goes'] }],
       async (tx) => {
         if (await tx.mediaVersion.findUnique({ where: { sourceKey } })) return;
-        const v = (await tx.mediaVersion.aggregate({ where: { projectId: run.projectId, format: '9x16' }, _max: { version: true } }))._max.version ?? 0;
-        // FR-APR-05: a new render voids every earlier approval of this project, in the same transaction.
-        await this.approvals.voidForNewVersion(tx, run.projectId, versionId);
+        const v = (await tx.mediaVersion.aggregate({ where: { videoId: run.videoId, format: '9x16' }, _max: { version: true } }))._max.version ?? 0;
+        // FR-APR-05: a new render voids every earlier approval of this video, in the same transaction.
+        await this.approvals.voidForNewVersion(tx, run.videoId, versionId);
         await tx.mediaVersion.create({
-          data: { id: versionId, workspaceId: run.workspaceId, projectId: run.projectId, runId: run.id, version: v + 1, format: '9x16', assetId: asset.id, thumbAssetId: thumb.id, sha256: digest, durationMs, width: probe.width, height: probe.height, fps: Math.round(probe.fps), sizeBytes: probe.sizeBytes, sourceKey },
+          data: { id: versionId, workspaceId: run.workspaceId, projectId: run.projectId, videoId: run.videoId, runId: run.id, version: v + 1, format: '9x16', assetId: asset.id, thumbAssetId: thumb.id, sha256: digest, durationMs, width: probe.width, height: probe.height, fps: Math.round(probe.fps), sizeBytes: probe.sizeBytes, sourceKey },
         });
       },
     );
@@ -317,7 +430,7 @@ export class ProductionProcessor {
     const mp4 = await this.media.getBuffer(version.assetId);
     const [probe, analysis] = [await this.render.probe(mp4), await this.render.analyze(mp4, signal)];
     const { bannedWords } = await this.brand(run.projectId);
-    const voice = await this.voiceFor(run.projectId);
+    const voice = await this.voiceFor(run.videoId);
     const captions = editOut?.captionsAssetId ? (await this.media.getBuffer(editOut.captionsAssetId)).toString('utf8') : null;
     const { width, height, fps } = size();
     const report = runQc({ probe, analysis, expected: { width, height, fps, voiceMs: voice?.track.durationMs ?? null }, words: voice?.words ?? [], captions, bannedWords });

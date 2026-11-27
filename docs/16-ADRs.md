@@ -266,3 +266,28 @@ Each ADR records the context, the decision, the alternatives considered and the 
   - No card details ever reach CreatorFlow, which keeps PCI scope minimal.
   - Customers pay each renewal by hand; an unpaid renewal shows up as past due.
   - The webhook needs the raw request body (`rawBody: true` in Nest).
+
+## ADR-013: Multi-video projects with a posting schedule; team approval; client decides late posts
+
+- **Status:** Accepted (2026-11-27). Decided by the owner (P0 of docs/23-Multi-Video-Projects-Plan.md).
+- **Context:**
+  - One Project produced one video. Agencies run a client stream of 3–4 videos a day per project.
+  - Approving every video through the client does not scale to that volume.
+- **Decision:**
+  - A Project holds many **Videos** and one **PostingSchedule** (time slots × weekdays × platforms). A planner creates and runs videos ahead of each slot and books posts at the slot time.
+  - **Approval:** a team member can approve a video inside the app; this is the default for scheduled videos. Client review stays available, per schedule.
+  - **Auto-approve:** allowed, behind an on/off toggle (per schedule, off by default). It never approves a video whose QC is `warn` or `fail`.
+  - **Late videos:** when a video is still not approved at its slot, it is not dropped. The client (review link) and the team (app) get the choice **Post late** or **Skip**; with no answer, an approved late video posts late.
+  - **Billing:** every video counts as one video against the plan limit (entitlements count `video_id`).
+  - **Ideas stay on topic:** niche, research and ideas are generated only for the project's topic (title + brief + brand kit), scored for relevance and de-duplicated against the project's videos.
+  - **Charging:** per video. A plan gives a monthly allowance (e.g. 120); the user spreads it as they like. One video counts once however many platforms it goes to; overage per video above the allowance.
+  - **Daily cap, per client:** at most 6 videos published per client per day. Each plan sets its own cap (`videosPerClientPerDay`), and no plan or override can go above 6. There is no workspace-wide daily cap.
+  - **YouTube quota (app-wide):** get the Google API audit + quota increase; meter units in a ledger with a fair queue across workspaces; later let Agency/Enterprise bring their own Google project. Never spread uploads across several CreatorFlow Google projects (against Google's terms).
+- **Alternatives:**
+  - **Campaign above Project** (Project stays one video): smaller change, but not the model the owner wants.
+  - **Client approval on every video:** too slow at 4/day.
+  - **Auto-skip late videos:** loses paid-for work; the client should decide.
+- **Consequences:**
+  - The schema refactor of docs/23 §3 (migration 0025): `video_id` on runs, outputs, approvals and posts.
+  - A monthly allowance can't be spent in one day: 120 videos need at least 20 days at 6/day.
+  - An agency with 10 clients can post up to 60 videos a day, far above YouTube's default app-wide quota (~6 uploads/day), so the audit and quota increase are a launch blocker for scheduled streams.

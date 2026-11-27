@@ -8,9 +8,9 @@ import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth, RequireVerifiedEmail, Roles } from '../../auth/public';
 import { RunsService } from './runs.service';
 
-const ListRunsQuery = z.object({ projectId: z.string().uuid().optional(), status: z.enum(['active']).optional() });
+const ListRunsQuery = z.object({ projectId: z.string().uuid().optional(), videoId: z.string().uuid().optional(), status: z.enum(['active']).optional() });
 const EventsQuery = z.object({ cursor: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(200).default(100) });
-const EstimateQuery = z.object({ templateKey: z.enum(['full', 'scriptvoice', 'topic', 'custom']).default('full'), nodes: z.string().optional(), projectId: z.string().uuid().optional(), videoMode: z.enum(['cheap', 'motion', 'premium']).optional() });
+const EstimateQuery = z.object({ templateKey: z.enum(['full', 'scriptvoice', 'topic', 'custom']).default('full'), nodes: z.string().optional(), projectId: z.string().uuid().optional(), videoId: z.string().uuid().optional(), videoMode: z.enum(['cheap', 'motion', 'premium']).optional() });
 
 /** Runs (docs/09 §2.3). EDT+ unless noted; all lookups are workspace-scoped. */
 @Controller()
@@ -24,15 +24,24 @@ export class RunsController {
 
   @Get('runs/estimate')
   estimate(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
-    const { templateKey, nodes, projectId, videoMode } = parse(EstimateQuery, q);
+    const { templateKey, nodes, projectId, videoId, videoMode } = parse(EstimateQuery, q);
     const custom = nodes?.split(',').filter((n): n is (typeof NODE_IDS)[number] => (NODE_IDS as string[]).includes(n));
-    return this.runs.estimate(a, resolveEnabledNodes(templateKey, custom), projectId, videoMode);
+    return this.runs.estimate(a, resolveEnabledNodes(templateKey, custom), projectId, videoMode, videoId);
   }
 
   @Post('projects/:id/runs')
   @RequireVerifiedEmail() // unverified sign-ups can look around but not spend (ADR-010)
   async start(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) projectId: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
-    const r = await this.runs.start(a, projectId, parse(StartRunBody, body));
+    const r = await this.runs.start(a, { projectId }, parse(StartRunBody, body));
+    res.status(201);
+    return r;
+  }
+
+  /** docs/23: start a run for one video of the project. */
+  @Post('videos/:videoId/runs')
+  @RequireVerifiedEmail()
+  async startVideo(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    const r = await this.runs.start(a, { videoId }, parse(StartRunBody, body));
     res.status(201);
     return r;
   }
@@ -42,10 +51,15 @@ export class RunsController {
     return this.runs.list(a, { projectId });
   }
 
+  @Get('videos/:videoId/runs')
+  videoRuns(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string) {
+    return this.runs.list(a, { videoId });
+  }
+
   @Get('runs')
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
-    const { projectId, status } = parse(ListRunsQuery, q);
-    return this.runs.list(a, { projectId, active: status === 'active' });
+    const { projectId, videoId, status } = parse(ListRunsQuery, q);
+    return this.runs.list(a, { projectId, videoId, active: status === 'active' });
   }
 
   @Get('runs/:id')

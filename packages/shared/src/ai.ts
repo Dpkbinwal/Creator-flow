@@ -3,11 +3,11 @@
 import { z } from 'zod';
 import type { NodeId } from './pipeline';
 
-export const CAPABILITIES = ['text', 'image', 'speech', 'transcribe', 'video', 'motion_html'] as const;
+export const CAPABILITIES = ['text', 'image', 'speech', 'transcribe', 'video', 'motion_html', 'stock'] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 export const CAPABILITY_LABEL: Record<Capability, string> = {
   text: 'Text (niche, research, script, storyboard)', image: 'Images', speech: 'Voice-over', transcribe: 'Captions and word timings',
-  video: 'Scene video', motion_html: 'Motion HTML writer',
+  video: 'Scene video', motion_html: 'Motion HTML writer', stock: 'Stock footage (Cheap mode)',
 };
 
 export const TIERS = ['local', 'cloud_free', 'cloud_paid'] as const;
@@ -59,7 +59,7 @@ export const PROVIDERS: ProviderDef[] = [
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', vendor: 'Anthropic', model: 'claude-opus-5-5', capabilities: ['motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 4, outPerM: 20 }, limits: {}, speed: 1.4, keyHint: 'sk-ant-…' },
   // images
   { id: 'comfyui-flux', label: 'ComfyUI · FLUX.1-schnell', vendor: 'ComfyUI (local)', model: 'flux1-schnell', capabilities: ['image'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 2 },
-  { id: 'cloudflare-flux', label: 'Cloudflare Workers AI · FLUX schnell', vendor: 'Cloudflare', model: '@cf/black-forest-labs/flux-1-schnell', capabilities: ['image'], tier: 'cloud_free', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 230 }, speed: 1, keyHint: 'Cloudflare API token' },
+  { id: 'cloudflare-flux', label: 'Cloudflare Workers AI · FLUX schnell', vendor: 'Cloudflare', model: '@cf/black-forest-labs/flux-1-schnell', capabilities: ['image'], tier: 'cloud_free', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 230 }, speed: 1, keyHint: '<account id>:<API token>' },
   { id: 'fal-flux', label: 'fal · FLUX schnell', vendor: 'fal.ai', model: 'fal-ai/flux/schnell', capabilities: ['image'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_image', usd: 0.003 }, limits: {}, speed: 0.6, keyHint: 'fal key' },
   // voice
   { id: 'kokoro', label: 'Kokoro-82M', vendor: 'Kokoro (local, CPU)', model: 'kokoro-82m', capabilities: ['speech'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.5 },
@@ -71,8 +71,11 @@ export const PROVIDERS: ProviderDef[] = [
   { id: 'groq-whisper', label: 'Groq Whisper', vendor: 'Groq', model: 'whisper-large-v3-turbo', capabilities: ['transcribe'], tier: 'cloud_free', licence: { name: 'MIT (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 2000 }, speed: 0.3, keyHint: 'gsk_…' },
   // scene video
   { id: 'comfyui-wan', label: 'ComfyUI · Wan 2.x 1.3B', vendor: 'ComfyUI (local)', model: 'wan2.1-t2v-1.3b', capabilities: ['video'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 4 },
-  { id: 'replicate-wan', label: 'Replicate · Wan 2.x', vendor: 'Replicate', model: 'wan-video/wan-2.1-t2v-480p', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_second', usd: 0.05 }, limits: {}, speed: 1, keyHint: 'r8_…' },
+  { id: 'replicate-wan', label: 'Replicate · Wan 2.x', vendor: 'Replicate', model: 'wan-video/wan-2.1-i2v-480p', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_second', usd: 0.05 }, limits: {}, speed: 1, keyHint: 'r8_…' },
   { id: 'ltx-fast', label: 'LTX-2.5 Fast', vendor: 'Lightricks', model: 'ltx-2.5-fast-720p', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'LTX commercial terms', commercial: true }, price: { kind: 'per_second', usd: 0.09 }, limits: {}, speed: 0.7, keyHint: 'ltx key' },
+  // stock footage (FR-VID-02, Cheap mode): free libraries; each clip records its source, author and licence
+  { id: 'pexels', label: 'Pexels videos', vendor: 'Pexels', model: 'videos/search', capabilities: ['stock'], tier: 'cloud_free', licence: { name: 'Pexels License', commercial: true }, price: { kind: 'free' }, limits: { rpd: 600 }, speed: 0.4, keyHint: 'Pexels API key' },
+  { id: 'pixabay', label: 'Pixabay videos', vendor: 'Pixabay', model: 'api/videos', capabilities: ['stock'], tier: 'cloud_free', licence: { name: 'Pixabay Content License', commercial: true }, price: { kind: 'free' }, limits: { rpd: 5000 }, speed: 0.4, keyHint: 'Pixabay API key' },
 ];
 export const providerDef = (id: string) => PROVIDERS.find((p) => p.id === id);
 
@@ -90,16 +93,19 @@ export const PRESET_ROUTES: Record<Preset, Record<Capability, { mode: Mode; orde
   all_local: {
     text: { mode: 'local', order: ['ollama-qwen'] }, image: { mode: 'local', order: ['comfyui-flux'] }, speech: { mode: 'local', order: ['kokoro'] },
     transcribe: { mode: 'local', order: ['whisper-cpp'] }, video: { mode: 'local', order: ['comfyui-wan'] }, motion_html: { mode: 'local', order: ['ollama-qwen'] },
+    stock: { mode: 'local', order: [] }, // stock libraries are online; All Local never calls them (Cheap mode uses Ken Burns)
   },
   hybrid: {
     text: { mode: 'cloud_paid', order: ['gemini-flash', 'groq-llama', 'claude-haiku-5-5'] }, image: { mode: 'cloud_free', order: ['comfyui-flux', 'cloudflare-flux'] },
     speech: { mode: 'cloud_free', order: ['kokoro', 'gemini-tts'] }, transcribe: { mode: 'local', order: ['whisper-cpp'] },
     video: { mode: 'cloud_paid', order: ['replicate-wan'] }, motion_html: { mode: 'cloud_paid', order: ['claude-sonnet-5-5'] },
+    stock: { mode: 'cloud_free', order: ['pexels', 'pixabay'] },
   },
   all_cloud: {
     text: { mode: 'cloud_paid', order: ['gemini-flash', 'claude-haiku-5-5'] }, image: { mode: 'cloud_paid', order: ['cloudflare-flux', 'fal-flux'] },
     speech: { mode: 'cloud_paid', order: ['gemini-tts', 'google-tts'] }, transcribe: { mode: 'cloud_free', order: ['groq-whisper'] },
     video: { mode: 'cloud_paid', order: ['replicate-wan'] }, motion_html: { mode: 'cloud_paid', order: ['claude-sonnet-5-5'] },
+    stock: { mode: 'cloud_free', order: ['pexels', 'pixabay'] },
   },
 };
 
@@ -121,6 +127,10 @@ export interface AiProviderView extends Omit<ProviderDef, 'speed'> {
   quota: { used: number; limit: number | null; resetAt: string };
   /** Simulation lab fault currently injected (simulation mode only). */
   simFault: SimFault;
+  /** `price` and `limits` above are the EFFECTIVE values; these are the code catalog's, for "reset" (FR-AI-07). */
+  catalog: { price: Price; limits: { rpd?: number } };
+  /** The workspace's own values, when an admin changed them. */
+  override: { price: Price | null; rpd: number | null; hasRpd: boolean; updatedAt: string } | null;
 }
 export interface AiRouteView { capability: Capability; mode: Mode; order: string[]; customized: boolean }
 export interface AiRoutesView { preset: Preset; simulation: boolean; machine: { gpu: boolean }; routes: AiRouteView[] }
@@ -142,7 +152,7 @@ export const SetKeyBody = z.object({ key: z.string().trim().min(8).max(500) }).s
 const providerId = z.string().refine((id) => !!providerDef(id), 'Unknown provider');
 export const PutRoutesBody = z.union([
   z.object({ preset: z.enum(PRESETS) }).strict(),
-  z.object({ routes: z.array(z.object({ capability: z.enum(CAPABILITIES), mode: z.enum(MODES), order: z.array(providerId).max(8) }).strict()).min(1).max(6) }).strict(),
+  z.object({ routes: z.array(z.object({ capability: z.enum(CAPABILITIES), mode: z.enum(MODES), order: z.array(providerId).max(8) }).strict()).min(1).max(CAPABILITIES.length) }).strict(),
 ]);
 const money = z.number().min(0).max(1_000_000);
 export const PutBudgetsBody = z
@@ -153,6 +163,24 @@ export const PutBudgetsBody = z
   })
   .strict();
 export const SimFaultBody = z.object({ fault: z.enum(SIM_FAULTS) }).strict();
+
+const usd = z.number().min(0).max(10_000);
+export const PriceSchema: z.ZodType<Price> = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('free') }).strict(),
+  z.object({ kind: z.literal('tokens'), inPerM: usd, outPerM: usd }).strict(),
+  z.object({ kind: z.literal('per_image'), usd }).strict(),
+  z.object({ kind: z.literal('per_1k_chars'), usd }).strict(),
+  z.object({ kind: z.literal('per_second'), usd }).strict(),
+  z.object({ kind: z.literal('per_minute'), usd }).strict(),
+]);
+/**
+ * FR-AI-07: an admin's own price and/or daily request limit for a provider. The price must keep the catalog's kind
+ * (usage units don't change), except that any provider can be made free. `rpd: null` = no daily cap.
+ */
+export const PutProviderOverrideBody = z
+  .object({ price: PriceSchema.optional(), rpd: z.number().int().min(0).max(10_000_000).nullable().optional() })
+  .strict()
+  .refine((b) => b.price !== undefined || b.rpd !== undefined, 'Give a price, a daily limit or both');
 export const UsageQuery = z.object({ groupBy: z.enum(['day', 'provider', 'client', 'capability']).default('provider'), month: z.string().regex(/^\d{4}-\d{2}$/).optional() });
 
 /** Masks a key for display: first 4 + last 4 characters only. */

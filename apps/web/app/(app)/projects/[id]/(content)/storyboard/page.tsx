@@ -9,10 +9,12 @@ import { useState } from 'react';
 import { CAMERAS, MOVEMENTS, PatchSceneBody, TRANSITIONS, VIDEO_MODE_OVERRIDES } from '@cf/shared';
 import { cx, Facts, Note, NotGenerated, RegenerateButton, SimulatedHint, Skeleton } from '../../../../../../components/content';
 import { Icon } from '../../../../../../components/icons';
+import { SceneAssetPicker, useClearSceneAsset } from '../../../../../../components/scene-asset';
 import { Counter } from '../../../../../../components/script';
 import { Badge, Button, Card, ErrorBanner, Input, MODE_LABEL, PageHeader, Select, Textarea } from '../../../../../../components/ui';
 import { api, type SceneView, type StoryboardView } from '../../../../../../lib/api';
 import { ck, fmtClock, fmtSec, fmtWhen, useProject, useRunFor, useSimulation, useStoryboard, useUnsavedGuard } from '../../../../../../lib/content';
+import { useScope } from '../../../../../../lib/video-scope';
 
 const TOLERANCE_MS = 500;
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -108,7 +110,10 @@ export default function StoryboardStudio() {
 
       {sb.character && (
         <Card className="mt-4 flex gap-4 p-4 sm:p-5">
-          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-card bg-accent-soft text-accent" aria-hidden><Icon name="user" className="h-6 w-6" /></span>
+          {sb.characterRef
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={sb.characterRef.url} alt="Character reference image" className="h-20 w-[45px] shrink-0 rounded-card object-cover" />
+            : <span className="grid h-12 w-12 shrink-0 place-items-center rounded-card bg-accent-soft text-accent" aria-hidden><Icon name="user" className="h-6 w-6" /></span>}
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-medium">Consistent character</h2>
@@ -116,7 +121,11 @@ export default function StoryboardStudio() {
               {charScenes.length > 0 && <span className="text-sm text-fg-3">Scenes {charScenes.join(', ')}</span>}
             </div>
             <p className="mt-1 text-base text-fg-2">{sb.character.description}</p>
-            <p className="mt-1 text-xs text-fg-3">This description (and its reference image, once images are generated) is attached to every scene flagged as a character scene.</p>
+            <p className="mt-1 text-xs text-fg-3">
+              {sb.characterRef
+                ? 'This description and its reference image are attached to every scene flagged as a character scene.'
+                : 'This description is attached to every character scene. The reference image is made by the first Image step that needs it.'}
+            </p>
           </div>
         </Card>
       )}
@@ -157,15 +166,18 @@ function SceneCard({ projectId, scene: s, start, projectMode, editing, onEditing
   projectId: string; scene: SceneView; start: number; projectMode?: string; editing: boolean; onEditing: (on: boolean) => void;
 }) {
   const qc = useQueryClient();
+  const scope = useScope(projectId);
   const [form, setForm] = useState<Form>(() => toForm(s));
   const [regenOpen, setRegenOpen] = useState(false);
   const [guidance, setGuidance] = useState('');
   const [flash, setFlash] = useState<string | null>(null);
+  const [libOpen, setLibOpen] = useState(false);
 
   const done = (v: StoryboardView, msg: string) => {
-    qc.setQueryData(ck.storyboard(projectId), v);
+    qc.setQueryData(ck.storyboard(scope.sid), v);
     setFlash(`${msg} Storyboard v${v.version}.`);
   };
+  const clearAsset = useClearSceneAsset(s.id, (v) => done(v, `Scene ${s.sceneNo} generates its own visual again.`));
   const patch = useMutation({
     mutationFn: async (body: Record<string, unknown>) => (await api<StoryboardView>(`/scenes/${s.id}`, { method: 'PATCH', body })).data,
     onSuccess: (v) => { done(v, `Scene ${s.sceneNo} saved.`); onEditing(false); },
@@ -190,7 +202,7 @@ function SceneCard({ projectId, scene: s, start, projectMode, editing, onEditing
   if (!Number.isFinite(seconds) || seconds < 1 || seconds > 30) errors.durationMs = 'Between 1 and 30 seconds.';
   if (!check.success) for (const i of check.error.issues) if (i.path[0] && !errors[String(i.path[0])]) errors[String(i.path[0])] = i.path[0] === 'prompt' ? 'Between 10 and 800 characters.' : i.message;
   const nothing = Object.keys(changes).length === 0;
-  const busy = patch.isPending || regen.isPending;
+  const busy = patch.isPending || regen.isPending || clearAsset.isPending;
   const formId = `scene-${s.sceneNo}-form`;
 
   const startEdit = () => { setForm(toForm(s)); setFlash(null); patch.reset(); onEditing(true); };
@@ -198,12 +210,16 @@ function SceneCard({ projectId, scene: s, start, projectMode, editing, onEditing
   return (
     <li id={`scene-${s.sceneNo}`} className={cx('relative flex scroll-mt-6 flex-col overflow-hidden rounded-card border bg-surface', editing ? 'border-accent' : 'border-line')}>
       {/* Frame placeholder: caption as it will sit on screen. Images arrive with the image step. */}
-      <div className="relative flex h-28 flex-col justify-between bg-surface-3 px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2 font-mono text-xs text-fg-2">
+      <div className="relative flex h-28 flex-col justify-between overflow-hidden bg-surface-3 px-3 py-2.5">
+        {s.asset && (s.asset.kind === 'image'
+          // eslint-disable-next-line @next/next/no-img-element
+          ? <img src={s.asset.url} alt="" className="absolute inset-0 h-full w-full object-cover opacity-80" />
+          : <video src={s.asset.url} muted playsInline preload="metadata" className="absolute inset-0 h-full w-full object-cover opacity-80" />)}
+        <div className="relative flex items-center justify-between gap-2 font-mono text-xs text-fg-2">
           <span className="font-medium text-fg">SCENE {s.sceneNo}</span>
           <span>{stamp(start)}–{stamp(start + s.durationMs)}</span>
         </div>
-        <p className="self-center rounded-[6px] bg-black/60 px-2 py-0.5 text-center text-sm font-medium text-white">{s.caption}</p>
+        <p className="relative self-center rounded-[6px] bg-black/60 px-2 py-0.5 text-center text-sm font-medium text-white">{s.caption}</p>
       </div>
       {busy && <div className="absolute inset-0 z-10 grid place-items-center bg-surface/70 text-sm text-fg-2" role="status">{regen.isPending ? 'Rewriting this scene…' : 'Saving…'}</div>}
 
@@ -259,12 +275,15 @@ function SceneCard({ projectId, scene: s, start, projectMode, editing, onEditing
                 ['Transition', cap(s.transition)],
                 ['Character', s.hasCharacter ? 'Yes · uses the reference' : 'None'],
                 ['Video mode', s.videoModeOverride ? `${MODE_LABEL[s.videoModeOverride] ?? s.videoModeOverride} (override)` : 'Project default'],
+                ['Visual', s.asset ? `From the Media Library (${s.asset.kind === 'video' ? 'clip' : 'picture'})` : 'Generated'],
               ]}
             />
+            {libOpen && <SceneAssetPicker sceneId={s.id} sceneNo={s.sceneNo} currentId={s.asset?.id ?? null} onClose={() => setLibOpen(false)} onSaved={(v) => done(v, `Scene ${s.sceneNo} now uses the library item.`)} />}
+            <ErrorBanner error={clearAsset.error} />
             <div>
               <p className="mb-1 flex items-center justify-between text-xs text-fg-3">
                 Narration
-                <Link href={`/projects/${projectId}/script`} className="hover:text-fg">Edit in Script Studio</Link>
+                <Link href={scope.href('script')} className="hover:text-fg">Edit in Script Studio</Link>
               </p>
               <p className="text-base text-fg-2">{s.narration}</p>
             </div>
@@ -291,6 +310,16 @@ function SceneCard({ projectId, scene: s, start, projectMode, editing, onEditing
               {!regenOpen && (
                 <Button variant="ghost" className="h-8 text-sm" onClick={() => { setRegenOpen(true); setFlash(null); }} disabled={busy} aria-label={`Regenerate scene ${s.sceneNo}`}>
                   <Icon name="spark" className="h-3.5 w-3.5" />Regenerate
+                </Button>
+              )}
+              {!libOpen && (
+                <Button variant="ghost" className="h-8 text-sm" onClick={() => { setLibOpen(true); setFlash(null); }} disabled={busy} aria-label={`Use a library item for scene ${s.sceneNo}`}>
+                  <Icon name="image" className="h-3.5 w-3.5" />{s.asset ? 'Change library item' : 'Use from library'}
+                </Button>
+              )}
+              {s.asset && (
+                <Button variant="ghost" className="h-8 text-sm text-fg-3" onClick={() => clearAsset.mutate()} disabled={busy} aria-label={`Generate scene ${s.sceneNo} again`}>
+                  Back to generated
                 </Button>
               )}
             </div>

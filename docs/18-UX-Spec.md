@@ -166,3 +166,16 @@ The 9:16 players have a max height of 70 vh, so they never overflow laptop scree
 - Captions are available in the review player.
 - Live regions (`aria-live="polite"`) announce run status changes.
 - `prefers-reduced-motion` is honoured.
+
+## 8. Multi-video projects (docs/23)
+
+| Screen | Route | What it shows |
+|---|---|---|
+| Project | `/projects/:id` | **Videos** (cards: 9:16 thumbnail, #n, status, posting time, platforms; filters; New video; Client review link), **Posting schedule** (times × weekday chips × platform chips, timezone, dates, topic queue, who approves, auto-approve, late handling, lead time, "busiest day n of cap", blockers / warnings, next 7 days), **Ideas** (unused / all, used by #n, Make a video), then the newest video's content tiles and runs, and Project settings (defaults for every video; Project brief) |
+| Video | `/projects/:id/videos/:videoId` | Hero (#n, title, status, topic, chips highlighted when the video has its own value), previous / next video, late banner (Post late / Skip), "waiting for approval" bar (Approve / Request changes), content tiles, this video's runs, Video settings (each field "Same as project" until set; Cancel video) |
+| Video content | `/projects/:id/videos/:videoId/{niche,research,script,storyboard,voice,video,publish,automation}` | The project content pages for this one video; breadcrumb "#n title" and its status |
+| Client project review | `/review/batch/:token` | No app chrome, phone first: name once, then per video player, topic, posting time, platforms, Approve / Request changes, Post late / Skip; "Done" for the last 7 days |
+| Dashboard | `/` | "Needs you" adds late videos (Decide), videos posting within 6 h without approval, paused schedules |
+| Content Calendar | `/calendar` | Planned videos without posts yet as dashed chips on their slot (late in red) and in the day panel |
+
+Statuses use one set of words and tones everywhere (`lib/videos.ts VIDEO_STATUS`): Planned, Producing, In review, Late, Approved, Scheduled, Published, Failed, Skipped, Cancelled.

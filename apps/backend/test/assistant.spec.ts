@@ -18,6 +18,7 @@ import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 import { hashPassword } from '../src/modules/auth/public';
 import { startFakeAnthropic } from './fake-anthropic';
+import { videoOf } from './videos';
 
 const API = '/api/v1';
 const PW = 'correct horse battery staple';
@@ -48,7 +49,7 @@ const ask = (s: S, message: string, extra: object = {}) => s.agent.post(`${API}/
 async function failedRun(workspaceId: string, createdBy: string, title = 'Coffee tips') {
   const c = await prisma.client.create({ data: { workspaceId, name: `Client ${randomUUID().slice(0, 4)}` } });
   const p = await prisma.project.create({ data: { workspaceId, clientId: c.id, title } });
-  const run = await prisma.workflowRun.create({ data: { workspaceId, projectId: p.id, templateKey: 'topic', runMode: 'hybrid', videoMode: 'cheap', createdBy, status: 'failed', finishedAt: new Date() } });
+  const run = await prisma.workflowRun.create({ data: { workspaceId, projectId: p.id, videoId: await videoOf(prisma, p.id), templateKey: 'topic', runMode: 'hybrid', videoMode: 'cheap', createdBy, status: 'failed', finishedAt: new Date() } });
   await prisma.workflowStep.create({ data: { runId: run.id, workspaceId, node: 'script', position: 3, status: 'succeeded', attempt: 1 } });
   const video = await prisma.workflowStep.create({ data: { runId: run.id, workspaceId, node: 'video', position: 7, status: 'failed', attempt: 1, errorClass: 'TransientError', errorMessage: 'Scene 5 failed: provider timed out' } });
   for (const n of [4, 5]) await prisma.stepTask.create({ data: { stepId: video.id, runId: run.id, workspaceId, sceneNo: n, status: n === 5 ? 'failed' : 'succeeded', attempt: n === 5 ? 3 : 1, errorClass: n === 5 ? 'TransientError' : null, error: n === 5 ? 'Video provider timed out (504)' : null } });

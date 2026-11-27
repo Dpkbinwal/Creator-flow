@@ -3,12 +3,14 @@ import { Prisma, type Scene, type Script } from '@prisma/client';
 import { createHash } from 'crypto';
 import type { z } from 'zod';
 import {
-  BadOutputError, estimateSpeechMs, StepError, VOICES,
+  BadOutputError, estimateSpeechMs, providerDef, StepError, VOICES, type BacklogIdea, type VideoStatus,
   type IdeasView, type NichesView, type PatchSceneBody, type SaveScriptBody, type ScriptsView, type ScriptView, type StoryboardView, type VoicePreview, type VoiceView,
 } from '@cf/shared';
+import { aiSimulation } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher, type RealtimeEvent } from '../../../platform/realtime';
+import { resolveVideo, videoTitle, type VideoScope } from '../../../platform/videos';
 import { AiBudget, AiGateway, GateRequired, type CallScope, type UsageCall } from '../../ai-gateway/public';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
@@ -28,6 +30,9 @@ function asHttp(e: unknown): never {
   throw e;
 }
 
+/** Which video a request is about: a video id, or a project id = that project's newest video (docs/23). */
+export type VideoRef = { videoId: string } | { projectId: string };
+
 /** Projects' content documents (docs/09 §2.4): niches, ideas, script versions, storyboard versions, voice tracks. */
 @Injectable()
 export class ContentService {
@@ -44,6 +49,10 @@ export class ContentService {
     const p = await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: a.workspaceId } });
     if (!p) throw Errors.notFound('Project');
     return p;
+  }
+
+  private scope(a: AuthContext, ref: VideoRef): Promise<VideoScope> {
+    return resolveVideo(this.prisma, a.workspaceId, ref);
   }
 
   /** Bills an interactive (non-pipeline) call: one ai_usage row and its budget hold settled together. */
@@ -77,33 +86,60 @@ export class ContentService {
     };
   }
 
-  async ideas(a: AuthContext, projectId: string): Promise<IdeasView> {
-    await this.project(a, projectId);
-    const latest = await this.prisma.contentIdea.findFirst({ where: { projectId }, orderBy: { setVersion: 'desc' }, select: { setVersion: true } });
+  /** The project's latest idea set; `chosen` = the idea this video uses (ideas are a project-level backlog). */
+  async ideas(a: AuthContext, ref: VideoRef): Promise<IdeasView> {
+    const { project, video } = await this.scope(a, ref);
+    const latest = await this.prisma.contentIdea.findFirst({ where: { projectId: project.id }, orderBy: { setVersion: 'desc' }, select: { setVersion: true } });
     if (!latest) throw Errors.notFound('Ideas');
-    const rows = await this.prisma.contentIdea.findMany({ where: { projectId, setVersion: latest.setVersion }, orderBy: { rank: 'asc' } });
+    const rows = await this.prisma.contentIdea.findMany({ where: { projectId: project.id, setVersion: latest.setVersion }, orderBy: { rank: 'asc' } });
     return {
       setVersion: latest.setVersion, runId: rows[0]?.runId ?? null, niche: rows[0]?.niche ?? null, createdAt: rows[0]?.createdAt.toISOString() ?? new Date().toISOString(),
-      items: rows.map((r) => ({
-        id: r.id, rank: r.rank, chosen: r.chosen, chosenBy: (r.chosenBy as 'auto' | 'user' | null) ?? null,
-        hook: r.hook, angle: r.angle, format: r.format as IdeasView['items'][number]['format'], whyNow: r.whyNow, score: r.score, source: r.source as IdeasView['items'][number]['source'],
-      })),
+      items: rows.map((r) => {
+        const mine = r.chosen && (r.videoId === video.id || r.videoId === null);
+        return {
+          id: r.id, rank: r.rank, chosen: mine, chosenBy: mine ? ((r.chosenBy as 'auto' | 'user' | null) ?? null) : null, usedByVideoId: r.videoId,
+          hook: r.hook, angle: r.angle, format: r.format as IdeasView['items'][number]['format'], whyNow: r.whyNow, score: r.score, source: r.source as IdeasView['items'][number]['source'],
+        };
+      }),
     };
   }
 
-  async chooseIdea(a: AuthContext, projectId: string, ideaId: string): Promise<IdeasView> {
-    await this.project(a, projectId);
+  /** The video now uses this idea; its previous idea goes back to the project's backlog. An idea serves one video. */
+  async chooseIdea(a: AuthContext, ref: VideoRef, ideaId: string): Promise<IdeasView> {
+    const { project, video } = await this.scope(a, ref);
+    const projectId = project.id;
     const idea = await this.prisma.contentIdea.findFirst({ where: { id: ideaId, projectId } });
     if (!idea) throw Errors.notFound('Idea');
-    const latest = await this.prisma.contentIdea.aggregate({ where: { projectId }, _max: { setVersion: true } });
-    if (idea.setVersion !== latest._max.setVersion) throw Errors.conflict('This idea is from an older research set. Choose from the latest ideas.');
+    // docs/23: ideas are a project backlog, so an idea from an earlier research set can still be used by a video.
+    if (idea.videoId && idea.videoId !== video.id) {
+      const other = await this.prisma.video.findUnique({ where: { id: idea.videoId }, select: { seq: true } });
+      throw Errors.conflict(`This idea is already used by video #${other?.seq ?? '?'} in this project. Choose another idea.`);
+    }
     await this.prisma.$transaction([
-      this.prisma.contentIdea.updateMany({ where: { projectId, setVersion: idea.setVersion }, data: { chosen: false, chosenBy: null, chosenAt: null } }),
-      this.prisma.contentIdea.update({ where: { id: idea.id }, data: { chosen: true, chosenBy: 'user', chosenAt: new Date() } }),
+      this.prisma.contentIdea.updateMany({ where: { projectId, videoId: video.id }, data: { chosen: false, chosenBy: null, chosenAt: null, videoId: null } }),
+      this.prisma.contentIdea.updateMany({ where: { projectId, setVersion: idea.setVersion, videoId: null }, data: { chosen: false, chosenBy: null, chosenAt: null } }),
+      this.prisma.contentIdea.update({ where: { id: idea.id }, data: { chosen: true, chosenBy: 'user', chosenAt: new Date(), videoId: video.id } }),
+      this.prisma.video.update({ where: { id: video.id }, data: { ideaId: idea.id, version: { increment: 1 } } }),
     ]);
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.idea.choose', targetType: 'project', targetId: projectId, after: { ideaId, hook: idea.hook }, ip: a.ip });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.idea.choose', targetType: 'project', targetId: projectId, after: { ideaId, hook: idea.hook, videoId: video.id }, ip: a.ip });
     await this.event(idea.runId, a.workspaceId, 'content.idea_chosen', `You chose the idea "${idea.hook}". Regenerate the script to use it.`);
-    return this.ideas(a, projectId);
+    return this.ideas(a, { videoId: video.id });
+  }
+
+  /** Every idea of the project (newest research first) and which video used it (docs/23 P5: the Ideas list). */
+  async backlog(a: AuthContext, projectId: string): Promise<{ items: BacklogIdea[] }> {
+    const p = await this.project(a, projectId);
+    const rows = await this.prisma.contentIdea.findMany({ where: { projectId }, orderBy: [{ setVersion: 'desc' }, { rank: 'asc' }], take: 300 });
+    const vids = await this.prisma.video.findMany({ where: { id: { in: rows.map((r) => r.videoId).filter((x): x is string => !!x) } } });
+    return {
+      items: rows.map((r) => {
+        const v = r.videoId ? vids.find((x) => x.id === r.videoId) : undefined;
+        return {
+          id: r.id, setVersion: r.setVersion, rank: r.rank, hook: r.hook, angle: r.angle, format: r.format, score: r.score, niche: r.niche, createdAt: r.createdAt.toISOString(),
+          usedBy: v ? { videoId: v.id, seq: v.seq, title: videoTitle(p, v), status: v.status as VideoStatus } : null,
+        };
+      }),
+    };
   }
 
   // ───────────────────────── scripts ─────────────────────────
@@ -127,10 +163,10 @@ export class ContentService {
     };
   }
 
-  async scripts(a: AuthContext, projectId: string, language?: string): Promise<ScriptsView> {
-    const p = await this.project(a, projectId);
-    const lang = language ?? p.language;
-    const rows = await this.prisma.script.findMany({ where: { projectId, language: lang }, orderBy: { version: 'desc' } });
+  async scripts(a: AuthContext, ref: VideoRef, language?: string): Promise<ScriptsView> {
+    const { video, settings } = await this.scope(a, ref);
+    const lang = language ?? settings.language;
+    const rows = await this.prisma.script.findMany({ where: { videoId: video.id, language: lang }, orderBy: { version: 'desc' } });
     const names = await this.names(rows.map((r) => r.createdBy));
     return {
       current: rows[0] ? this.scriptView(rows[0], names) : null,
@@ -138,31 +174,32 @@ export class ContentService {
     };
   }
 
-  async scriptVersion(a: AuthContext, projectId: string, version: number, language?: string): Promise<ScriptView> {
-    const p = await this.project(a, projectId);
-    const s = await this.prisma.script.findUnique({ where: { projectId_language_version: { projectId, language: language ?? p.language, version } } });
+  async scriptVersion(a: AuthContext, ref: VideoRef, version: number, language?: string): Promise<ScriptView> {
+    const { video, settings } = await this.scope(a, ref);
+    const s = await this.prisma.script.findUnique({ where: { videoId_language_version: { videoId: video.id, language: language ?? settings.language, version } } });
     if (!s) throw Errors.notFound('Script version');
     return this.scriptView(s, await this.names([s.createdBy]));
   }
 
-  private async newScriptVersion(a: AuthContext, projectId: string, language: string, basedOn: Script, data: Pick<Script, 'title' | 'hook' | 'body' | 'cta'> & { scenes: unknown }, source: 'edited' | 'restored') {
-    const proj = await this.prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { clientId: true } });
-    const kit = await this.prisma.brandKit.findUnique({ where: { clientId: proj.clientId } });
+  private async newScriptVersion(a: AuthContext, sc: VideoScope, language: string, basedOn: Script, data: Pick<Script, 'title' | 'hook' | 'body' | 'cta'> & { scenes: unknown }, source: 'edited' | 'restored') {
+    const projectId = sc.project.id;
+    const videoId = sc.video.id;
+    const kit = await this.prisma.brandKit.findUnique({ where: { clientId: sc.project.clientId } });
     const scenes = data.scenes as { text: string; caption: string }[];
     const narration = scenes.map((s) => s.text).join(' ');
     const est = estimateSpeechMs(narration, language);
     const banned = findBanned(`${data.title} ${data.hook} ${data.body} ${data.cta} ${narration} ${scenes.map((s) => s.caption).join(' ')}`, kit?.bannedWords ?? []);
     try {
       const s = await this.prisma.$transaction(async (tx) => {
-        const latest = await tx.script.findFirst({ where: { projectId, language }, orderBy: { version: 'desc' } });
+        const latest = await tx.script.findFirst({ where: { videoId, language }, orderBy: { version: 'desc' } });
         return tx.script.create({
           data: {
-            workspaceId: a.workspaceId, projectId, runId: basedOn.runId, version: (latest?.version ?? 0) + 1, language, title: data.title, hook: data.hook, body: data.body, cta: data.cta,
+            workspaceId: a.workspaceId, projectId, videoId, runId: basedOn.runId, version: (latest?.version ?? 0) + 1, language, title: data.title, hook: data.hook, body: data.body, cta: data.cta,
             scenes: json(data.scenes), estDurationMs: est, targetMs: basedOn.targetMs, source, basedOnVersion: basedOn.version, bannedFound: banned, createdBy: a.userId,
           },
         });
       });
-      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: `content.script.${source === 'edited' ? 'save' : 'restore'}`, targetType: 'project', targetId: projectId, after: { version: s.version, basedOn: basedOn.version }, ip: a.ip });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: `content.script.${source === 'edited' ? 'save' : 'restore'}`, targetType: 'project', targetId: projectId, after: { version: s.version, basedOn: basedOn.version, videoId }, ip: a.ip });
       await this.event(basedOn.runId, a.workspaceId, 'content.script_saved', `Script version ${s.version} ${source === 'edited' ? 'saved' : `restored from version ${basedOn.version}`}${banned.length ? ` (banned words: ${banned.join(', ')})` : ''}`);
       return this.scriptView(s, await this.names([s.createdBy]));
     } catch (e) {
@@ -171,34 +208,34 @@ export class ContentService {
     }
   }
 
-  async saveScript(a: AuthContext, projectId: string, input: z.output<typeof SaveScriptBody>): Promise<ScriptView> {
-    await this.project(a, projectId);
-    const latest = await this.prisma.script.findFirst({ where: { projectId, language: input.language }, orderBy: { version: 'desc' } });
+  async saveScript(a: AuthContext, ref: VideoRef, input: z.output<typeof SaveScriptBody>): Promise<ScriptView> {
+    const sc = await this.scope(a, ref);
+    const latest = await this.prisma.script.findFirst({ where: { videoId: sc.video.id, language: input.language }, orderBy: { version: 'desc' } });
     if (!latest) {
       // The first script in this language (FR-SCR-02), e.g. a Hindi version written or pasted by the team.
       if (input.basedOnVersion !== 0) throw Errors.precondition(`There is no ${input.language} script yet; save it as the first version (basedOnVersion 0).`, { currentVersion: 0 });
-      return this.firstScript(a, projectId, input);
+      return this.firstScript(a, sc, input);
     }
     if (input.basedOnVersion === 0) throw Errors.precondition(`A ${input.language} script already exists (version ${latest.version}). Reload to edit it.`, { currentVersion: latest.version });
     if (latest.version !== input.basedOnVersion) throw Errors.precondition(`Version ${latest.version} was saved after the one you edited (${input.basedOnVersion}). Reload, then re-apply your changes.`, { currentVersion: latest.version });
     const scenes = input.scenes.map((s, i) => ({ sceneNo: i + 1, text: s.text, caption: s.caption }));
-    return this.newScriptVersion(a, projectId, input.language, latest, { title: input.title, hook: input.hook, body: input.body, cta: input.cta, scenes }, 'edited');
+    return this.newScriptVersion(a, sc, input.language, latest, { title: input.title, hook: input.hook, body: input.body, cta: input.cta, scenes }, 'edited');
   }
 
-  private async firstScript(a: AuthContext, projectId: string, input: z.output<typeof SaveScriptBody>): Promise<ScriptView> {
-    const p = await this.prisma.project.findUniqueOrThrow({ where: { id: projectId } });
-    const kit = await this.prisma.brandKit.findUnique({ where: { clientId: p.clientId } });
+  private async firstScript(a: AuthContext, sc: VideoScope, input: z.output<typeof SaveScriptBody>): Promise<ScriptView> {
+    const projectId = sc.project.id;
+    const kit = await this.prisma.brandKit.findUnique({ where: { clientId: sc.project.clientId } });
     const scenes = input.scenes.map((s, i) => ({ sceneNo: i + 1, text: s.text, caption: s.caption }));
     const narration = scenes.map((s) => s.text).join(' ');
     const banned = findBanned(`${input.title} ${input.hook} ${input.body} ${input.cta} ${narration} ${scenes.map((s) => s.caption).join(' ')}`, kit?.bannedWords ?? []);
     try {
       const s = await this.prisma.script.create({
         data: {
-          workspaceId: a.workspaceId, projectId, version: 1, language: input.language, title: input.title, hook: input.hook, body: input.body, cta: input.cta,
-          scenes: json(scenes), estDurationMs: estimateSpeechMs(narration, input.language), targetMs: p.targetSeconds * 1000, source: 'edited', bannedFound: banned, createdBy: a.userId,
+          workspaceId: a.workspaceId, projectId, videoId: sc.video.id, version: 1, language: input.language, title: input.title, hook: input.hook, body: input.body, cta: input.cta,
+          scenes: json(scenes), estDurationMs: estimateSpeechMs(narration, input.language), targetMs: sc.settings.targetSeconds * 1000, source: 'edited', bannedFound: banned, createdBy: a.userId,
         },
       });
-      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.script.save', targetType: 'project', targetId: projectId, after: { version: 1, language: input.language }, ip: a.ip });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.script.save', targetType: 'project', targetId: projectId, after: { version: 1, language: input.language, videoId: sc.video.id }, ip: a.ip });
       return this.scriptView(s, await this.names([s.createdBy]));
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw Errors.precondition('Someone saved this language just now. Reload to see it.');
@@ -206,59 +243,68 @@ export class ContentService {
     }
   }
 
-  async restoreScript(a: AuthContext, projectId: string, version: number, language: string): Promise<ScriptView> {
-    await this.project(a, projectId);
-    const old = await this.prisma.script.findUnique({ where: { projectId_language_version: { projectId, language, version } } });
+  async restoreScript(a: AuthContext, ref: VideoRef, version: number, language: string): Promise<ScriptView> {
+    const sc = await this.scope(a, ref);
+    const old = await this.prisma.script.findUnique({ where: { videoId_language_version: { videoId: sc.video.id, language, version } } });
     if (!old) throw Errors.notFound('Script version');
-    return this.newScriptVersion(a, projectId, language, old, { title: old.title, hook: old.hook, body: old.body, cta: old.cta, scenes: old.scenes }, 'restored');
+    return this.newScriptVersion(a, sc, language, old, { title: old.title, hook: old.hook, body: old.body, cta: old.cta, scenes: old.scenes }, 'restored');
   }
 
   // ───────────────────────── storyboard ─────────────────────────
 
-  private async storyboardView(projectId: string, sb: { id: string; version: number; scriptId: string; style: string; character: Prisma.JsonValue; createdAt: Date; scenes: Scene[] }): Promise<StoryboardView> {
+  private async storyboardView(videoId: string, sb: { id: string; version: number; scriptId: string; style: string; character: Prisma.JsonValue; characterRefAssetId?: string | null; createdAt: Date; scenes: Scene[] }): Promise<StoryboardView> {
     const script = await this.prisma.script.findUnique({ where: { id: sb.scriptId } });
-    const latestScript = script ? await this.prisma.script.findFirst({ where: { projectId, language: script.language }, orderBy: { version: 'desc' }, select: { id: true } }) : null;
+    const latestScript = script ? await this.prisma.script.findFirst({ where: { videoId, language: script.language }, orderBy: { version: 'desc' }, select: { id: true } }) : null;
     const scenes = [...sb.scenes].sort((x, y) => x.sceneNo - y.sceneNo);
+    const assetIds = scenes.map((c) => c.assetId).filter((x): x is string => !!x);
+    const assets = new Map((assetIds.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: assetIds } }, select: { id: true, mime: true } }) : []).map((m) => [m.id, m.mime]));
+    const assetView = (id: string | null) => {
+      const mime = id ? assets.get(id) : undefined;
+      return id && mime ? { id, url: this.media.fileUrl(id), kind: mime.startsWith('video/') ? 'video' as const : 'image' as const } : null;
+    };
     return {
       id: sb.id, version: sb.version, scriptId: sb.scriptId, scriptVersion: script?.version ?? 0, stale: !!latestScript && latestScript.id !== sb.scriptId,
       style: sb.style, character: (sb.character as { description: string } | null) ?? null,
+      characterRef: sb.characterRefAssetId ? { id: sb.characterRefAssetId, url: this.media.fileUrl(sb.characterRefAssetId) } : null,
       totalMs: scenes.reduce((s, c) => s + c.durationMs, 0), scriptMs: script?.estDurationMs ?? 0, createdAt: sb.createdAt.toISOString(),
-      versions: await this.prisma.storyboard.count({ where: { projectId } }),
+      versions: await this.prisma.storyboard.count({ where: { videoId } }),
       scenes: scenes.map((c) => ({
         id: c.id, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt,
         camera: c.camera as StoryboardView['scenes'][number]['camera'], movement: c.movement as StoryboardView['scenes'][number]['movement'],
         transition: c.transition as StoryboardView['scenes'][number]['transition'], hasCharacter: c.hasCharacter,
         videoModeOverride: c.videoModeOverride as StoryboardView['scenes'][number]['videoModeOverride'],
+        asset: assetView(c.assetId),
       })),
     };
   }
 
-  async storyboard(a: AuthContext, projectId: string): Promise<StoryboardView> {
-    await this.project(a, projectId);
-    const sb = await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, include: { scenes: true } });
+  async storyboard(a: AuthContext, ref: VideoRef): Promise<StoryboardView> {
+    const { video } = await this.scope(a, ref);
+    const sb = await this.prisma.storyboard.findFirst({ where: { videoId: video.id }, orderBy: { version: 'desc' }, include: { scenes: true } });
     if (!sb) throw Errors.notFound('Storyboard');
-    return this.storyboardView(projectId, sb);
+    return this.storyboardView(video.id, sb);
   }
 
   /** Every scene change is a new storyboard version (history kept); only the target scene differs (FR-SB-02). */
   private async sceneContext(a: AuthContext, sceneId: string) {
     const scene = await this.prisma.scene.findFirst({ where: { id: sceneId, workspaceId: a.workspaceId }, include: { storyboard: { include: { scenes: true } } } });
     if (!scene) throw Errors.notFound('Scene');
-    const latest = await this.prisma.storyboard.aggregate({ where: { projectId: scene.storyboard.projectId }, _max: { version: true } });
+    const latest = await this.prisma.storyboard.aggregate({ where: { videoId: scene.storyboard.videoId }, _max: { version: true } });
     if (scene.storyboard.version !== latest._max.version) throw Errors.conflict('This scene belongs to an older storyboard version. Edit the latest one.');
     return scene;
   }
 
-  private async copyStoryboard(tx: Tx, a: AuthContext, sb: { id: string; projectId: string; runId: string | null; scriptId: string; style: string; character: Prisma.JsonValue; scenes: Scene[] }, sceneNo: number, patch: Partial<Scene>, source: 'edited' | 'scene_regenerated') {
-    const v = (await tx.storyboard.aggregate({ where: { projectId: sb.projectId }, _max: { version: true } }))._max.version ?? 0;
+  private async copyStoryboard(tx: Tx, a: AuthContext, sb: { id: string; projectId: string; videoId: string; runId: string | null; scriptId: string; style: string; character: Prisma.JsonValue; characterRefAssetId: string | null; scenes: Scene[] }, sceneNo: number, patch: Partial<Scene>, source: 'edited' | 'scene_regenerated') {
+    const v = (await tx.storyboard.aggregate({ where: { videoId: sb.videoId }, _max: { version: true } }))._max.version ?? 0;
     return tx.storyboard.create({
       data: {
-        workspaceId: a.workspaceId, projectId: sb.projectId, runId: sb.runId, scriptId: sb.scriptId, version: v + 1, style: sb.style,
+        workspaceId: a.workspaceId, projectId: sb.projectId, videoId: sb.videoId, runId: sb.runId, scriptId: sb.scriptId, version: v + 1, style: sb.style,
+        characterRefAssetId: sb.characterRefAssetId, // FR-SB-03: the reference image carries over to every new version
         character: sb.character === null ? Prisma.DbNull : json(sb.character), source, createdBy: a.userId,
         scenes: {
           create: sb.scenes.map((c) => {
             const x = c.sceneNo === sceneNo ? { ...c, ...patch } : c;
-            return { workspaceId: a.workspaceId, sceneNo: x.sceneNo, durationMs: x.durationMs, narration: x.narration, caption: x.caption, prompt: x.prompt, camera: x.camera, movement: x.movement, transition: x.transition, hasCharacter: x.hasCharacter, videoModeOverride: x.videoModeOverride };
+            return { workspaceId: a.workspaceId, sceneNo: x.sceneNo, durationMs: x.durationMs, narration: x.narration, caption: x.caption, prompt: x.prompt, camera: x.camera, movement: x.movement, transition: x.transition, hasCharacter: x.hasCharacter, videoModeOverride: x.videoModeOverride, assetId: x.assetId };
           }),
         },
       },
@@ -268,10 +314,16 @@ export class ContentService {
 
   async patchScene(a: AuthContext, sceneId: string, input: z.output<typeof PatchSceneBody>): Promise<StoryboardView> {
     const scene = await this.sceneContext(a, sceneId);
+    if (input.assetId) {
+      // FR-MED-03: only this workspace's pictures and clips (404 across workspaces, like every other id).
+      const asset = await this.prisma.mediaAsset.findFirst({ where: { id: input.assetId, workspaceId: a.workspaceId }, select: { mime: true } });
+      if (!asset) throw Errors.notFound('Media asset');
+      if (!/^(image|video)\//.test(asset.mime)) throw new AppError(400, 'VALIDATION_FAILED', 'Only a picture or a video clip can be used for a scene.');
+    }
     const sb = await this.prisma.$transaction((tx) => this.copyStoryboard(tx, a, scene.storyboard, scene.sceneNo, input as Partial<Scene>, 'edited'));
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.scene.edit', targetType: 'project', targetId: scene.storyboard.projectId, after: { sceneNo: scene.sceneNo, ...input, version: sb.version }, ip: a.ip });
     await this.event(scene.storyboard.runId, a.workspaceId, 'content.scene_edited', `Storyboard scene ${scene.sceneNo} edited (version ${sb.version})`);
-    return this.storyboardView(scene.storyboard.projectId, sb);
+    return this.storyboardView(scene.storyboard.videoId, sb);
   }
 
   async regenerateScene(a: AuthContext, sceneId: string, guidance?: string): Promise<StoryboardView> {
@@ -298,17 +350,17 @@ export class ContentService {
     alerts.forEach((e) => this.realtime.workspace(a.workspaceId, e));
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.scene.regenerate', targetType: 'project', targetId: sb.projectId, after: { sceneNo: scene.sceneNo, guidance, version: next.version, providerId: call.providerId }, ip: a.ip });
     await this.event(sb.runId, a.workspaceId, 'content.scene_regenerated', `Storyboard scene ${scene.sceneNo} regenerated with ${call.providerId} (version ${next.version})`);
-    return this.storyboardView(sb.projectId, next);
+    return this.storyboardView(sb.videoId, next);
   }
 
   // ───────────────────────── voice ─────────────────────────
 
-  async voice(a: AuthContext, projectId: string): Promise<VoiceView> {
-    await this.project(a, projectId);
-    const t = await this.prisma.voiceTrack.findFirst({ where: { projectId }, orderBy: { version: 'desc' } });
+  async voice(a: AuthContext, ref: VideoRef): Promise<VoiceView> {
+    const { video } = await this.scope(a, ref);
+    const t = await this.prisma.voiceTrack.findFirst({ where: { videoId: video.id }, orderBy: { version: 'desc' } });
     if (!t) throw Errors.notFound('Voice track');
     const script = await this.prisma.script.findUnique({ where: { id: t.scriptId }, select: { version: true, language: true } });
-    const latestScript = await this.prisma.script.findFirst({ where: { projectId, language: script?.language ?? t.language }, orderBy: { version: 'desc' }, select: { id: true } });
+    const latestScript = await this.prisma.script.findFirst({ where: { videoId: video.id, language: script?.language ?? t.language }, orderBy: { version: 'desc' }, select: { id: true } });
     const words = (JSON.parse((await this.media.getBuffer(t.timingsAssetId)).toString('utf8')) as { words: VoiceView['words'] }).words;
     return {
       id: t.id, version: t.version, scriptId: t.scriptId, scriptVersion: script?.version ?? 0, stale: !!latestScript && latestScript.id !== t.scriptId,
@@ -317,7 +369,15 @@ export class ContentService {
     };
   }
 
-  async setProjectVoice(a: AuthContext, projectId: string, voice: string, speed: number) {
+  /** Project route: the project default (all videos without their own voice). Video route: that video's override. */
+  async setVoice(a: AuthContext, ref: VideoRef, voice: string, speed: number) {
+    if ('videoId' in ref) {
+      const { project, video } = await this.scope(a, ref);
+      await this.prisma.video.update({ where: { id: video.id }, data: { voice, voiceSpeed: speed, version: { increment: 1 } } });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.voice.set', targetType: 'project', targetId: project.id, after: { voice, speed, videoId: video.id }, ip: a.ip });
+      return { voice, speed };
+    }
+    const projectId = ref.projectId;
     await this.project(a, projectId);
     await this.prisma.project.update({ where: { id: projectId }, data: { voice, voiceSpeed: speed, version: { increment: 1 } } });
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.voice.set', targetType: 'project', targetId: projectId, after: { voice, speed }, ip: a.ip });
@@ -325,12 +385,17 @@ export class ContentService {
   }
 
   /** A short sample with the project's speech route (FR-VO-01). Same text + voice + speed reuses the stored sample. */
-  async preview(a: AuthContext, projectId: string, voice: string, speed: number, text: string): Promise<VoicePreview> {
-    const p = await this.project(a, projectId);
+  async preview(a: AuthContext, ref: VideoRef, voice: string, speed: number, text: string): Promise<VoicePreview> {
+    const { project: p } = await this.scope(a, ref);
     const language = VOICES.find((v) => v.id === voice)?.language ?? 'en';
-    const key = `preview:${a.workspaceId}:${sha(`${voice}|${speed}|${text}`)}`;
+    // v2: samples made before simulated cloud voices spoke (quiet tones) are not reused. The simulation mode is part of
+    // the key, so a sample made in simulation is never served once real keys are live (and vice versa).
+    const key = `preview@2:${a.workspaceId}:${sha(`${voice}|${speed}|${text}|${aiSimulation ? 'sim' : 'live'}`)}`;
     const existing = await this.prisma.mediaAsset.findUnique({ where: { idempotencyKey: key } });
-    if (existing) return { audioUrl: this.media.fileUrl(existing.id), durationMs: existing.durationMs ?? 0, providerId: existing.providerId ?? 'kokoro', simulated: false };
+    if (existing) {
+      const providerId = existing.providerId ?? 'kokoro';
+      return { audioUrl: this.media.fileUrl(existing.id), durationMs: existing.durationMs ?? 0, providerId, simulated: aiSimulation && providerDef(providerId)?.tier !== 'local' };
+    }
     const scope: CallScope = { workspaceId: a.workspaceId, projectId: p.id, node: 'voice', attempt: 1, label: 'Voice preview' };
     let call;
     try {

@@ -59,11 +59,22 @@ const schema = z.object({
   PUBLISH_POLL_MS: z.coerce.number().int().positive().default(3000), // wait between platform processing checks
   PUBLISH_BACKOFF_MS: z.coerce.number().int().positive().default(15_000), // base retry delay for transient platform errors
   PUBLISH_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  SCHEDULE_TICK_MS: z.coerce.number().int().positive().default(60_000), // docs/23: posting-schedule planner (create, start, late, auto-approve)
   // Phase 9: alerts, notifications, disk, backups (docs/15)
   EMAIL_FROM: z.string().default('CreatorFlow <alerts@creatorflow.local>'),
   RESEND_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()), // real email via Resend's HTTP API; unset = simulated (recorded in Ops → Messages)
   META_APP_SECRET: z.preprocess(emptyToUndefined, z.string().optional()), // verifies Meta's data deletion callback; unset + simulation = sim secret
   ANTHROPIC_BASE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()), // a proxy / gateway in front of the Claude API (tests point it at a local fake)
+  // G1 live adapters (docs/22). Base URLs are overridable for a proxy; model names change faster than code, so they are config.
+  GEMINI_BASE_URL: z.string().url().default('https://generativelanguage.googleapis.com'),
+  GEMINI_TTS_MODEL: z.string().default('gemini-2.5-flash-preview-tts'),
+  GROQ_BASE_URL: z.string().url().default('https://api.groq.com/openai/v1'),
+  CLOUDFLARE_BASE_URL: z.string().url().default('https://api.cloudflare.com/client/v4'),
+  // G2: Premium video (image-to-video, so the scene's still is the first frame) and stock footage.
+  REPLICATE_BASE_URL: z.string().url().default('https://api.replicate.com/v1'),
+  REPLICATE_VIDEO_MODEL: z.string().default('wan-video/wan-2.1-i2v-480p'),
+  PEXELS_BASE_URL: z.string().url().default('https://api.pexels.com'),
+  PIXABAY_BASE_URL: z.string().url().default('https://pixabay.com/api'),
   // In-app assistant (Phase F5). The PLATFORM pays: this key is CreatorFlow's own, never a workspace's. Unset = the
   // built-in troubleshooter answers (no AI cost). ASSISTANT_MODEL must be a Claude model id.
   ASSISTANT_ANTHROPIC_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
@@ -123,6 +134,9 @@ const schema = z.object({
   YOUTUBE_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().optional()),
   YOUTUBE_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
   // Uploads per day the Google project's quota allows (10,000 units / 1,600 per upload = 6 by default; raise after a quota increase).
+  // FR-RES-01: a YouTube Data API key (an API key, not OAuth) for live trend signals in research; unset = no live signals.
+  YOUTUBE_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  YOUTUBE_DATA_BASE_URL: z.string().url().default('https://www.googleapis.com/youtube/v3'),
   YOUTUBE_DAILY_UPLOADS: z.coerce.number().int().positive().default(6),
   // Retention (ADR-010): deleted workspaces are purged after this many days; the purge check runs this often.
   WORKSPACE_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),

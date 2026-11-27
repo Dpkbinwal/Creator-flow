@@ -21,16 +21,16 @@ export class ApprovalProcessor {
   async process(req: NodeRequest): Promise<NodeResult> {
     const t0 = Date.now();
     const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
-    // The version this run rendered (its Edit step), else the project's newest render.
+    // The version this run rendered (its Edit step), else the video's newest render.
     const edit = await this.prisma.workflowStep.findFirst({ where: { runId: run.id, node: 'edit', status: 'succeeded' }, select: { outputId: true } });
     const out = edit?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: edit.outputId } }) : null;
     const versionId = (out?.data as { mediaVersionId?: string } | null)?.mediaVersionId;
     const version = versionId
       ? await this.prisma.mediaVersion.findUnique({ where: { id: versionId } })
-      : await this.prisma.mediaVersion.findFirst({ where: { projectId: run.projectId, format: '9x16' }, orderBy: { version: 'desc' } });
+      : await this.prisma.mediaVersion.findFirst({ where: { videoId: run.videoId, format: '9x16' }, orderBy: { version: 'desc' } });
     if (!version) throw PermanentError('There is no rendered video to send for approval yet. Run Auto edit & render first.');
-    const sameProjectNewer = await this.prisma.mediaVersion.count({ where: { projectId: run.projectId, format: '9x16', version: { gt: version.version } } });
-    if (sameProjectNewer) throw PermanentError(`Version ${version.version} was replaced by a newer render. Re-render in this run to review the newest video.`);
+    const sameVideoNewer = await this.prisma.mediaVersion.count({ where: { videoId: run.videoId, format: '9x16', version: { gt: version.version } } });
+    if (sameVideoNewer) throw PermanentError(`Version ${version.version} was replaced by a newer render. Re-render in this run to review the newest video.`);
 
     const live = await this.prisma.approval.findFirst({ where: { mediaVersionId: version.id, status: { not: 'void' } }, select: { id: true } });
     const approvalId = live?.id ?? randomUUID();

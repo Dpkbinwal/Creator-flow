@@ -348,3 +348,24 @@
 | BRL-08 Plan limits block new work only, never work in flight | FR-ENT-01, FR-ENT-03 |
 | BRL-09 Platform staff read a workspace only in the audited, read-only, 30-minute support view | FR-PLAT-04 |
 | BRL-10 A workspace always keeps at least one owner, and the platform at least one super admin | FR-TEN-06, FR-PLAT-03 |
+
+## 32. Multi-video projects and posting schedules (MV)
+
+A project is a content stream for one client: it holds many videos and, optionally, a posting schedule that makes and posts them by itself (docs/23, ADR-013).
+
+| ID | Requirement | Acceptance criteria | P |
+|---|---|---|---|
+| FR-MV-01 | A project holds many videos. Each video has its own script, storyboard, voice, renders, approval, posts and runs; version numbers count per video. | Two videos of one project can run at the same time (one active run per video). The project routes act on the newest video. | M |
+| FR-MV-02 | A video's settings (title, topic, length, mode, language, voice, platforms, posting time) default to the project's; a video can set its own and clear it again. | Editing the project changes every video without its own value. `PATCH /videos/:id` needs If-Match. | M |
+| FR-MV-03 | Ideas are a project backlog: research is grounded on the project brief, repeats of earlier hooks are dropped, and each idea is used by one video. | Choosing an idea another video uses → 409 naming that video. The Ideas card shows which video used each idea. | M |
+| FR-MV-04 | Posting schedule: times × weekdays × platforms, timezone, start/end, lead time, topic queue, chosen accounts. The planner creates and starts a video for every slot within the lead time, once. | A second planner pass creates nothing. Topic queue first, then an unused idea, else research on the brief. No niche gate in scheduled runs. | M |
+| FR-MV-05 | Per-client daily cap from the plan (Free 1, Starter 2, Creator 4, Agency 6, Enterprise 6; never above 6), counted in the client's timezone over all its projects. | Turning on a schedule over the cap → 409 with the reason. A slot over the cap becomes a skipped video with the reason. | M |
+| FR-MV-06 | Approval for scheduled videos: a team member (default) or the client; an auto-approve switch approves only videos whose quality check passed. | `warn` / `fail` always wait for a person. Team and auto approvals are audited (`approval.team_approve`, `approval.auto_approve`). | M |
+| FR-MV-07 | A video not approved by its slot becomes late. The client and the team choose Post late or Skip; with no answer it is skipped after the schedule's cut-off (default 24 h), or at once when the schedule's late default is Skip. | Skipping stops the run and cancels unpublished posts; everything made is kept. Post late publishes as soon as it is approved. | M |
+| FR-MV-08 | Project review link for the client: one private link lists every video waiting for review and every late video; the client approves / requests changes per video and answers late videos without logging in. | Token stored as SHA-256, revocable, 1–30 days. Ids of another project → 404; bad / revoked / expired → 401. | M |
+| FR-MV-09 | Client-approval schedules e-mail the client a fresh review link at most once a day when something waits. | Not sent when nothing waits. | S |
+| FR-MV-10 | The schedule pauses itself (with the reason) when the plan limit is reached, its owner leaves the workspace, or 3 scheduled videos fail in a row. | The Dashboard lists paused schedules. | M |
+| FR-MV-11 | Daily AI budget per schedule: over it, no new video starts that day. | The schedule preview says "Today's AI budget is used". | S |
+| FR-MV-12 | Fair YouTube queue: when uploads compete for the shared quota, the workspace with the fewest YouTube uploads in the last 24 h goes first. | Other platforms keep slot order. | S |
+| FR-MV-13 | Visibility: Dashboard "Needs you" lists late videos, videos due within 6 h and not approved, and paused schedules; the Content Calendar shows planned videos on their slot. | Each item opens the video or project. | S |
+| FR-MV-14 | Billing counts videos, not projects: one video counts once per period however often it is re-rendered or how many platforms it is posted to. | Entitlements and Billing use `count(DISTINCT video_id)`. | M |

@@ -5,6 +5,7 @@ import { nodeDef, type StepError } from '@cf/shared';
 import { sha256 } from '../../../platform/crypto';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher, type RealtimeEvent } from '../../../platform/realtime';
+import { refreshVideoStatus } from '../../../platform/videos';
 import { AiBudget, type NodeResult, type UsageCall } from '../../ai-gateway/public';
 
 const GATE_MESSAGE: Record<string, string> = {
@@ -86,7 +87,12 @@ export class EngineService {
       where: { id: runId, status: { in: from as never } },
       data: { status: to as never, version: { increment: 1 }, ...data },
     });
-    if (r.count) emit({ type: 'run.status', payload: { runId, status: to, at: new Date().toISOString() } });
+    if (r.count) {
+      emit({ type: 'run.status', payload: { runId, status: to, at: new Date().toISOString() } });
+      // docs/23: the video's status follows its runs (producing / failed / …).
+      const run = await tx.workflowRun.findUnique({ where: { id: runId }, select: { videoId: true } });
+      if (run) await refreshVideoStatus(tx, run.videoId);
+    }
     return r.count > 0;
   }
 
@@ -311,9 +317,9 @@ export class EngineService {
       const scenes = (out?.data as { scenes?: unknown[] } | null)?.scenes;
       if (Array.isArray(scenes) && scenes.length) return scenes.length;
     }
-    // A run without its own Storyboard step works from the project's latest storyboard.
-    const run = await tx.workflowRun.findUnique({ where: { id: runId }, select: { projectId: true } });
-    const sb = run ? await tx.storyboard.findFirst({ where: { projectId: run.projectId }, orderBy: { version: 'desc' }, select: { _count: { select: { scenes: true } } } }) : null;
+    // A run without its own Storyboard step works from the video's latest storyboard.
+    const run = await tx.workflowRun.findUnique({ where: { id: runId }, select: { videoId: true } });
+    const sb = run ? await tx.storyboard.findFirst({ where: { videoId: run.videoId }, orderBy: { version: 'desc' }, select: { _count: { select: { scenes: true } } } }) : null;
     if (sb?._count.scenes) return sb._count.scenes;
     return DEFAULT_SCENES;
   }

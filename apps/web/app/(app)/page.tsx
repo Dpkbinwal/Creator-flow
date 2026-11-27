@@ -10,6 +10,7 @@ import { Avatar, cx, fmtAgo } from '../../components/list-kit';
 import { isLive, LiveRunRow, runNeed, useTick } from '../../components/run-kit';
 import { Badge, Card, Skeleton } from '../../components/ui';
 import { api, type Page, type Project, type RunSummary } from '../../lib/api';
+import type { VideoAttentionView } from '@cf/shared';
 import { useLive } from '../../lib/live';
 import { fmtCompact, fmtInt } from '../../lib/analytics';
 import { fmtTz } from '../../lib/publishing';
@@ -99,6 +100,8 @@ function ViewsTile({ views, className }: { views: DashboardData['views']; classN
 export default function Dashboard() {
   const { data: me } = useMe();
   const dash = useQuery({ queryKey: ['dashboard'], queryFn: async () => (await api<DashboardData>('/dashboard')).data });
+  // docs/23: scheduled videos that need a person (late, due soon and not approved) and paused schedules.
+  const vids = useQuery({ queryKey: ['videos', 'attention'], refetchInterval: 60_000, queryFn: async () => (await api<VideoAttentionView>('/videos/attention')).data });
   const projects = useQuery({ queryKey: ['projects'], queryFn: async () => (await api<Page<Project>>('/projects?limit=100')).data });
   const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>('/runs')).data.items });
   useLive('workspace', [['runs', 'all'], ['runs', 'active'], ['dashboard']]);
@@ -117,7 +120,21 @@ export default function Dashboard() {
 
   // What needs a person, most urgent first.
   const blocked = allRuns.filter((r) => runNeed(r)?.yours && (isLive(r) || Date.now() - new Date(r.startedAt).getTime() < 7 * 86_400_000));
+  const va = vids.data;
+  const hoursTo = (iso: string | null) => (iso ? Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 3_600_000)) : 0);
   const todo: { key: string; icon: IconName; tone: Tone; title: string; body: string; href: string; cta: string }[] = [
+    ...(va?.late ?? []).map((v) => ({
+      key: `late-${v.id}`, icon: 'clock' as IconName, tone: 'bad' as Tone, title: `Video #${v.seq} missed its slot`,
+      body: `${v.title} · ${v.clientName} · post late or skip`, href: `/projects/${v.projectId}/videos/${v.id}`, cta: 'Decide',
+    })),
+    ...(va?.pausedSchedules ?? []).map((s) => ({
+      key: `paused-${s.projectId}`, icon: 'pause' as IconName, tone: 'warn' as Tone, title: `Schedule paused: ${s.projectTitle}`,
+      body: `${s.clientName} · ${s.reason}`, href: `/projects/${s.projectId}`, cta: 'Open',
+    })),
+    ...(va?.atRisk ?? []).map((v) => ({
+      key: `risk-${v.id}`, icon: 'alert' as IconName, tone: 'warn' as Tone, title: `Video #${v.seq} posts in ${hoursTo(v.slotAt) || '<1'} h, not approved yet`,
+      body: `${v.title} · ${v.clientName}`, href: `/projects/${v.projectId}/videos/${v.id}`, cta: 'Open',
+    })),
     ...blocked.map((r) => {
       const n = runNeed(r)!;
       return { key: r.id, icon: n.icon, tone: n.tone as Tone, title: n.label, body: `${r.projectTitle ?? 'Project'}${clientOf(r) ? ` · ${clientOf(r)}` : ''}`, href: `/runs/${r.id}`, cta: r.status === 'failed' ? 'Fix' : 'Resolve' };
@@ -131,7 +148,7 @@ export default function Dashboard() {
       body: `Next ${fmtTz(d.scheduled.nextAt, Intl.DateTimeFormat().resolvedOptions().timeZone)}`, href: '/calendar', cta: 'Calendar',
     }] : []),
   ];
-  const urgent = blocked.length;
+  const urgent = blocked.length + (va?.late.length ?? 0) + (va?.pausedSchedules.length ?? 0);
 
   const monthLabel = d ? new Date(`${d.month}-01T00:00:00Z`).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }) : '';
   const firstName = me?.name?.split(/\s+/)[0] ?? '';
@@ -236,7 +253,7 @@ export default function Dashboard() {
                 Needs you
                 {urgent > 0 && <span className="rounded-full bg-warn/15 px-1.5 font-mono text-xs leading-5 text-warn">{urgent}</span>}
               </h2>
-              <p className="text-sm text-fg-3">Gates, failures and what is coming up.</p>
+              <p className="text-sm text-fg-3">Gates, failures, late videos and what is coming up.</p>
             </div>
           </div>
           {dash.isLoading || runs.isLoading ? (

@@ -12,6 +12,7 @@ import type TestAgent from 'supertest/lib/agent';
 import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 import { hashPassword } from '../src/modules/auth/public';
+import { videoOf } from './videos';
 
 const API = '/api/v1';
 const PW = 'correct horse battery staple';
@@ -46,8 +47,8 @@ async function project(ws: string, clientId?: string) {
   const p = await prisma.project.create({ data: { workspaceId: ws, clientId: cid, title: `P ${randomUUID().slice(0, 5)}` } });
   return { clientId: cid, projectId: p.id };
 }
-const video = (ws: string, projectId: string) =>
-  prisma.mediaVersion.create({ data: { workspaceId: ws, projectId, version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 15_000, width: 1080, height: 1920, fps: 30, sizeBytes: 1 } });
+const video = async (ws: string, projectId: string) =>
+  prisma.mediaVersion.create({ data: { workspaceId: ws, projectId: projectId, videoId: await videoOf(prisma, projectId), version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 15_000, width: 1080, height: 1920, fps: 30, sizeBytes: 1 } });
 /** Starts a quick fake run (or a hanging one), as the orchestration tests do. */
 const run = (s: Session, projectId: string, hang = false) =>
   post(s, `/projects/${projectId}/runs`, { templateKey: 'custom', nodes: ['script'], simulate: { fakeMedia: true, ...(hang ? { hangNode: 'script' } : {}) } });

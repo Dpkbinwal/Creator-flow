@@ -43,11 +43,11 @@ function shuffle<T>(r: () => number, xs: T[]) {
 }
 const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`);
 /** Escapes anything that could close or fake our data block. */
-export const fenceUntrusted = (s: string) => s.replace(/<\/?untrusted_data[^>]*>/gi, '[removed tag]');
+export const fenceUntrusted = (s: string) => s.replace(/<\/?(untrusted_data|brief)[^>]*>/gi, '[removed tag]');
 
 // ───────────────────────── niche discovery ─────────────────────────
 
-export interface NicheInput { client: string; tone: string | null; project: string; language: string; guidance: string | null; seed: string }
+export interface NicheInput { client: string; tone: string | null; project: string; language: string; guidance: string | null; seed: string; /** docs/23: the project brief; every niche must serve it. */ brief?: string | null }
 
 const NICHE_POOL: Omit<NicheItem, 'score'>[] = [
   { title: 'Morning routines that stick', audience: 'Busy professionals 25–40', competition: 'medium', monetisation: 'Habit apps, sleep and coffee brands', formats: ['how-to', 'day-in-the-life'], why: 'Steady search interest; few creators back routines with evidence.' },
@@ -71,6 +71,7 @@ export const nichePrompt: Prompt<NicheInput, z.infer<typeof NicheSet>> = {
   system: `You are a short-form video strategist. Suggest content niches with real audience demand.\n${RULES}`,
   render: (i) => [
     `Client: ${i.client}`, `Project: ${i.project}`, `Brand tone: ${i.tone ?? 'not set'}`, `Language: ${i.language}`,
+    i.brief ? `Project brief (every niche must serve it):\n<brief>${fenceUntrusted(i.brief)}</brief>` : '',
     i.guidance ? `Guidance from the team: ${i.guidance}` : '',
     'Return {"niches":[10 items]}. Each item: title, score (0-100 opportunity), audience, competition (low|medium|high), monetisation, formats (1-4), why.',
     'Order by score, highest first.',
@@ -89,8 +90,13 @@ export const nichePrompt: Prompt<NicheInput, z.infer<typeof NicheSet>> = {
 
 // ───────────────────────── research ─────────────────────────
 
-export interface TrendSignal { kind: 'youtube' | 'google_trends'; title: string; snippet: string }
-export interface ResearchInput { niche: string; audience: string; language: string; signals: TrendSignal[]; guidance: string | null; seed: string }
+/** A trend signal for research. `url` = the real source (a live YouTube video, FR-RES-01); absent for simulated ones. */
+export interface TrendSignal { kind: 'youtube' | 'google_trends'; title: string; snippet: string; url?: string }
+export interface ResearchInput {
+  niche: string; audience: string; language: string; signals: TrendSignal[]; guidance: string | null; seed: string;
+  /** docs/23: the project brief (ideas must stay on it) and hooks already used in the project (do not repeat). */
+  brief?: string | null; avoid?: string[];
+}
 
 const HOOKS = [
   'The one change nobody talks about in {n}',
@@ -113,10 +119,13 @@ export const researchPrompt: Prompt<ResearchInput, z.infer<typeof IdeaSet>> = {
   system: `You are a content researcher for short vertical videos. Turn trend signals into specific video ideas.\n${RULES}`,
   render: (i) => [
     `Niche: ${i.niche}`, `Audience: ${i.audience}`, `Language: ${i.language}`,
+    i.brief ? `Project brief. Every idea must be about this brand, product or offer; drop ideas that are not:\n<brief>${fenceUntrusted(i.brief)}</brief>` : '',
+    i.avoid?.length ? `Already used in this project (do not repeat or rephrase): ${i.avoid.slice(0, 40).map((h) => `"${fenceUntrusted(h)}"`).join('; ')}` : '',
     i.guidance ? `Guidance from the team: ${i.guidance}` : '',
     '<untrusted_data>',
-    ...i.signals.map((s, k) => `[${k + 1}] (${s.kind}) ${fenceUntrusted(s.title)} — ${fenceUntrusted(s.snippet)}`),
+    ...i.signals.map((s, k) => `[${k + 1}] (${s.kind}) ${fenceUntrusted(s.title)} — ${fenceUntrusted(s.snippet)}${s.url ? ` <${fenceUntrusted(s.url)}>` : ''}`),
     '</untrusted_data>',
+    i.signals.length ? '' : 'There are no live trend signals today: base ideas on evergreen demand and cite source {kind:"none", label:"No live trend signal", url:null}.',
     `Return {"ideas":[10 items]}. Each: hook (≤ 140 chars), angle, format (${IDEA_FORMATS.join('|')}), whyNow, score (0-100), source {kind, label, url|null} citing the signal used.`,
   ].filter(Boolean).join('\n'),
   simulate: (i) => {
@@ -134,7 +143,7 @@ export const researchPrompt: Prompt<ResearchInput, z.infer<typeof IdeaSet>> = {
         whyNow: clip(sig ? `${sig.kind === 'youtube' ? 'Rising on YouTube' : 'Google Trends breakout'}: ${sig.title}` : 'Evergreen demand in this niche', 200),
         score: (score -= 1 + Math.floor(r() * 3)) + 1,
         source: sig
-          ? { kind: sig.kind, label, url: sig.kind === 'youtube' ? `https://www.youtube.com/results?search_query=${encodeURIComponent(sig.title)}` : `https://trends.google.com/trends/explore?q=${encodeURIComponent(i.niche)}` }
+          ? { kind: sig.kind, label, url: sig.url ?? (sig.kind === 'youtube' ? `https://www.youtube.com/results?search_query=${encodeURIComponent(sig.title)}` : `https://trends.google.com/trends/explore?q=${encodeURIComponent(i.niche)}`) }
           : { kind: 'none' as const, label, url: null },
       };
     });
@@ -157,6 +166,8 @@ export function trendSignals(niche: string): TrendSignal[] {
 export interface ScriptInput {
   topic: string; angle: string | null; niche: string | null; targetMs: number; language: 'en' | 'hi'; tone: string | null;
   bannedWords: string[]; guidance: string | null; seed: string;
+  /** docs/23: the project brief the video is made for. */
+  brief?: string | null;
 }
 
 const EN_LINES = [
@@ -191,6 +202,7 @@ export const scriptPrompt: Prompt<ScriptInput, ScriptBody> = {
   system: `You write scripts for vertical short videos: a hook spoken in under 3 seconds, a tight body, a clear call to action.\n${RULES}`,
   render: (i) => [
     `Topic: ${i.topic}`, i.angle ? `Angle: ${i.angle}` : '', i.niche ? `Niche: ${i.niche}` : '',
+    i.brief ? `Project brief (the video is for this brand and offer):\n<brief>${fenceUntrusted(i.brief)}</brief>` : '',
     `Language: ${i.language === 'hi' ? 'Hindi' : 'English'}`, `Target spoken length: ${Math.round(i.targetMs / 1000)} seconds (±10%)`,
     `Brand tone: ${i.tone ?? 'friendly, clear'}`, i.bannedWords.length ? `Never use these words: ${i.bannedWords.join(', ')}` : '',
     i.guidance ? `Guidance from the team: ${i.guidance}` : '',

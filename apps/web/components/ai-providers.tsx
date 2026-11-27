@@ -8,8 +8,9 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { api, ApiError, type AiProviderView, type Capability, type KeySaved, type KeyTestResult, type SimFault } from '../lib/api';
 import {
-  BREAKER_LABEL, CAP_SHORT, clockTime, cx, ERROR_WORDS, FAULT_LABEL, HEALTH, HealthDot, HealthLabel, Meter, priceText, quotaLeft, Segmented, shortDate, TierBadge,
+  BREAKER_LABEL, CAP_SHORT, clockTime, cx, ERROR_WORDS, FAULT_LABEL, HEALTH, HealthDot, HealthLabel, Meter, quotaLeft, Segmented, shortDate, TierBadge,
 } from './ai';
+import { PriceLine } from './ai-price';
 import { Icon } from './icons';
 import { Badge, Button, Card, ErrorBanner, Input, Select } from './ui';
 
@@ -104,7 +105,7 @@ function ProviderRow({ p, isAdmin }: { p: AiProviderView; isAdmin: boolean }) {
             {p.simFault !== 'none' && <Badge tone="warn">Test fault: {FAULT_LABEL[p.simFault].replace(/ \(.*\)$/, '')}</Badge>}
           </p>
           <p className="truncate text-sm text-fg-3"><span>{p.vendor}</span> · <span className="font-mono text-xs">{p.model}</span></p>
-          <p className="text-sm text-fg-2">{priceText(p.price, p.tier, p.limits.rpd)}</p>
+          <PriceLine p={p} isAdmin={isAdmin} />
           <p className="text-xs text-fg-3">
             {p.capabilities.map((c) => CAP_SHORT[c]).join(' · ')} · Licence: {p.licence.name}{p.licence.commercial ? '' : ' (not for client work)'}
           </p>

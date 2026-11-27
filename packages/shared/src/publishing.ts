@@ -87,6 +87,7 @@ export const PostsQuery = z
     to: z.string().datetime({ offset: true }).optional(),
     clientId: z.string().uuid().optional(),
     projectId: z.string().uuid().optional(),
+    videoId: z.string().uuid().optional(),
     platform: z.enum(SOCIAL_PLATFORMS).optional(),
     status: z.enum(POST_STATUSES).optional(),
   })
@@ -105,6 +106,8 @@ export interface SocialAccountView {
 
 export interface PostView {
   id: string; projectId: string; projectTitle: string; clientId: string; clientName: string; runId: string | null;
+  /** docs/23: the video this post publishes. */
+  videoId?: string;
   mediaVersionId: string; version: number; accountId: string; accountName: string; platform: SocialPlatform;
   title: string | null; caption: string; hashtags: string[]; visibility: Visibility; firstComment: string | null; aiDisclosure: boolean; coverUrl: string | null; thumbUrl: string | null;
   publishAt: string | null; status: PostStatus; holdReason: string | null; nextTryAt: string | null;

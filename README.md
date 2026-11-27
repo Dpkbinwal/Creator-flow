@@ -383,3 +383,26 @@ Tests: `test/razorpay.spec.ts` runs against a local fake of the Payment Links AP
   Providers without a live adapter are skipped in live mode, never silently simulated.
 
 Tests: `test/claude-adapter.spec.ts`, which runs the real SDK against a local fake of the Messages API (`test/fake-anthropic.ts`), including an end-to-end call through the app with `AI_SIMULATE=false`.
+
+## Ask CreatorFlow: in-app assistant and support (Phase F5)
+
+- **Where:** an "Ask CreatorFlow" button on every signed-in page opens a side panel. Pages pass context: "Ask why" on a failed run, on the past-due billing banner and in the plan-limit dialog.
+- **Engines:**
+  - **Claude Haiku 5.5** (`modules/assistant/internal/claude-engine.ts`) runs when `ASSISTANT_ANTHROPIC_API_KEY` is set. It is the platform's own key, not the workspace's AI keys, and is not counted in workspace budgets.
+  - It answers through read-only tools scoped to the caller's workspace: `workspace_overview`, `list_runs`, `get_run`, `get_billing`, `get_limits`, `list_social_accounts`, `list_post_problems` and `search_help` (17 help articles written from the real UI labels).
+  - Without a key, or when Claude fails, the **built-in troubleshooter** (`guide.ts`) answers from the same tools, and the answer says so.
+- **Actions:**
+  - The model can only *propose* an action: `retry_step`, `resume_run`, `pay_invoice`, `open` (an in-app page) or a support ticket.
+  - The server re-checks each one against the workspace, the run's and step's state, and the user's role, and drops it if it fails.
+  - The panel runs an action only after the user presses **Confirm**, through the normal API, so the usual permissions, CSRF and audit apply.
+- **Limits:** questions per workspace per UTC day: Free 10, Starter 50, Creator 100, Agency 200, Enterprise 500. Over the limit returns `429 RATE_LIMITED` with `resetsAt`. The last 10 turns are sent back as plain text.
+- **Support:**
+  - "Send to support" creates a ticket with the conversation; there is one open ticket per conversation.
+  - Platform staff answer in **Admin Panel → Support** (transcript, reply, Resolve/Reopen). The user sees the reply under "Your requests".
+  - Both steps are audited (`support.ticket_created`, `support.ticket_updated`).
+- **Going live:** fund the Anthropic account, set `ASSISTANT_ANTHROPIC_API_KEY` (and optionally `ASSISTANT_MODEL`, default `claude-haiku-5-5`), then restart the backend. The panel header changes from "Built-in troubleshooter" to "AI assistant".
+
+Tests:
+- `test/assistant.spec.ts` (11): guide answers, isolation, roles, the daily cap, tickets, and the Claude tool loop against `test/fake-anthropic.ts`. That includes dropping a forged action and an outside link, and falling back on a 529.
+- `e2e/assistant.mjs` (11 browser steps).
+- `e2e/a11y.mjs` scans the open panel in both themes.

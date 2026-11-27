@@ -17,6 +17,7 @@ import { hashPassword } from '../src/modules/auth/public';
 import { AlertsService } from '../src/modules/ops/public';
 import { RenderService } from '../src/modules/render/public';
 import { QueueService } from '../src/platform/queues';
+import { videoOf } from './videos';
 
 const API = '/api/v1';
 const PW = 'correct horse battery staple';
@@ -113,7 +114,7 @@ describe('alerts and notifications (docs/15 §5)', () => {
     // A failed run (medium, and muted) is shown in-app but not sent out.
     const client = await prisma.client.create({ data: { workspaceId: admin.workspaceId, name: 'Acme', defaultPlatforms: ['youtube'] } });
     const project = await prisma.project.create({ data: { workspaceId: admin.workspaceId, clientId: client.id, title: 'Broken run', platforms: ['youtube'], videoMode: 'cheap' } });
-    const run = await prisma.workflowRun.create({ data: { workspaceId: admin.workspaceId, projectId: project.id, templateKey: 'full', runMode: 'hybrid', videoMode: 'cheap', status: 'failed', createdBy: admin.userId } });
+    const run = await prisma.workflowRun.create({ data: { workspaceId: admin.workspaceId, projectId: project.id, videoId: await videoOf(prisma, project.id), templateKey: 'full', runMode: 'hybrid', videoMode: 'cheap', status: 'failed', createdBy: admin.userId } });
     await alerts.scan();
     await alerts.scan(); // dedupe: still one alert
     const runAlerts = await prisma.alert.findMany({ where: { workspaceId: admin.workspaceId, kind: 'run_failed' } });
@@ -136,7 +137,7 @@ describe('alerts and notifications (docs/15 §5)', () => {
     const client = await prisma.client.create({ data: { workspaceId: admin.workspaceId, name: 'Brew', defaultPlatforms: ['instagram'] } });
     const acc = await prisma.socialAccount.create({ data: { workspaceId: admin.workspaceId, clientId: client.id, platform: 'instagram', externalId: `sim-ig-${randomUUID().slice(0, 8)}`, displayName: 'Brew IG', scopes: [], status: 'needs_reconnect', statusReason: 'Token refresh failed' } });
     const project = await prisma.project.create({ data: { workspaceId: admin.workspaceId, clientId: client.id, title: 'P', platforms: ['instagram'], videoMode: 'cheap' } });
-    const post = await prisma.post.create({ data: { workspaceId: admin.workspaceId, projectId: project.id, clientId: client.id, mediaVersionId: randomUUID(), accountId: acc.id, platform: 'instagram', status: 'failed', error: 'The platform rejected the file' } });
+    const post = await prisma.post.create({ data: { workspaceId: admin.workspaceId, projectId: project.id, videoId: await videoOf(prisma, project.id), clientId: client.id, mediaVersionId: randomUUID(), accountId: acc.id, platform: 'instagram', status: 'failed', error: 'The platform rejected the file' } });
     await alerts.scan();
     const open = await prisma.alert.findMany({ where: { workspaceId: admin.workspaceId, kind: { in: ['account_needs_reconnect', 'publish_failed'] }, resolvedAt: null } });
     expect(open.map((a) => `${a.kind}:${a.severity}`).sort()).toEqual(['account_needs_reconnect:high', 'publish_failed:high']);
@@ -151,7 +152,7 @@ describe('FR-APR-01 / FR-APR-07: review e-mails and reminders', () => {
   it('send for review e-mails the link (simulated); a due approval gets one reminder a day with a fresh link', async () => {
     const client = await prisma.client.create({ data: { workspaceId: admin.workspaceId, name: 'Lumen', defaultPlatforms: ['youtube'] } });
     const project = await prisma.project.create({ data: { workspaceId: admin.workspaceId, clientId: client.id, title: 'Review me', platforms: ['youtube'], videoMode: 'cheap' } });
-    const v = await prisma.mediaVersion.create({ data: { workspaceId: admin.workspaceId, projectId: project.id, version: 1, assetId: randomUUID(), sha256: 'a'.repeat(64), durationMs: 15000, width: 108, height: 192, fps: 30, sizeBytes: 1000 } });
+    const v = await prisma.mediaVersion.create({ data: { workspaceId: admin.workspaceId, projectId: project.id, videoId: await videoOf(prisma, project.id), version: 1, assetId: randomUUID(), sha256: 'a'.repeat(64), durationMs: 15000, width: 108, height: 192, fps: 30, sizeBytes: 1000 } });
     const due = new Date(Date.now() + 6 * 3600_000).toISOString();
     const r = await send(admin, 'post', `/versions/${v.id}/approvals`, { clientEmail: 'maya@lumen.test', dueAt: due, message: 'First cut' });
     expect(r.status).toBe(201);

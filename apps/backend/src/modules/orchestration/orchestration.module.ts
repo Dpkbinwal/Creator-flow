@@ -12,11 +12,14 @@ import { EngineService } from './internal/engine.service';
 import { RealtimeGateway } from './internal/realtime.gateway';
 import { RunsController } from './internal/runs.controller';
 import { RunsService } from './internal/runs.service';
+import { ScheduleController } from './internal/schedule.controller';
+import { ScheduleService } from './internal/schedule.service';
 import { OrchestrationWorker } from './internal/worker.service';
 
 @Module({
   imports: [EntitlementsModule, AuditModule, AuthModule, AiGatewayModule, ContentModule, ProductionModule, ApprovalModule, PublishingModule, AnalyticsModule],
-  controllers: [RunsController],
-  providers: [EngineService, RunsService, OrchestrationWorker, RealtimeGateway],
+  controllers: [RunsController, ScheduleController],
+  providers: [EngineService, RunsService, OrchestrationWorker, RealtimeGateway, ScheduleService],
+  exports: [ScheduleService],
 })
 export class OrchestrationModule {}

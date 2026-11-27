@@ -10,10 +10,16 @@ import { Avatar, cx, fmtAgo, UnsavedBar } from '../../../../components/list-kit'
 import { PlatformMark } from '../../../../components/publishing';
 import { RunStatusBadge } from '../../../../components/run';
 import { RunsList } from '../../../../components/runs-list';
-import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PLATFORM_LABEL, PlatformPicker, Select, Skeleton } from '../../../../components/ui';
+import { ProjectVideos } from '../../../../components/videos';
+import { PostingScheduleCard } from '../../../../components/schedule';
+import { ProjectIdeas } from '../../../../components/ideas';
+import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PLATFORM_LABEL, PlatformPicker, Select, Skeleton, Textarea } from '../../../../components/ui';
 import { api, ApiError, type Project } from '../../../../lib/api';
 import { fmtUsd, useProjectRuns, useUnsavedGuard } from '../../../../lib/content';
-import { SCRIPT_LANGUAGES } from '@cf/shared';
+import { PROVIDERS, SCRIPT_LANGUAGES } from '@cf/shared';
+
+/** FR-MOT-02: models that can write Motion HTML (the AI models page sets the workspace default). */
+const MOTION_WRITERS = PROVIDERS.filter((d) => d.capabilities.includes('motion_html'));
 
 const toLocalInput = (iso: string | null) => (iso ? new Date(new Date(iso).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '');
 const LIVE = ['running', 'paused', 'waiting'];
@@ -23,8 +29,8 @@ const MODES: { id: string; label: string; cost: string; icon: IconName }[] = [
   { id: 'motion', label: 'Motion', cost: '≈ $0.02–0.05', icon: 'code' },
   { id: 'premium', label: 'Premium', cost: '≈ $1–4', icon: 'video' },
 ];
-type Form = { title: string; videoMode: string; platforms: string[]; language: string; publishAt: string; status: string; noFreeTiers: boolean; budgetCap: string; topic: string; targetSeconds: string };
-const toForm = (p: Project): Form => ({ title: p.title, videoMode: p.videoMode, platforms: p.platforms, language: p.language, publishAt: toLocalInput(p.publishAt), status: p.status, noFreeTiers: p.noFreeTiers, budgetCap: p.budgetCap?.toString() ?? '', topic: p.topic ?? '', targetSeconds: String(p.targetSeconds ?? 60) });
+type Form = { title: string; videoMode: string; platforms: string[]; language: string; publishAt: string; status: string; noFreeTiers: boolean; budgetCap: string; topic: string; brief: string; targetSeconds: string; motionWriter: string; stockFootage: boolean };
+const toForm = (p: Project): Form => ({ title: p.title, videoMode: p.videoMode, platforms: p.platforms, language: p.language, publishAt: toLocalInput(p.publishAt), status: p.status, noFreeTiers: p.noFreeTiers, budgetCap: p.budgetCap?.toString() ?? '', topic: p.topic ?? '', brief: p.brief ?? '', targetSeconds: String(p.targetSeconds ?? 60), motionWriter: p.motionWriter ?? '', stockFootage: p.stockFootage ?? false });
 
 export default function ProjectDetail() {
   const { id } = useParams<{ id: string }>();
@@ -49,6 +55,9 @@ export default function ProjectDetail() {
           publishAt: f.publishAt ? new Date(f.publishAt).toISOString() : null,
           budgetCap: f.budgetCap ? Number(f.budgetCap) : null,
           topic: f.topic.trim() || null,
+          brief: f.brief.trim() || null,
+          motionWriter: f.motionWriter || null,
+          ...(f.stockFootage !== (p0?.stockFootage ?? false) ? { stockFootage: f.stockFootage } : {}),
           ...(f.targetSeconds && Number.isInteger(Number(f.targetSeconds)) ? { targetSeconds: Number(f.targetSeconds) } : {}),
         },
       });
@@ -132,9 +141,14 @@ export default function ProjectDetail() {
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
         <div className="min-w-0 space-y-6">
+          {/* docs/23: a project holds many videos. */}
+          <ProjectVideos project={p} />
+          <PostingScheduleCard project={p} />
+          <ProjectIdeas project={p} />
+
           <section aria-labelledby="content-h">
             <div className="mb-2 flex items-end justify-between gap-3">
-              <div><h2 id="content-h" className="font-semibold tracking-tight">Content</h2><p className="text-sm text-fg-3">Each step of the video. Open one to review or edit it.</p></div>
+              <div><h2 id="content-h" className="font-semibold tracking-tight">Content of the newest video</h2><p className="text-sm text-fg-3">Each step of the project&apos;s newest video. Open a video above to work on another one.</p></div>
             </div>
             <ContentOverview projectId={p.id} />
           </section>
@@ -144,7 +158,7 @@ export default function ProjectDetail() {
 
           <Card className="overflow-hidden">
             <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
-              <div><h2 className="font-semibold tracking-tight">Automation runs</h2><p className="text-sm text-fg-3">Every time the pipeline ran for this project.</p></div>
+              <div><h2 className="font-semibold tracking-tight">Automation runs</h2><p className="text-sm text-fg-3">Every run for the newest video. Each video&apos;s page lists its own runs.</p></div>
               <Link href={`/projects/${p.id}/automation`} className="text-sm text-fg-2 hover:text-fg">New run →</Link>
             </div>
             {runs.isLoading ? <div className="space-y-2 p-5">{[0, 1].map((i) => <Skeleton key={i} className="h-12" />)}</div> : all.length ? <RunsList runs={all} showProject={false} /> : (
@@ -160,7 +174,7 @@ export default function ProjectDetail() {
 
         {/* Settings */}
         <Card className="overflow-hidden xl:sticky xl:top-20 xl:self-start">
-          <div className="border-b border-line px-5 py-3.5"><h2 className="font-semibold tracking-tight">Project settings</h2><p className="text-sm text-fg-3">Used by the next run.</p></div>
+          <div className="border-b border-line px-5 py-3.5"><h2 className="font-semibold tracking-tight">Project settings</h2><p className="text-sm text-fg-3">Defaults for every video in this project. A video can change its own.</p></div>
           <form className="xl:max-h-[calc(100vh-190px)] xl:overflow-y-auto" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
             <Group title="Basics">
               <Field label="Title" error={fe.title}><Input value={f.title} onChange={(e) => set({ title: e.target.value })} /></Field>
@@ -186,8 +200,19 @@ export default function ProjectDetail() {
                   ))}
                 </div>
               </Field>
+              <Field label="Motion HTML writer" hint="Writes the animated scenes in Motion mode. If this model is unavailable, the workspace route is used.">
+                <Select value={f.motionWriter} onChange={(e) => set({ motionWriter: e.target.value })}>
+                  <option value="">Workspace default (AI models)</option>
+                  {MOTION_WRITERS.map((d) => <option key={d.id} value={d.id}>{d.label}{d.tier === 'local' ? ' (local)' : d.tier === 'cloud_free' ? ' (free tier)' : ''}</option>)}
+                </Select>
+              </Field>
+              <button type="button" role="switch" aria-checked={f.stockFootage} onClick={() => set({ stockFootage: !f.stockFootage })} className="flex w-full items-start gap-3 rounded-ctl border border-line-2 p-3 text-left hover:bg-surface-2">
+                <span className={cx('mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors', f.stockFootage ? 'bg-accent' : 'bg-surface-3')}><span className={cx('h-4 w-4 rounded-full bg-white shadow transition-transform', f.stockFootage && 'translate-x-4')} /></span>
+                <span><span className="block text-sm font-medium">Use stock footage in Cheap mode</span><span className="block text-xs text-fg-2">Each scene first looks for a matching free clip (Pexels, Pixabay). No good match: the AI image with a camera move is used. The source and licence are kept with each clip.</span></span>
+              </button>
               <Field label="Target length (seconds)" error={fe.targetSeconds} hint="15–180 s. The script is timed to this, ±10%."><Input type="number" min="15" max="180" step="1" value={f.targetSeconds} onChange={(e) => set({ targetSeconds: e.target.value })} /></Field>
               <Field label="Topic" error={fe.topic} hint="Used when a run has no research step"><Input value={f.topic} maxLength={300} placeholder="e.g. 5 AI tools that save café owners 10 hours a week" onChange={(e) => set({ topic: e.target.value })} /></Field>
+              <Field label="Project brief" error={fe.brief} hint="Brand, product, offer and audience. Every video and idea in this project is made for this brief."><Textarea rows={3} maxLength={4000} value={f.brief} placeholder="e.g. DPK sells kitchen appliances in Jaipur. Promote the Diwali sale to young families; friendly, practical tone." onChange={(e) => set({ brief: e.target.value })} /></Field>
             </Group>
             <Group title="Publishing">
               <Field group label="Platforms"><PlatformPicker value={f.platforms} onChange={(v) => set({ platforms: v })} /></Field>

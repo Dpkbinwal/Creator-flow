@@ -62,10 +62,15 @@ export class ProjectsController {
           noFreeTiers: input.noFreeTiers,
           budgetCap: input.budgetCap ?? null,
           topic: input.topic ?? null,
+          brief: input.brief ?? null,
+          motionWriter: input.motionWriter ?? null,
+          stockFootage: input.stockFootage ?? false,
           ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}),
         },
         include: { client: { select: { name: true } } },
       });
+      // docs/23: every project starts with Video #1; its settings are the project's until the video overrides them.
+      await tx.video.create({ data: { workspaceId: a.workspaceId, projectId: created.id, clientId: client.id, seq: 1, createdBy: a.userId } });
       await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.create', targetType: 'project', targetId: created.id, after: view(created), ip: a.ip }, tx);
       return created;
     });

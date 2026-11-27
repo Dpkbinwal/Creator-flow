@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
-import { ApprovalQuery, ReviewCommentBody, ReviewDecisionBody, SendForReviewBody, TeamCommentBody } from '@cf/shared';
+import { ApprovalQuery, ReviewCommentBody, ReviewDecisionBody, SendForReviewBody, TeamCommentBody, TeamDecisionBody } from '@cf/shared';
+import { PrismaService } from '../../../platform/platform.module';
 import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth, Public } from '../../auth/public';
 import { ApprovalService } from './approval.service';
@@ -8,7 +9,15 @@ import { ApprovalService } from './approval.service';
 /** Team side of client review (docs/09 §2.6). Any workspace member (editors send for review). */
 @Controller()
 export class ApprovalController {
-  constructor(private readonly approvals: ApprovalService) {}
+  constructor(private readonly approvals: ApprovalService, private readonly prisma: PrismaService) {}
+
+  /** docs/23, ADR-013: a team member approves this version (or asks for changes) without the client portal. */
+  @Post('approvals/:id/decision')
+  @HttpCode(200)
+  async decide(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const me = await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true } });
+    return this.approvals.teamDecide({ workspaceId: a.workspaceId, userId: a.userId, name: me?.name ?? 'A teammate', via: 'team', ip: a.ip }, id, parse(TeamDecisionBody, body));
+  }
 
   @Get('approvals')
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {

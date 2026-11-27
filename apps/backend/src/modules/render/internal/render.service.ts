@@ -17,6 +17,9 @@ import { renderMotion as renderMotionFrames, validateMotion as validateMotionPag
 import { cinematicFilter, frameCount, kenBurnsFilter } from './motion-still';
 import { stillImageHtml } from './still-image';
 import type { Analysis, MotionCheck, Palette, Probe, WordTiming } from './types';
+
+/** conformClip: a provider clip may be slowed down at most this much to fill its scene (more looks like slow motion). */
+const MAX_STRETCH = 1.6;
 import { abortError, assertDims, JobScope, makeTempDir, raceAbort, safeKey, Semaphore } from './util';
 
 export interface RenderOptions {
@@ -139,6 +142,47 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     assertDims(opts.width, opts.height, opts.fps);
     const frames = this.clipFrames(opts.durationMs, opts.fps);
     return this.stillToClip(png, opts.fps, frames, cinematicFilter({ ...opts, frames }), signal);
+  }
+
+  /**
+   * A provider's clip (Premium video, stock footage) → exactly this scene: W×H at fps, durationMs ±1 frame, no audio.
+   * Assembly concatenates clips at their own length, so a clip that is not the scene's length would shift every later
+   * scene against the voice. A short clip is slowed down (at most MAX_STRETCH) before the last frame is held, so a
+   * 5 s clip in a 7.5 s scene moves the whole time instead of freezing for 2.5 s (QC flags frozen frames).
+   */
+  async conformClip(mp4: Buffer, opts: { durationMs: number; width: number; height: number; fps: number }, signal: AbortSignal): Promise<Buffer> {
+    assertDims(opts.width, opts.height, opts.fps);
+    const frames = this.clipFrames(opts.durationMs, opts.fps);
+    const probe = await this.probe(mp4).catch(() => null);
+    if (!probe || !(probe.durationMs > 0) || !probe.width) throw PermanentError('The provider returned a clip that is not a readable video.');
+    const D = opts.durationMs / 1000;
+    const stretch = Math.min(MAX_STRETCH, Math.max(1, opts.durationMs / probe.durationMs));
+    const filter = [
+      stretch > 1.001 ? `setpts=${stretch.toFixed(4)}*(PTS-STARTPTS)` : 'setpts=PTS-STARTPTS',
+      `fps=${opts.fps}`,
+      `scale=${opts.width}:${opts.height}:force_original_aspect_ratio=increase:flags=bicubic`,
+      `crop=${opts.width}:${opts.height}`,
+      'setsar=1',
+      `tpad=stop_mode=clone:stop_duration=${D.toFixed(3)}`,
+      `trim=duration=${D.toFixed(3)}`,
+      'setpts=PTS-STARTPTS',
+      'format=yuv420p',
+    ].join(',');
+    return this.heavy(signal, Math.max(120_000, frames * 1000), () => TransientError('Clip conform timed out'), async (scope) => {
+      const tmp = await makeTempDir(this.opts.workDir);
+      try {
+        await fsp.writeFile(path.join(tmp.dir, 'in.mp4'), mp4);
+        await ffmpeg(
+          ['-y', '-loglevel', 'error', '-i', 'in.mp4', '-an', '-vf', filter, '-frames:v', String(frames),
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(opts.fps), '-g', String(opts.fps * 2),
+            '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', 'clip.mp4'],
+          { signal: scope.signal, cwd: tmp.dir },
+        );
+        return await fsp.readFile(path.join(tmp.dir, 'clip.mp4'));
+      } finally {
+        await tmp.cleanup();
+      }
+    });
   }
 
   // ---------------- captions and assembly ----------------

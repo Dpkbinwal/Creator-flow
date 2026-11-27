@@ -210,6 +210,25 @@ When a requirement changes, update the following in the same change:
 | FR-GA-05 | `launch.spec.ts` "Meta's data deletion callback: verified request → the person's accounts lose their tokens; status by code"; `e2e/launch.mjs` (public pages) |
 | FR-GA-06 | `launch.spec.ts` "the production guard lists what would stop a production start; the version endpoint says what is running"; backend image smoke test (refused to start, 5 problems listed) |
 
+### 3.x Multi-video projects (FR-MV, docs/23)
+
+| FR | Tests |
+|---|---|
+| FR-MV-01 | `multi-video-p2.spec.ts` "script versions are numbered per video…", "two videos of one project run side by side…"; `e2e/videos.mjs` |
+| FR-MV-02 | `multi-video-p2.spec.ts` "a new project has Video #1 that follows the project…" |
+| FR-MV-03 | `multi-video-p2.spec.ts` "ideas are a project backlog…"; `multi-video-p5.spec.ts` "ideas backlog…" |
+| FR-MV-04 | `multi-video-p4.spec.ts` "one video per slot in the lead time…"; `multi-video-p1.spec.ts` slot maths (timezones, DST); `multi-video-p6.spec.ts` "planner at scale"; `e2e/schedule.mjs` |
+| FR-MV-05 | `multi-video-p4.spec.ts` "schedule API … daily cap from the plan", "the client's daily cap…"; `multi-video-p1.spec.ts` body rules |
+| FR-MV-06 | `multi-video-p4.spec.ts` "team approval in the app; auto-approve only on a passed quality check" |
+| FR-MV-07 | `multi-video-p4.spec.ts` "missed slot → late…"; `multi-video-p5.spec.ts` "post late keeps the video…" |
+| FR-MV-08 | `multi-video-p5.spec.ts` "team creates a link…", "the client approves one video and skips a late one…", "scope…"; `e2e/review-batch.mjs` |
+| FR-MV-09 | `multi-video-p5.spec.ts` "client-approval schedules: a daily e-mail…" |
+| FR-MV-10 | `multi-video-p4.spec.ts` "three scheduled videos failing in a row pause the schedule" |
+| FR-MV-11 | `multi-video-p6.spec.ts` "daily AI budget" |
+| FR-MV-12 | `multi-video-p6.spec.ts` "fair YouTube queue" |
+| FR-MV-13 | `multi-video-p5.spec.ts` "attention…", "calendar…"; `e2e/review-batch.mjs` (Dashboard, calendar) |
+| FR-MV-14 | `multi-video-p2.spec.ts` "two videos in one project are two videos…" |
+
 ## 4. Non-functional requirements → verification
 
 | NFR | Verification |

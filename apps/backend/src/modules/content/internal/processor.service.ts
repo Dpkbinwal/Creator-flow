@@ -3,20 +3,25 @@ import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { BadOutputError, defaultVoice, estimateSpeechMs, NicheSet, nodeDef, VOICES, type NodeId } from '@cf/shared';
 import { PrismaService } from '../../../platform/platform.module';
+import { runVideo } from '../../../platform/videos';
 import { AiGateway, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
 import { MediaService } from '../../media/public';
-import { fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, storyboardPrompt, trendSignals, type Prompt } from './prompts';
+import { fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, storyboardPrompt, type Prompt } from './prompts';
+import { trendSignalsFor } from './trends';
 
 export const CONTENT_NODES: NodeId[] = ['niche', 'research', 'script', 'story', 'voice'];
 
 const json = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
+/** Hook text compared without case and punctuation (de-duplicating ideas inside a project). */
+const normHook = (h: string) => h.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const sumCost = (calls: UsageCall[]) => Math.round(calls.reduce((s, c) => s + c.costUsd, 0) * 1e6) / 1e6;
 const findBanned = (text: string, banned: string[]) =>
   banned.filter((w) => new RegExp(`(^|[^\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu').test(text));
 
 interface Ctx {
   req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number };
-  project: { id: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string };
+  /** The run's video with its effective settings (video override, else project default) — docs/23. */
+  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null };
   client: { name: string }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
 }
 
@@ -53,7 +58,7 @@ export class ContentProcessor {
   private async context(req: NodeRequest): Promise<Ctx> {
     const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
     const step = await this.prisma.workflowStep.findUniqueOrThrow({ where: { id: req.stepId }, select: { guidance: true, regen: true } });
-    const project = await this.prisma.project.findUniqueOrThrow({ where: { id: run.projectId } });
+    const { project, video, settings } = await runVideo(this.prisma, run);
     const client = await this.prisma.client.findUniqueOrThrow({ where: { id: project.clientId }, select: { name: true } });
     const kit = await this.prisma.brandKit.findUnique({ where: { clientId: project.clientId } });
     return {
@@ -62,8 +67,8 @@ export class ContentProcessor {
       sourceKey: `${req.stepId}:r${step.regen}`,
       runOptions: (run.options ?? {}) as Ctx['runOptions'],
       project: {
-        id: project.id, workspaceId: project.workspaceId, title: project.title, language: project.language === 'hi' ? 'hi' : 'en', topic: project.topic,
-        targetSeconds: project.targetSeconds, voice: project.voice, voiceSpeed: Number(project.voiceSpeed), clientId: project.clientId,
+        id: project.id, videoId: video.id, workspaceId: project.workspaceId, title: settings.title, language: settings.language, topic: settings.topic,
+        targetSeconds: settings.targetSeconds, voice: settings.voice, voiceSpeed: settings.voiceSpeed, clientId: project.clientId, brief: project.brief,
       },
       client,
       brand: { tone: kit?.tone ?? null, bannedWords: kit?.bannedWords ?? [], defaultVoice: kit?.defaultVoice ?? null },
@@ -119,7 +124,7 @@ export class ContentProcessor {
 
   private async niche(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const { value, calls } = await this.structured(ctx, nichePrompt, {
-      client: ctx.client.name, tone: ctx.brand.tone, project: ctx.project.title, language: ctx.project.language, guidance: ctx.guidance, seed: ctx.sourceKey,
+      client: ctx.client.name, tone: ctx.brand.tone, project: ctx.project.title, language: ctx.project.language, guidance: ctx.guidance, seed: ctx.sourceKey, brief: ctx.project.brief,
     }, signal);
     const items = NicheSet.parse(value).niches;
     const id = randomUUID();
@@ -135,17 +140,25 @@ export class ContentProcessor {
   private async research(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const picked = await this.nicheChoice(ctx);
     const niche = picked?.title ?? ctx.runOptions.topic ?? ctx.project.topic ?? ctx.project.title;
+    // docs/23: ideas stay on the project brief and do not repeat hooks the project already has.
+    const used = await this.prisma.contentIdea.findMany({ where: { projectId: ctx.project.id }, orderBy: { createdAt: 'desc' }, take: 200, select: { hook: true } });
+    const seen = new Set(used.map((u) => normHook(u.hook)));
     const { value, calls } = await this.structured(ctx, researchPrompt, {
-      niche, audience: picked?.audience ?? 'general audience', language: ctx.project.language, signals: trendSignals(niche), guidance: ctx.guidance, seed: ctx.sourceKey,
+      niche, audience: picked?.audience ?? 'general audience', language: ctx.project.language, signals: await trendSignalsFor(niche, ctx.project.language, signal), guidance: ctx.guidance, seed: ctx.sourceKey,
+      brief: ctx.project.brief, avoid: [...new Set(used.map((u) => u.hook))].slice(0, 40),
     }, signal);
-    const ranked = [...value.ideas].sort((a, b) => b.score - a.score);
+    const fresh = value.ideas.filter((x) => !seen.has(normHook(x.hook)));
+    const ranked = [...(fresh.length ? fresh : value.ideas)].sort((a, b) => b.score - a.score);
     return this.result({ ideas: ranked, niche, promptVersion: researchPrompt.version }, calls, async (tx) => {
+      if (await tx.contentIdea.findFirst({ where: { sourceKey: ctx.sourceKey }, select: { id: true } })) return;
+      // The set goes to the project's idea backlog; the top idea is claimed by this run's video (docs/23).
       const v = (await tx.contentIdea.aggregate({ where: { projectId: ctx.project.id }, _max: { setVersion: true } }))._max.setVersion ?? 0;
+      await tx.contentIdea.updateMany({ where: { projectId: ctx.project.id, videoId: ctx.project.videoId }, data: { chosen: false, chosenBy: null, chosenAt: null, videoId: null } });
       await tx.contentIdea.createMany({
         data: ranked.map((idea, k) => ({
           workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, setVersion: v + 1, rank: k + 1, niche,
           hook: idea.hook, angle: idea.angle, format: idea.format, whyNow: idea.whyNow, score: idea.score, source: json(idea.source),
-          chosen: k === 0, chosenBy: k === 0 ? 'auto' : null, chosenAt: k === 0 ? new Date() : null, sourceKey: ctx.sourceKey,
+          chosen: k === 0, chosenBy: k === 0 ? 'auto' : null, chosenAt: k === 0 ? new Date() : null, videoId: k === 0 ? ctx.project.videoId : null, sourceKey: ctx.sourceKey,
         })),
         skipDuplicates: true,
       });
@@ -155,13 +168,13 @@ export class ContentProcessor {
   private async script(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const language = ctx.project.language as 'en' | 'hi';
     const targetMs = (ctx.runOptions.targetSeconds ?? ctx.project.targetSeconds) * 1000;
-    // Input: a topic given for this run wins; else the chosen idea from the project's latest research; else the
-    // project topic; else its title.
-    const latest = ctx.runOptions.topic ? null : await this.prisma.contentIdea.findFirst({ where: { projectId: ctx.project.id }, orderBy: { setVersion: 'desc' }, select: { setVersion: true } });
-    const idea = latest ? await this.prisma.contentIdea.findFirst({ where: { projectId: ctx.project.id, setVersion: latest.setVersion, chosen: true } }) : null;
+    // Input: a topic given for this run wins; else the idea this video uses (from the project's idea backlog); else
+    // the video/project topic; else its title.
+    const idea = ctx.runOptions.topic ? null : await this.prisma.contentIdea.findFirst({ where: { projectId: ctx.project.id, videoId: ctx.project.videoId, chosen: true }, orderBy: [{ setVersion: 'desc' }, { chosenAt: 'desc' }] });
     const topic = ctx.runOptions.topic ?? idea?.hook ?? ctx.project.topic ?? ctx.project.title;
     const { value, calls } = await this.structured(ctx, scriptPrompt, {
       topic, angle: idea?.angle ?? null, niche: idea?.niche ?? null, targetMs, language, tone: ctx.brand.tone, bannedWords: ctx.brand.bannedWords, guidance: ctx.guidance, seed: ctx.sourceKey,
+      brief: ctx.project.brief,
     }, signal);
     const narration = value.scenes.map((s) => s.text).join(' ');
     const estDurationMs = estimateSpeechMs(narration, language);
@@ -179,10 +192,10 @@ export class ContentProcessor {
       { ...value, scriptId: id, language, estDurationMs, targetMs, withinTarget, hookMs, bannedFound, ideaId: idea?.id ?? null, promptVersion: scriptPrompt.version },
       callsWithWarnings,
       async (tx) => {
-        const v = (await tx.script.aggregate({ where: { projectId: ctx.project.id, language }, _max: { version: true } }))._max.version ?? 0;
+        const v = (await tx.script.aggregate({ where: { videoId: ctx.project.videoId, language }, _max: { version: true } }))._max.version ?? 0;
         await tx.script.createMany({
           data: [{
-            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, version: v + 1, language, title: value.title, hook: value.hook,
+            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, version: v + 1, language, title: value.title, hook: value.hook,
             body: value.body, cta: value.cta, scenes: json(value.scenes), estDurationMs, targetMs, source: 'generated', bannedFound,
             promptVersion: scriptPrompt.version, providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
           }],
@@ -193,8 +206,8 @@ export class ContentProcessor {
   }
 
   private async latestScript(ctx: Ctx) {
-    const s = await this.prisma.script.findFirst({ where: { projectId: ctx.project.id, language: ctx.project.language }, orderBy: { version: 'desc' } });
-    if (!s) throw BadOutputError('There is no script for this project yet. Run or write the script first.');
+    const s = await this.prisma.script.findFirst({ where: { videoId: ctx.project.videoId, language: ctx.project.language }, orderBy: { version: 'desc' } });
+    if (!s) throw BadOutputError('There is no script for this video yet. Run or write the script first.');
     return s;
   }
 
@@ -214,10 +227,10 @@ export class ContentProcessor {
       calls,
       async (tx) => {
         if (await tx.storyboard.findUnique({ where: { sourceKey: ctx.sourceKey } })) return;
-        const v = (await tx.storyboard.aggregate({ where: { projectId: ctx.project.id }, _max: { version: true } }))._max.version ?? 0;
+        const v = (await tx.storyboard.aggregate({ where: { videoId: ctx.project.videoId }, _max: { version: true } }))._max.version ?? 0;
         await tx.storyboard.create({
           data: {
-            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, scriptId: script.id, version: v + 1, style: value.style,
+            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, scriptId: script.id, version: v + 1, style: value.style,
             character: value.character ? json(value.character) : Prisma.DbNull, source: 'generated', providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
             scenes: { create: cards.map((c) => ({ workspaceId: ctx.project.workspaceId, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt, camera: c.camera, movement: c.movement, transition: c.transition, hasCharacter: c.hasCharacter, videoModeOverride: c.videoModeOverride })) },
           },
@@ -236,12 +249,12 @@ export class ContentProcessor {
 
     const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: 'Voice generation' }, 'speech', { kind: 'speech', text, voice, speed, language }, signal);
     const audio = await this.media.put({
-      workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, kind: 'audio', body: tts.data.wav, mime: 'audio/wav',
+      workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'audio', body: tts.data.wav, mime: 'audio/wav',
       durationMs: tts.data.durationMs, providerId: tts.providerId, licence: 'Apache 2.0 (Kokoro-82M)', idempotencyKey: `${ctx.sourceKey}:audio`,
     });
     const align = await this.gateway.call<{ words: { w: string; s: number; e: number }[] }>({ ...ctx.scope, label: 'Voice word timings' }, 'transcribe', { kind: 'transcribe', wav: tts.data.wav, text, language, durationMs: tts.data.durationMs }, signal);
     const timings = await this.media.put({
-      workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, kind: 'timings', body: Buffer.from(JSON.stringify({ words: align.data.words })), mime: 'application/json',
+      workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'timings', body: Buffer.from(JSON.stringify({ words: align.data.words })), mime: 'application/json',
       providerId: align.providerId, idempotencyKey: `${ctx.sourceKey}:timings`,
     });
     const calls = [strip(tts), strip(align)];
@@ -250,10 +263,10 @@ export class ContentProcessor {
       { voiceTrackId: id, scriptId: script.id, scriptVersion: script.version, voice, speed, language, durationMs: tts.data.durationMs, words: align.data.words.length, audioAssetId: audio.id, timingsAssetId: timings.id, provider: tts.providerId, aligner: align.providerId, simulated: tts.simulated },
       calls,
       async (tx) => {
-        const v = (await tx.voiceTrack.aggregate({ where: { projectId: ctx.project.id }, _max: { version: true } }))._max.version ?? 0;
+        const v = (await tx.voiceTrack.aggregate({ where: { videoId: ctx.project.videoId }, _max: { version: true } }))._max.version ?? 0;
         await tx.voiceTrack.createMany({
           data: [{
-            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, scriptId: script.id, version: v + 1, voice, speed, language,
+            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, scriptId: script.id, version: v + 1, voice, speed, language,
             providerId: tts.providerId, alignerId: align.providerId, simulated: tts.simulated, audioAssetId: audio.id, timingsAssetId: timings.id, durationMs: tts.data.durationMs, sourceKey: ctx.sourceKey,
           }],
           skipDuplicates: true,

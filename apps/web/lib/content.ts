@@ -12,6 +12,7 @@ import {
   type StoryboardView, type VideoView, type VoiceView,
 } from './api';
 import { useLive } from './live';
+import { useScope } from './video-scope';
 
 export const CONTENT_NODES = ['niche', 'research', 'script', 'story', 'voice', 'video'] as const;
 export type ContentNode = (typeof CONTENT_NODES)[number];
@@ -21,6 +22,8 @@ const ACTIVE = ['running', 'paused', 'waiting'];
 export const BUSY_STEP = ['running', 'queued', 'failed_retryable'];
 
 // ───────── query keys ─────────
+// `p` is the scope id (lib/video-scope sidOf): the project id on project routes, `v:<videoId>` on video routes;
+// niches stay per project. ck.all(scope) refreshes everything of one scope.
 export const ck = {
   all: (p: string) => ['content', p],
   niches: (p: string, v?: number | null) => ['content', p, 'niches', v ?? 'latest'],
@@ -44,47 +47,68 @@ export function useNiches(projectId: string, version?: number | null) {
     placeholderData: (prev) => prev, // switching versions keeps the old set on screen until the new one arrives
   });
 }
-export const useIdeas = (projectId: string) =>
-  useQuery({ queryKey: ck.ideas(projectId), queryFn: () => getOrNull<IdeasView>(`/projects/${projectId}/ideas`) });
+export const useIdeas = (projectId: string) => {
+  const s = useScope(projectId);
+  return useQuery({ queryKey: ck.ideas(s.sid), queryFn: () => getOrNull<IdeasView>(`${s.api}/ideas`) });
+};
 
 const EMPTY_SCRIPTS: ScriptsView = { current: null, versions: [] };
-export const useScripts = (projectId: string, lang: string) =>
-  useQuery({
-    queryKey: ck.scripts(projectId, lang),
-    queryFn: async () => (await getOrNull<ScriptsView>(`/projects/${projectId}/scripts?language=${lang}`)) ?? EMPTY_SCRIPTS,
+export const useScripts = (projectId: string, lang: string) => {
+  const s = useScope(projectId);
+  return useQuery({
+    queryKey: ck.scripts(s.sid, lang),
+    queryFn: async () => (await getOrNull<ScriptsView>(`${s.api}/scripts?language=${lang}`)) ?? EMPTY_SCRIPTS,
   });
+};
 /** A saved script version never changes, so it is cached for good. */
-export const useScriptVersion = (projectId: string, lang: string, version: number | null) =>
-  useQuery({
-    queryKey: ck.scriptVersion(projectId, lang, version ?? 0),
+export const useScriptVersion = (projectId: string, lang: string, version: number | null) => {
+  const s = useScope(projectId);
+  return useQuery({
+    queryKey: ck.scriptVersion(s.sid, lang, version ?? 0),
     enabled: !!version,
     staleTime: Infinity,
-    queryFn: async () => (await api<ScriptView>(`/projects/${projectId}/scripts/${version}?language=${lang}`)).data,
+    queryFn: async () => (await api<ScriptView>(`${s.api}/scripts/${version}?language=${lang}`)).data,
   });
-export const useStoryboard = (projectId: string) =>
-  useQuery({ queryKey: ck.storyboard(projectId), queryFn: () => getOrNull<StoryboardView>(`/projects/${projectId}/storyboard`) });
-export const useVoiceTrack = (projectId: string) =>
-  useQuery({ queryKey: ck.voice(projectId), queryFn: () => getOrNull<VoiceView>(`/projects/${projectId}/voice`) });
+};
+export const useStoryboard = (projectId: string) => {
+  const s = useScope(projectId);
+  return useQuery({ queryKey: ck.storyboard(s.sid), queryFn: () => getOrNull<StoryboardView>(`${s.api}/storyboard`) });
+};
+export const useVoiceTrack = (projectId: string) => {
+  const s = useScope(projectId);
+  return useQuery({ queryKey: ck.voice(s.sid), queryFn: () => getOrNull<VoiceView>(`${s.api}/voice`) });
+};
 /**
  * The Video Studio view (scenes, Motion versions, final render, QC). Live events refresh it through ck.all;
  * while its run is active it also polls, so a missed event cannot leave it stale.
  */
-export const useVideo = (projectId: string) =>
-  useQuery({
-    queryKey: ck.video(projectId),
-    queryFn: () => getOrNull<VideoView>(`/projects/${projectId}/video`),
+export const useVideo = (projectId: string) => {
+  const s = useScope(projectId);
+  return useQuery({
+    queryKey: ck.video(s.sid),
+    queryFn: () => getOrNull<VideoView>(s.videoId ? `${s.api}/studio` : `${s.api}/video`),
     refetchInterval: (q) => (q.state.data?.runStatus && ['running', 'waiting'].includes(q.state.data.runStatus) ? 15_000 : false),
   });
+};
 
-/** Same key and shape as the project page, so both share one cache entry. */
-export const useProjectRuns = (projectId: string) =>
+/** The Video Studio view of a run's own video (docs/23); the same cache entry as that video's Video Studio. */
+export const useRunVideo = (run: Pick<Run, 'projectId' | 'videoId'>) =>
   useQuery({
-    queryKey: ['runs', 'project', projectId],
+    queryKey: ck.video(run.videoId ? `v:${run.videoId}` : run.projectId),
+    queryFn: () => getOrNull<VideoView>(run.videoId ? `/videos/${run.videoId}/studio` : `/projects/${run.projectId}/video`),
+  });
+
+/** Same key and shape as the project page, so both share one cache entry. On a video route: that video's runs. */
+export const useProjectRuns = (projectId: string) => {
+  const s = useScope(projectId);
+  return useQuery({
+    queryKey: ['runs', 'project', s.sid],
     queryFn: async () =>
-      (await api<{ items: RunSummary[] }>(`/projects/${projectId}/runs`)).data.items
+      (await api<{ items: RunSummary[] }>(`${s.api}/runs`)).data.items
         .slice()
         .sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
   });
+};
 
 /** Same key and shape as the Automation Studio. */
 export const useRun = (runId: string | null | undefined) =>
@@ -132,13 +156,14 @@ export function regenerateState(run: Run | undefined, node: ContentNode | 'image
 /** POST /runs/:id/steps/:node/commands { command: 'regenerate', guidance }. */
 export function useRegenerate(projectId: string, run: Run | undefined, node: ContentNode) {
   const qc = useQueryClient();
+  const { sid } = useScope(projectId);
   return useMutation({
     mutationFn: async (guidance: string) =>
       (await api<Run>(`/runs/${run!.id}/steps/${node}/commands`, { method: 'POST', body: { command: 'regenerate', ...(guidance.trim() ? { guidance: guidance.trim() } : {}) } })).data,
     onSuccess: (r) => {
       qc.setQueryData(['run', r.id], r);
       qc.invalidateQueries({ queryKey: ['runs'] });
-      qc.invalidateQueries({ queryKey: ck.all(projectId) });
+      qc.invalidateQueries({ queryKey: ck.all(sid) });
     },
   });
 }
@@ -150,6 +175,7 @@ export interface StepCommand { runId: string; node: VisualNode; command: 'retry'
 /** POST /runs/:id/steps/:node/commands for one scene (or the whole step): retry a failed scene, regenerate one, re-render, re-check. */
 export function useStepCommand(projectId: string) {
   const qc = useQueryClient();
+  const { sid } = useScope(projectId);
   return useMutation({
     mutationFn: async (c: StepCommand) =>
       (await api<Run>(`/runs/${c.runId}/steps/${c.node}/commands`, {
@@ -159,33 +185,36 @@ export function useStepCommand(projectId: string) {
     onSuccess: (r) => {
       qc.setQueryData(['run', r.id], r);
       qc.invalidateQueries({ queryKey: ['runs'] });
-      qc.invalidateQueries({ queryKey: ck.all(projectId) });
+      qc.invalidateQueries({ queryKey: ck.all(sid) });
     },
   });
 }
 
-/** PUT /projects/:id/video-mode. Optimistic, so the mode picker and the estimate switch instantly. */
+/** PUT /projects/:id/video-mode (on a video route: that video's own mode, PUT /videos/:videoId/video-mode). Optimistic, so the mode picker and the estimate switch instantly. */
 export function useSetVideoMode(projectId: string) {
   const qc = useQueryClient();
+  const s = useScope(projectId);
   return useMutation({
-    mutationFn: async (videoMode: VideoMode) => (await api<{ videoMode: VideoMode }>(`/projects/${projectId}/video-mode`, { method: 'PUT', body: { videoMode } })).data,
+    mutationFn: async (videoMode: VideoMode) => (await api<{ videoMode: VideoMode }>(`${s.api}/video-mode`, { method: 'PUT', body: { videoMode } })).data,
     onMutate: async (videoMode) => {
       // Show the new mode in the same tick as the click (no await before the cache write), then stop stale refetches.
-      const prev = qc.getQueryData<ApiResult<Project>>(['project', projectId]);
+      // On a video route only that video changes, so the project's default is left alone.
+      const prev = s.videoId ? undefined : qc.getQueryData<ApiResult<Project>>(['project', projectId]);
       if (prev) qc.setQueryData<ApiResult<Project>>(['project', projectId], { ...prev, data: { ...prev.data, videoMode } });
-      const prevVideo = qc.getQueryData<VideoView | null>(ck.video(projectId));
-      if (prevVideo) qc.setQueryData<VideoView>(ck.video(projectId), { ...prevVideo, videoMode });
-      await Promise.all([qc.cancelQueries({ queryKey: ['project', projectId] }, { revert: false }), qc.cancelQueries({ queryKey: ck.video(projectId) }, { revert: false })]);
+      const prevVideo = qc.getQueryData<VideoView | null>(ck.video(s.sid));
+      if (prevVideo) qc.setQueryData<VideoView>(ck.video(s.sid), { ...prevVideo, videoMode });
+      await Promise.all([qc.cancelQueries({ queryKey: ['project', projectId] }, { revert: false }), qc.cancelQueries({ queryKey: ck.video(s.sid) }, { revert: false })]);
       return { prev, prevVideo };
     },
     onError: (_e, _v, ctx) => {
       if (ctx?.prev) qc.setQueryData(['project', projectId], ctx.prev);
-      if (ctx?.prevVideo) qc.setQueryData(ck.video(projectId), ctx.prevVideo);
+      if (ctx?.prevVideo) qc.setQueryData(ck.video(s.sid), ctx.prevVideo);
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['project', projectId] });
       qc.invalidateQueries({ queryKey: ['projects'] });
-      qc.invalidateQueries({ queryKey: ck.video(projectId) });
+      qc.invalidateQueries({ queryKey: ['videos', projectId] });
+      qc.invalidateQueries({ queryKey: ck.video(s.sid) });
     },
   });
 }
@@ -196,13 +225,14 @@ export function useSetVideoMode(projectId: string) {
  */
 export function useModeEstimates(opts: { projectId: string; templateKey: string; nodes?: string[]; enabled?: boolean }) {
   const nodes = opts.templateKey === 'custom' ? (opts.nodes ?? []).join(',') : '';
+  const { sid } = useScope(opts.projectId);
   const results = useQueries({
     queries: VIDEO_MODES.map((m) => ({
-      queryKey: ['estimate', 'mode', opts.projectId, opts.templateKey, nodes, m],
+      queryKey: ['estimate', 'mode', sid, opts.templateKey, nodes, m],
       enabled: opts.enabled !== false && (opts.templateKey !== 'custom' || !!nodes),
       staleTime: 60_000,
       queryFn: async () =>
-        (await api<RunEstimate>(`/runs/estimate?templateKey=${opts.templateKey}${nodes ? `&nodes=${nodes}` : ''}&projectId=${opts.projectId}&videoMode=${m}`)).data,
+        (await api<RunEstimate>(`/runs/estimate?templateKey=${opts.templateKey}${nodes ? `&nodes=${nodes}` : ''}&projectId=${opts.projectId}${sid.startsWith('v:') ? `&videoId=${sid.slice(2)}` : ''}&videoMode=${m}`)).data,
     })),
   });
   const out = {} as Record<VideoMode, RunEstimate | undefined>;
@@ -236,12 +266,13 @@ function videoStatus(q: { isLoading: boolean; error: unknown; data?: VideoView |
  * refreshes the content; otherwise we only watch for a new run starting (run.status reaches the workspace room).
  */
 export function useContentLive(projectId: string) {
+  const { sid } = useScope(projectId);
   const runs = useProjectRuns(projectId);
   const latest = runs.data?.[0];
   const active = !!latest && ACTIVE.includes(latest.status);
   const keys: unknown[][] = active
-    ? [ck.all(projectId), ['runs', 'project', projectId], ['run', latest!.id]]
-    : [['runs', 'project', projectId]];
+    ? [ck.all(sid), ['runs', 'project', sid], ['run', latest!.id], ['videos', projectId]]
+    : [['runs', 'project', sid], ['videos', projectId]];
   const connected = useLive(active ? `run:${latest!.id}` : `project:${projectId}`, keys);
   return { connected, active, latest };
 }

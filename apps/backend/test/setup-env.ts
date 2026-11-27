@@ -34,5 +34,6 @@ Object.assign(process.env, {
   PUBLISH_LEASE_MS: '1500', // a 'crashed' worker's post is recovered quickly (CH-09)
   PUBLISH_POLL_MS: '100',
   PUBLISH_BACKOFF_MS: '200',
+  SCHEDULE_TICK_MS: '3600000', // docs/23: the planner runs only when a test calls tick(now) with its own clock
   LOCAL_VOICE: 'sim', // instant voice engines (the real Kokoro/Whisper path is covered by scripts/voice-smoke.mjs)
 });

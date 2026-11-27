@@ -11,12 +11,14 @@ import { Icon } from '../../../../../../components/icons';
 import { Badge, Button, Card, ErrorBanner, PageHeader, Select } from '../../../../../../components/ui';
 import { api, type IdeasView, type IdeaView } from '../../../../../../lib/api';
 import { ck, fmtWhen, scriptLangOf, useIdeas, useProject, useRunFor, useScripts, useSimulation } from '../../../../../../lib/content';
+import { useScope } from '../../../../../../lib/video-scope';
 
 const SOURCE_LABEL = { youtube: 'YouTube search', google_trends: 'Google Trends', none: 'No trend source' } as const;
 const SORTS = [{ id: 'rank', label: 'Rank' }, { id: 'score', label: 'Score' }] as const;
 
 export default function ContentResearch() {
   const { id } = useParams<{ id: string }>();
+  const scope = useScope(id);
   const qc = useQueryClient();
   const ideas = useIdeas(id);
   const v = ideas.data;
@@ -31,11 +33,11 @@ export default function ContentResearch() {
   const [switched, setSwitched] = useState<string | null>(null);
 
   const choose = useMutation({
-    mutationFn: async (idea: IdeaView) => (await api<IdeasView>(`/projects/${id}/ideas/${idea.id}/choose`, { method: 'POST' })).data,
+    mutationFn: async (idea: IdeaView) => (await api<IdeasView>(`${scope.api}/ideas/${idea.id}/choose`, { method: 'POST' })).data,
     onSuccess: (d, idea) => {
       const before = v?.items.find((x) => x.chosen)?.id;
-      qc.setQueryData(ck.ideas(id), d);
-      qc.invalidateQueries({ queryKey: ck.all(id) });
+      qc.setQueryData(ck.ideas(scope.sid), d);
+      qc.invalidateQueries({ queryKey: ck.all(scope.sid) });
       if (before !== idea.id && scripts.data?.current) setSwitched(idea.hook);
     },
   });
@@ -51,7 +53,7 @@ export default function ContentResearch() {
       subtitle={v?.niche ? `Ten video ideas for “${v.niche}”, ranked by predicted performance.` : 'Ten video ideas for the chosen niche or topic, ranked by predicted performance.'}
       actions={v ? (
         <div className="flex flex-wrap gap-2">
-          <Link href={`/projects/${id}/niche`}><Button variant="ghost"><Icon name="compass" className="h-3.5 w-3.5" />Change niche</Button></Link>
+          <Link href={scope.href('niche')}><Button variant="ghost"><Icon name="compass" className="h-3.5 w-3.5" />Change niche</Button></Link>
           <RegenerateButton projectId={id} node="research" run={run} label="Regenerate with guidance" what="the ideas" examples="e.g. More myth-busting ideas; aim at first-time founders." />
         </div>
       ) : undefined}
@@ -94,7 +96,7 @@ export default function ContentResearch() {
           </Note>
         )}
         {chosen && (
-          <Note tone="ok" icon="check" label="Idea in use" action={<Link href={`/projects/${id}/script`}><Button variant="secondary">Open in Script Studio<Icon name="chevron" className="h-3.5 w-3.5" /></Button></Link>}>
+          <Note tone="ok" icon="check" label="Idea in use" action={<Link href={scope.href('script')}><Button variant="secondary">Open in Script Studio<Icon name="chevron" className="h-3.5 w-3.5" /></Button></Link>}>
             Idea {String(chosen.rank).padStart(2, '0')} feeds the script{chosen.chosenBy === 'user' ? ', chosen by you.' : ', chosen automatically as the top-scored idea.'}
           </Note>
         )}

@@ -70,9 +70,11 @@ export interface Me {
 export interface Workspace { id: string; name: string; timezone: string; defaultVideoMode: VideoMode; defaultRunMode: 'all_local' | 'hybrid' | 'all_cloud'; publishGraceMin: number; version: number }
 export interface Client { id: string; name: string; contactEmail: string | null; language: string; timezone: string; defaultPlatforms: Platform[]; archivedAt: string | null; version: number; createdAt: string; _count?: { projects: number } }
 export interface BrandKit { id: string; clientId: string; colors: Record<string, string>; fonts: Record<string, string>; tone: string | null; bannedWords: string[]; defaultVoice: string | null; musicStyle: string | null; version: number }
-export interface Project { id: string; clientId: string; client?: { name: string }; title: string; videoMode: VideoMode; platforms: Platform[]; language: string; publishAt: string | null; status: 'draft' | 'active' | 'archived'; noFreeTiers: boolean; budgetCap: number | null; version: number; createdAt: string; updatedAt: string;
+export interface Project { id: string; clientId: string; client?: { name: string }; title: string; videoMode: VideoMode; platforms: Platform[]; language: string; publishAt: string | null; status: 'draft' | 'active' | 'archived'; noFreeTiers: boolean; budgetCap: number | null; motionWriter?: string | null; stockFootage?: boolean; version: number; createdAt: string; updatedAt: string;
   // Phase 4 (content steps). Optional so a response without them still type-checks.
   topic?: string | null; targetSeconds?: number; voice?: string | null; voiceSpeed?: number;
+  /** docs/23: the brief every video and idea in the project is generated for. */
+  brief?: string | null;
 }
 export interface Member { userId: string; email: string; name: string; role: Role; deactivated: boolean; lastLoginAt: string | null; lastActiveAt?: string | null; joinedAt?: string }
 export interface InviteView { id: string; email: string; name: string | null; role: Role; status: 'pending' | 'expired' | 'accepted' | 'revoked'; expiresAt: string; createdAt: string }
@@ -91,10 +93,13 @@ export interface RunStep {
 }
 export interface Run {
   id: string; projectId: string; projectTitle?: string; templateKey: string; status: RunStatus; gateReason: string | null;
+  /** docs/23: the video this run makes (#seq, display title). */
+  videoId?: string; videoTitle?: string; videoSeq?: number | null;
   costActual: number; startedAt: string; finishedAt: string | null; options: { simulate?: unknown }; steps: RunStep[];
 }
 export interface RunSummary {
   id: string; projectId: string; projectTitle?: string; status: RunStatus; gateReason: string | null; templateKey: string;
+  videoId?: string;
   costActual: number; startedAt: string; finishedAt: string | null; progress: { done: number; total: number }; currentNode: string | null;
 }
 export interface RunEvent { id: string; stepId: string | null; taskId: string | null; type: string; message: string; provider: string | null; costUsd: number | null; latencyMs: number | null; at: string }

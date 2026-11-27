@@ -91,7 +91,7 @@ export const estimateSpeechMs = (text: string, language = 'en') =>
 // ───────────────────────── API views ─────────────────────────
 
 export interface NichesView { id: string; version: number; runId: string | null; items: NicheItem[]; selectedIndex: number | null; guidance: string | null; providerId: string | null; createdAt: string; versions: number }
-export interface IdeaView extends Idea { id: string; rank: number; chosen: boolean; chosenBy: 'auto' | 'user' | null }
+export interface IdeaView extends Idea { id: string; rank: number; chosen: boolean; chosenBy: 'auto' | 'user' | null; /** docs/23: the video that used this idea (ideas are a project-level backlog). */ usedByVideoId?: string | null }
 export interface IdeasView { setVersion: number; runId: string | null; niche: string | null; items: IdeaView[]; createdAt: string }
 export interface ScriptView extends ScriptBody {
   id: string; version: number; language: string; source: 'generated' | 'edited' | 'restored'; basedOnVersion: number | null;
@@ -100,10 +100,16 @@ export interface ScriptView extends ScriptBody {
 }
 export interface ScriptVersionSummary { id: string; version: number; language: string; source: ScriptView['source']; estDurationMs: number; createdAt: string; createdBy: string | null }
 export interface ScriptsView { current: ScriptView | null; versions: ScriptVersionSummary[] }
-export interface SceneView extends StoryScene { id: string; narration: string; caption: string }
+export interface SceneView extends StoryScene {
+  id: string; narration: string; caption: string;
+  /** FR-MED-03: a Media Library picture or clip used instead of generating this scene's visual. */
+  asset: { id: string; url: string; kind: 'image' | 'video' } | null;
+}
 export interface StoryboardView {
   id: string; version: number; scriptId: string; scriptVersion: number; stale: boolean; style: string;
   character: { description: string } | null; totalMs: number; scriptMs: number; scenes: SceneView[]; createdAt: string; versions: number;
+  /** FR-SB-03: the character reference image every character scene uses (made by the first Image step that needs it). */
+  characterRef?: { id: string; url: string } | null;
 }
 export interface WordTiming { w: string; s: number; e: number } // seconds
 export interface VoiceView {
@@ -135,6 +141,8 @@ export const PatchSceneBody = z
     transition: StoryScene.shape.transition.optional(),
     hasCharacter: z.boolean().optional(),
     videoModeOverride: StoryScene.shape.videoModeOverride.optional(),
+    /** FR-MED-03: use a Media Library asset for this scene; null = generate again. */
+    assetId: z.string().uuid().nullable().optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, 'Nothing to change');

@@ -5,13 +5,13 @@ import { AiController } from './internal/ai.controller';
 import { BudgetService } from './internal/budget.service';
 import { shutdownVoiceEngines } from './internal/engines/voice';
 import { AiGatewayService } from './internal/gateway.service';
-import { BreakerService, KeysService, QuotaService, RoutesService, SimulationService } from './internal/state.services';
+import { BreakerService, KeysService, OverridesService, QuotaService, RoutesService, SimulationService } from './internal/state.services';
 
 /** Phase 3: the Provider Router, keys, routes, breakers, quotas and budgets (docs/07 §7). Simulated until real keys. */
 @Module({
   imports: [AuditModule, RenderModule],
   controllers: [AiController],
-  providers: [AiGatewayService, BudgetService, KeysService, RoutesService, BreakerService, QuotaService, SimulationService],
+  providers: [AiGatewayService, BudgetService, KeysService, RoutesService, BreakerService, QuotaService, SimulationService, OverridesService],
   exports: [AiGatewayService, BudgetService, BreakerService],
 })
 export class AiGatewayModule implements OnModuleDestroy {

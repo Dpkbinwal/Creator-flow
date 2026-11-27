@@ -16,6 +16,7 @@ import { api, ApiError, type BrandKit, type ScriptView } from '../../../../../..
 import {
   ck, countWords, fmtClock, fmtSec, fmtWhen, scriptLangOf, useProject, useRunFor, useScripts, useSimulation, useUnsavedGuard, type ScriptLang,
 } from '../../../../../../lib/content';
+import { useScope } from '../../../../../../lib/video-scope';
 
 const HOOK_MAX_MS = 3000;
 const toDraft = (s: ScriptView): ScriptDraft => ({
@@ -37,6 +38,7 @@ const CANDIDATES: Spoken[] = [
 
 export default function ScriptStudio() {
   const { id } = useParams<{ id: string }>();
+  const scope = useScope(id);
   const qc = useQueryClient();
   const project = useProject(id);
   const p = project.data?.data;
@@ -104,16 +106,16 @@ export default function ScriptStudio() {
     setBase(v);
     setDraft(toDraft(v));
     setFlash(msg);
-    qc.invalidateQueries({ queryKey: ck.scripts(id, lang) });
-    qc.invalidateQueries({ queryKey: ck.storyboard(id) });
-    qc.invalidateQueries({ queryKey: ck.voice(id) });
+    qc.invalidateQueries({ queryKey: ck.scripts(scope.sid, lang) });
+    qc.invalidateQueries({ queryKey: ck.storyboard(scope.sid) });
+    qc.invalidateQueries({ queryKey: ck.voice(scope.sid) });
   };
   const save = useMutation({
-    mutationFn: async () => (await api<ScriptView>(`/projects/${id}/scripts`, { method: 'POST', body: { language: lang, basedOnVersion: base!.version, ...draft! } })).data,
+    mutationFn: async () => (await api<ScriptView>(`${scope.api}/scripts`, { method: 'POST', body: { language: lang, basedOnVersion: base!.version, ...draft! } })).data,
     onSuccess: (v) => afterWrite(v, `Saved as version ${v.version}.`),
   });
   const restore = useMutation({
-    mutationFn: async (version: number) => (await api<ScriptView>(`/projects/${id}/scripts/${version}/restore`, { method: 'POST', body: { language: lang } })).data,
+    mutationFn: async (version: number) => (await api<ScriptView>(`${scope.api}/scripts/${version}/restore`, { method: 'POST', body: { language: lang } })).data,
     onSuccess: (v, from) => afterWrite(v, `Restored version ${from} as version ${v.version}.`),
   });
   const conflict = save.error instanceof ApiError && save.error.status === 412;
@@ -184,7 +186,7 @@ export default function ScriptStudio() {
             </p>
             <div className="mt-4 flex justify-center gap-2">
               <Button variant="secondary" onClick={() => switchLang(scriptLangOf(p))}>Back to {LANG_LABEL[scriptLangOf(p)]}</Button>
-              <Link href={`/projects/${id}`}><Button variant="ghost">Project settings</Button></Link>
+              <Link href={scope.href()}><Button variant="ghost">{scope.videoId ? 'Video settings' : 'Project settings'}</Button></Link>
             </div>
           </Card>
         ) : (

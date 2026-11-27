@@ -10,6 +10,7 @@ import {
   BUSY_STEP, fmtClock, regenerateState, useContentStatus, useProjectRuns, useRegenerate, type ContentNode, type ContentState, type NodeStatus,
 } from '../lib/content';
 import { usePosts } from '../lib/publishing';
+import { useScope } from '../lib/video-scope';
 import { Icon, type IconName } from './icons';
 import { Button, Card, ErrorBanner, Textarea } from './ui';
 
@@ -45,11 +46,12 @@ export function StateDot({ state }: { state: ContentState }) {
 export function ContentTabs({ projectId }: { projectId: string }) {
   const path = usePathname();
   const status = useContentStatus(projectId);
+  const scope = useScope(projectId);
   return (
     <nav aria-label="Project content" className="relative -mx-1 overflow-x-auto px-1 [scrollbar-width:none]"> {/* relative: contains the sr-only (absolute) labels so they cannot widen the page */}
       <ul className="flex min-w-max gap-1 border-b border-line">
         {CONTENT_PAGES.map((p) => {
-          const href = `/projects/${projectId}/${p.slug}`;
+          const href = scope.href(p.slug);
           const on = path === href;
           const s = status[p.node];
           return (
@@ -71,7 +73,7 @@ export function ContentTabs({ projectId }: { projectId: string }) {
             </li>
           );
         })}
-        <PublishTab projectId={projectId} on={path === `/projects/${projectId}/publish`} />
+        <PublishTab projectId={projectId} on={path === scope.href('publish')} />
       </ul>
     </nav>
   );
@@ -79,7 +81,8 @@ export function ContentTabs({ projectId }: { projectId: string }) {
 
 /** Publish (Phase 7) comes after Video: its dot says whether the project's posts are out, on their way or need someone. */
 function PublishTab({ projectId, on }: { projectId: string; on: boolean }) {
-  const posts = usePosts({ projectId });
+  const scope = useScope(projectId);
+  const posts = usePosts(scope.videoId ? { videoId: scope.videoId } : { projectId });
   const ps = (posts.data ?? []).filter((p) => p.status !== 'cancelled');
   const published = ps.filter((p) => p.status === 'published').length;
   const s: NodeStatus = posts.isLoading ? { state: 'loading', note: 'Loading' }
@@ -93,7 +96,7 @@ function PublishTab({ projectId, on }: { projectId: string; on: boolean }) {
   return (
     <li>
       <Link
-        href={`/projects/${projectId}/publish`}
+        href={scope.href('publish')}
         aria-current={on ? 'page' : undefined}
         title={`Publish: ${s.note}`}
         className={cx(
@@ -113,13 +116,14 @@ function PublishTab({ projectId, on }: { projectId: string; on: boolean }) {
 /** The same five steps as cards, for the project page. */
 export function ContentOverview({ projectId }: { projectId: string }) {
   const status = useContentStatus(projectId);
+  const scope = useScope(projectId);
   return (
     <ul className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 sm:grid-cols-3 lg:grid-cols-6" aria-label="Project content">
       {CONTENT_PAGES.map((p) => {
         const s = status[p.node];
         return (
           <li key={p.node}>
-            <Link href={`/projects/${projectId}/${p.slug}`} className="flex h-full flex-col gap-1 rounded-card border border-line bg-surface px-3.5 py-3 hover:bg-surface-2">
+            <Link href={scope.href(p.slug)} className="flex h-full flex-col gap-1 rounded-card border border-line bg-surface px-3.5 py-3 hover:bg-surface-2">
               <span className="flex items-center gap-2 font-medium"><Icon name={p.icon} className="h-4 w-4 text-fg-2" />{p.tab}</span>
               <span className="flex items-center gap-1.5 text-sm text-fg-3"><StateDot state={s.state} />{s.note}</span>
             </Link>
@@ -133,6 +137,7 @@ export function ContentOverview({ projectId }: { projectId: string }) {
 /** Nothing generated yet: say why and point at the run that will make it. */
 export function NotGenerated({ projectId, node, title, body }: { projectId: string; node: ContentNode; title: string; body: string }) {
   const runs = useProjectRuns(projectId);
+  const scope = useScope(projectId);
   const active = runs.data?.find((r) => ['running', 'paused', 'waiting'].includes(r.status));
   return (
     <Card className="flex flex-col items-center px-6 py-12 text-center">
@@ -143,7 +148,7 @@ export function NotGenerated({ projectId, node, title, body }: { projectId: stri
         {active ? (
           <Link href={`/runs/${active.id}`}><Button>Open the active run</Button></Link>
         ) : (
-          <Link href={`/projects/${projectId}/automation`}><Button>Start a run</Button></Link>
+          <Link href={scope.href('automation')}><Button>Start a run</Button></Link>
         )}
       </div>
       {active && <p className="mt-3 text-sm text-fg-3">A run is in progress. This page fills in on its own when the step finishes.</p>}

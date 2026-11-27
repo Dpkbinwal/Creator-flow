@@ -6,6 +6,7 @@ import { config, runsWorker } from '../../../platform/config';
 import { sha256 } from '../../../platform/crypto';
 import { logger } from '../../../platform/logger';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
+import { runVideo } from '../../../platform/videos';
 import { bullRedis, channel, QueueService, type QueueName } from '../../../platform/queues';
 import { AiBudget, AiGateway, GateRequired, isProvidersExhausted } from '../../ai-gateway/public';
 import { ContentProcessor } from '../../content/public';
@@ -263,8 +264,8 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
 
   private async context(runId: string) {
     const run = await this.prisma.workflowRun.findUnique({ where: { id: runId } });
-    const project = run ? await this.prisma.project.findUnique({ where: { id: run.projectId } }) : null;
-    return { platforms: project?.platforms ?? [] };
+    // docs/23: the video's platforms (its own, else the project's).
+    return { platforms: run ? (await runVideo(this.prisma, run)).settings.platforms : [] };
   }
 
   // ───────────────────────── outbox relay (docs/07 §3) ─────────────────────────

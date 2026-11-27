@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
-  LimitOverrides, PAST_DUE_GRACE_DAYS, PLANS, SELF_SERVE_PLANS, TRIAL_PLAN,
+  LimitOverrides, MAX_VIDEOS_PER_CLIENT_PER_DAY, PAST_DUE_GRACE_DAYS, PLANS, SELF_SERVE_PLANS, TRIAL_PLAN,
   type EffectiveLimits, type LimitResource, type LimitsView, type PlanDef, type PlanId, type PlanLimitDetails,
 } from '@cf/shared';
 import { Errors } from '../../../platform/errors';
@@ -12,7 +12,9 @@ const KEY: Record<LimitResource, 'videos' | 'clients' | 'socialAccounts' | 'seat
 const NOUN: Record<LimitResource, string> = { video: 'videos this period', client: 'clients', social_account: 'connected social accounts', seat: 'team seats' };
 
 export interface AssertOptions {
-  /** video: a project that already produced a video this period does not use up another one (re-renders, edits). */
+  /** video: a video already rendered this period does not use up another one (re-renders, edits). */
+  videoId?: string;
+  /** Kept for callers that only know the project: its newest video. */
   projectId?: string;
   /** seat: re-inviting this email replaces its pending invite, so it is not an extra seat. */
   email?: string;
@@ -54,6 +56,7 @@ export class EntitlementsService {
     return {
       planId: plan.id, videos: pick('videos'), clients: pick('clients'), socialAccounts: pick('socialAccounts'), seats: pick('seats'),
       maxConcurrentRuns: o.maxConcurrentRuns ?? plan.maxConcurrentRuns,
+      videosPerClientPerDay: Math.min(MAX_VIDEOS_PER_CLIENT_PER_DAY, o.videosPerClientPerDay ?? plan.videosPerClientPerDay),
       overridden: Object.keys(o) as (keyof LimitOverrides)[],
     };
   }
@@ -74,7 +77,7 @@ export class EntitlementsService {
         if (period) ({ start, end } = period);
         else { const s = await this.state(ws); start = s.periodStart; end = s.periodEnd; }
         const r = await this.prisma.$queryRaw<{ n: number }[]>`
-          SELECT count(DISTINCT project_id)::int AS n FROM media_versions
+          SELECT count(DISTINCT video_id)::int AS n FROM media_versions
           WHERE workspace_id = ${ws}::uuid AND created_at >= ${start} AND created_at < ${end}`;
         return r[0]?.n ?? 0;
       }
@@ -124,9 +127,11 @@ export class EntitlementsService {
 
     const limit = lim[KEY[resource]];
     if (limit === null) return;
-    if (resource === 'video' && opts.projectId) {
-      const again = await this.prisma.mediaVersion.findFirst({ where: { workspaceId, projectId: opts.projectId, createdAt: { gte: s.periodStart, lt: s.periodEnd } }, select: { id: true } });
-      if (again) return; // this project's video is already counted this period
+    // docs/23 / ADR-013: charged per video — one video counts once a period however often it is re-rendered.
+    const videoId = opts.videoId ?? (opts.projectId ? (await this.prisma.video.findFirst({ where: { projectId: opts.projectId }, orderBy: { seq: 'desc' }, select: { id: true } }))?.id : undefined);
+    if (resource === 'video' && videoId) {
+      const again = await this.prisma.mediaVersion.findFirst({ where: { workspaceId, videoId, createdAt: { gte: s.periodStart, lt: s.periodEnd } }, select: { id: true } });
+      if (again) return; // this video is already counted this period
     }
     const used = await this.usage(workspaceId, resource, opts, { start: s.periodStart, end: s.periodEnd });
     if (used < limit) return;

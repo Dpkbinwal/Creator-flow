@@ -12,12 +12,14 @@ import { TrackPlayer } from '../../../../../../components/voice';
 import { Badge, Button, Card, ErrorBanner, PageHeader, Textarea } from '../../../../../../components/ui';
 import { api, type VoiceDef, type VoicePreview } from '../../../../../../lib/api';
 import { fmtSec, fmtWhen, scriptLangOf, useProject, useRunFor, useScripts, useUnsavedGuard, useVoiceTrack } from '../../../../../../lib/content';
+import { useScope } from '../../../../../../lib/video-scope';
 
 const LANG_NAME: Record<string, string> = { en: 'English', hi: 'Hindi' };
 const SAMPLE = 'Hi! This is how the narration for your next video will sound.';
 
 export default function VoiceStudio() {
   const { id } = useParams<{ id: string }>();
+  const scope = useScope(id);
   const qc = useQueryClient();
   const project = useProject(id);
   const p = project.data?.data;
@@ -54,7 +56,7 @@ export default function VoiceStudio() {
   }, [list, lang]);
 
   const save = useMutation({
-    mutationFn: async () => (await api<{ voice: string; speed: number }>(`/projects/${id}/voice`, { method: 'PUT', body: { voice: v, speed: sp } })).data,
+    mutationFn: async () => (await api<{ voice: string; speed: number }>(`${scope.api}/voice`, { method: 'PUT', body: { voice: v, speed: sp } })).data,
     // Keep the picked values on screen until the refetched project shows them as saved (no flicker back).
     onSuccess: async () => { await qc.invalidateQueries({ queryKey: ['project', id] }); setVoice(null); setSpeed(null); },
   });
@@ -193,6 +195,7 @@ export default function VoiceStudio() {
 const previewCache = new Map<string, VoicePreview>();
 function Preview({ projectId, voice, speed, initialText, voiceLabel }: { projectId: string; voice: string; speed: number; initialText: string; voiceLabel: string }) {
   const [typed, setText] = useState<string | null>(null);
+  const scope = useScope(projectId);
   const text = typed ?? initialText; // follows the script hook until you type your own sentence
   const [result, setResult] = useState<VoicePreview | null>(null);
   const player = useRef<HTMLAudioElement>(null);
@@ -201,7 +204,7 @@ function Preview({ projectId, voice, speed, initialText, voiceLabel }: { project
     mutationFn: async () => {
       const hit = previewCache.get(key);
       if (hit) return hit;
-      const r = (await api<VoicePreview>(`/projects/${projectId}/voice/preview`, { method: 'POST', body: { voice, speed, text: text.trim() } })).data;
+      const r = (await api<VoicePreview>(`${scope.api}/voice/preview`, { method: 'POST', body: { voice, speed, text: text.trim() } })).data;
       previewCache.set(key, r);
       return r;
     },

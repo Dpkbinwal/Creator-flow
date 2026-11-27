@@ -13,6 +13,7 @@ import {
   timeKey, useAttempts, usePost, usePostAction, usePostsById, zoneAbbr, zoneLabel,
 } from '../lib/publishing';
 import { useProject } from '../lib/content';
+import { videoRoot } from '../lib/video-scope';
 import { Dialog } from './dialog';
 import { PostAnalyticsBlock } from './post-analytics';
 import { Icon } from './icons';
@@ -351,7 +352,7 @@ export function PostDialog({ post: initial, onClose }: { post: PostView | null; 
 
         <dl className="grid grid-cols-[minmax(0,1fr)] gap-x-6 gap-y-2.5 text-sm sm:grid-cols-2">
           <DT k="Client" v={p.clientName} />
-          <DT k="Project" v={<Link href={`/projects/${p.projectId}/publish?version=${p.mediaVersionId}`} className="underline-offset-2 hover:underline">{p.projectTitle} · v{p.version}</Link>} />
+          <DT k="Project" v={<Link href={`${videoRoot(p.projectId, p.videoId)}/publish?version=${p.mediaVersionId}`} className="underline-offset-2 hover:underline">{p.projectTitle} · v{p.version}</Link>} />
           <DT k={p.status === 'published' ? 'Published' : 'Planned for'} v={p.publishedAt ? fmtTz(p.publishedAt, tz) : p.publishAt ? fmtTz(p.publishAt, tz) : 'As soon as possible'} />
           <DT k="Timezone" v={zoneLabel(tz)} />
           <DT k="Visibility" v={<span className="capitalize">{p.visibility}</span>} />
@@ -438,7 +439,7 @@ function AttemptHistory({ items, loading, error, tz }: { items: NonNullable<Retu
 // ───────────────────────── run page: publish step ─────────────────────────
 
 /** The run's publish step output `{ postIds, skipped }`: the posts it created with their live status, or why nothing was published. */
-export function PublishStepOutput({ output, projectId }: { output: Record<string, unknown> | null; projectId: string }) {
+export function PublishStepOutput({ output, projectId, videoId }: { output: Record<string, unknown> | null; projectId: string; videoId?: string }) {
   const project = useProject(projectId);
   const clientId = project.data?.data.clientId ?? null;
   const ids = Array.isArray(output?.postIds) ? (output!.postIds as string[]) : [];
@@ -470,7 +471,7 @@ export function PublishStepOutput({ output, projectId }: { output: Record<string
       )}
       {!skipped && !ids.length && <p className="text-sm text-fg-3">No posts were created.</p>}
       <Link
-        href={`/projects/${projectId}/publish${version ? `?version=${version}` : ''}`}
+        href={`${videoRoot(projectId, videoId)}/publish${version ? `?version=${version}` : ''}`}
         className="inline-flex items-center gap-1 text-sm text-fg-2 underline-offset-2 hover:text-fg hover:underline"
       >
         Open the Publish page<Icon name="chevron" className="h-3.5 w-3.5" />

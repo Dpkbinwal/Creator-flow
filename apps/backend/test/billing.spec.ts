@@ -14,6 +14,7 @@ import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 import { hashPassword } from '../src/modules/auth/public';
 import { BillingService } from '../src/modules/billing/public';
+import { videoOf } from './videos';
 
 const API = '/api/v1';
 const PW = 'correct horse battery staple';
@@ -59,7 +60,7 @@ async function produce(ws: string, n: number, at: Date, clientId?: string) {
   const cid = clientId ?? (await prisma.client.create({ data: { workspaceId: ws, name: `Prod ${randomUUID().slice(0, 6)}` } })).id;
   for (let i = 0; i < n; i++) {
     const p = await prisma.project.create({ data: { workspaceId: ws, clientId: cid, title: `Video ${i}` } });
-    await prisma.mediaVersion.create({ data: { workspaceId: ws, projectId: p.id, version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 15_000, width: 1080, height: 1920, fps: 30, sizeBytes: 1, createdAt: at } });
+    await prisma.mediaVersion.create({ data: { workspaceId: ws, projectId: p.id, videoId: await videoOf(prisma, p.id), version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 15_000, width: 1080, height: 1920, fps: 30, sizeBytes: 1, createdAt: at } });
   }
   return cid;
 }
@@ -264,7 +265,7 @@ describe('client cost statements', () => {
     const mk = async (name: string, costs: number[]) => {
       const c = await prisma.client.create({ data: { workspaceId: s.workspaceId, name } });
       const p = await prisma.project.create({ data: { workspaceId: s.workspaceId, clientId: c.id, title: `${name} reel` } });
-      const r = await prisma.workflowRun.create({ data: { workspaceId: s.workspaceId, projectId: p.id, templateKey: 'topic', runMode: 'hybrid', videoMode: 'cheap', createdBy: s.userId } });
+      const r = await prisma.workflowRun.create({ data: { workspaceId: s.workspaceId, projectId: p.id, videoId: await videoOf(prisma, p.id), templateKey: 'topic', runMode: 'hybrid', videoMode: 'cheap', createdBy: s.userId } });
       for (const cost of costs) await prisma.aiUsage.create({ data: { workspaceId: s.workspaceId, runId: r.id, providerId: 'fake', model: 'm', cost, latencyMs: 1, idempotencyKey: randomUUID() } });
       return c.id;
     };

@@ -123,7 +123,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   /** Projects that produced a final video in [from, to). */
   private async videos(workspaceId: string, from: Date, to: Date, db: Tx | PrismaService = this.prisma) {
     const r = await db.$queryRaw<{ n: number }[]>`
-      SELECT count(DISTINCT project_id)::int AS n FROM media_versions
+      SELECT count(DISTINCT video_id)::int AS n FROM media_versions
       WHERE workspace_id = ${workspaceId}::uuid AND created_at >= ${from} AND created_at < ${to}`;
     return r[0]?.n ?? 0;
   }
@@ -159,14 +159,14 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const [counts, spendRows, videoRows, categories, workspace] = await Promise.all([
       this.prisma.$queryRaw<{ videos: number; accounts: number; clients: number }[]>`
         SELECT
-          (SELECT count(DISTINCT project_id) FROM media_versions WHERE workspace_id = ${ws}::uuid AND created_at >= ${sub.periodStart} AND created_at < ${sub.periodEnd})::int AS videos,
+          (SELECT count(DISTINCT video_id) FROM media_versions WHERE workspace_id = ${ws}::uuid AND created_at >= ${sub.periodStart} AND created_at < ${sub.periodEnd})::int AS videos,
           (SELECT count(*) FROM social_accounts WHERE workspace_id = ${ws}::uuid AND status <> 'disconnected')::int AS accounts,
           (SELECT count(*) FROM clients WHERE workspace_id = ${ws}::uuid AND archived_at IS NULL)::int AS clients`,
       this.prisma.$queryRaw<{ month: string; cost: Prisma.Decimal }[]>`
         SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM') AS month, sum(cost) AS cost FROM ai_usage
         WHERE workspace_id = ${ws}::uuid AND at >= ${sixAgo} AND at < ${nextMonth} GROUP BY 1`,
       this.prisma.$queryRaw<{ month: string; videos: number }[]>`
-        SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM') AS month, count(DISTINCT project_id)::int AS videos FROM media_versions
+        SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM') AS month, count(DISTINCT video_id)::int AS videos FROM media_versions
         WHERE workspace_id = ${ws}::uuid AND created_at >= ${sixAgo} AND created_at < ${nextMonth} GROUP BY 1`,
       this.budget.usage(ws, 'capability'),
       this.prisma.workspace.findUniqueOrThrow({ where: { id: ws }, select: { aiMonthlyCap: true } }),
@@ -720,7 +720,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const sub = await this.ensure(workspaceId);
     const r = await this.prisma.$queryRaw<{ videos: number; accounts: number; clients: number; seats: number }[]>`
       SELECT
-        (SELECT count(DISTINCT project_id) FROM media_versions WHERE workspace_id = ${workspaceId}::uuid AND created_at >= ${sub.periodStart} AND created_at < ${sub.periodEnd})::int AS videos,
+        (SELECT count(DISTINCT video_id) FROM media_versions WHERE workspace_id = ${workspaceId}::uuid AND created_at >= ${sub.periodStart} AND created_at < ${sub.periodEnd})::int AS videos,
         (SELECT count(*) FROM social_accounts WHERE workspace_id = ${workspaceId}::uuid AND status <> 'disconnected')::int AS accounts,
         (SELECT count(*) FROM clients WHERE workspace_id = ${workspaceId}::uuid AND archived_at IS NULL)::int AS clients,
         (SELECT count(*) FROM workspace_members WHERE workspace_id = ${workspaceId}::uuid AND deactivated_at IS NULL)::int AS seats`;

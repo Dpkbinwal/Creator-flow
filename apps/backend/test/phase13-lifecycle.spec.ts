@@ -13,6 +13,7 @@ import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 import { hashPassword } from '../src/modules/auth/public';
 import { LifecycleService } from '../src/modules/lifecycle/public';
+import { videoOf } from './videos';
 
 const API = '/api/v1';
 const PW = 'correct horse battery staple';
@@ -68,9 +69,9 @@ describe('onboarding checklist', () => {
     await prisma.brandKit.create({ data: { workspaceId: t.workspaceId, clientId: c.id, colors: { primary: '#5a46d4' } } });
     await prisma.socialAccount.create({ data: { workspaceId: t.workspaceId, clientId: c.id, platform: 'youtube', externalId: `sim-yt-${randomUUID()}`, displayName: 'YT', scopes: [] } });
     const p = await prisma.project.create({ data: { workspaceId: t.workspaceId, clientId: c.id, title: 'First' } });
-    await prisma.workflowRun.create({ data: { workspaceId: t.workspaceId, projectId: p.id, templateKey: 'topic', runMode: 'hybrid', videoMode: 'cheap', createdBy: t.owner.userId, status: 'completed' } });
+    await prisma.workflowRun.create({ data: { workspaceId: t.workspaceId, projectId: p.id, videoId: await videoOf(prisma, p.id), templateKey: 'topic', runMode: 'hybrid', videoMode: 'cheap', createdBy: t.owner.userId, status: 'completed' } });
     expect((await get()).complete).toBe(false); // no finished video yet
-    await prisma.mediaVersion.create({ data: { workspaceId: t.workspaceId, projectId: p.id, version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 1000, width: 1080, height: 1920, fps: 30, sizeBytes: 1 } });
+    await prisma.mediaVersion.create({ data: { workspaceId: t.workspaceId, projectId: p.id, videoId: await videoOf(prisma, p.id), version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 1000, width: 1080, height: 1920, fps: 30, sizeBytes: 1 } });
     const v1 = await get();
     expect(v1).toMatchObject({ done: 6, complete: true });
     expect(v1.steps.find((s: { key: string }) => s.key === 'brand_kit').href).toBe(`/clients/${c.id}`);
@@ -108,7 +109,7 @@ describe('lifecycle emails', () => {
     const busy = await tenant({ createdAt: new Date(Date.now() - 4 * DAY) });
     const c = await prisma.client.create({ data: { workspaceId: busy.workspaceId, name: 'C' } });
     const p = await prisma.project.create({ data: { workspaceId: busy.workspaceId, clientId: c.id, title: 'P' } });
-    await prisma.workflowRun.create({ data: { workspaceId: busy.workspaceId, projectId: p.id, templateKey: 'topic', runMode: 'hybrid', videoMode: 'cheap', createdBy: busy.owner.userId } });
+    await prisma.workflowRun.create({ data: { workspaceId: busy.workspaceId, projectId: p.id, videoId: await videoOf(prisma, p.id), templateKey: 'topic', runMode: 'hybrid', videoMode: 'cheap', createdBy: busy.owner.userId } });
     await lifecycle.tick();
     expect(await mails(idle.workspaceId, 'first_run_nudge')).toHaveLength(1);
     expect(await mails(busy.workspaceId, 'first_run_nudge')).toHaveLength(0);
@@ -154,7 +155,7 @@ describe('lifecycle emails', () => {
     const mondayNine = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - ((now.getUTCDay() + 6) % 7), 9));
     const c = await prisma.client.create({ data: { workspaceId: t.workspaceId, name: 'C' } });
     const p = await prisma.project.create({ data: { workspaceId: t.workspaceId, clientId: c.id, title: 'P' } });
-    await prisma.mediaVersion.create({ data: { workspaceId: t.workspaceId, projectId: p.id, version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 1000, width: 1080, height: 1920, fps: 30, sizeBytes: 1, createdAt: new Date(mondayNine.getTime() - DAY) } });
+    await prisma.mediaVersion.create({ data: { workspaceId: t.workspaceId, projectId: p.id, videoId: await videoOf(prisma, p.id), version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 1000, width: 1080, height: 1920, fps: 30, sizeBytes: 1, createdAt: new Date(mondayNine.getTime() - DAY) } });
     await lifecycle.tick(new Date(mondayNine.getTime() - 2 * 3_600_000)); // Monday 07:00: too early
     expect(await mails(t.workspaceId, 'weekly_digest')).toHaveLength(0);
     await lifecycle.tick(mondayNine);

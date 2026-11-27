@@ -10,10 +10,10 @@ export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Bool
 
 /** Short names for chips and headings (CAPABILITY_LABEL is the long form). */
 export const CAP_SHORT: Record<Capability, string> = {
-  text: 'Text', image: 'Images', speech: 'Voice-over', transcribe: 'Captions', video: 'Scene video', motion_html: 'Motion HTML',
+  text: 'Text', image: 'Images', speech: 'Voice-over', transcribe: 'Captions', video: 'Scene video', motion_html: 'Motion HTML', stock: 'Stock footage',
 };
 export const CAP_ICON: Record<Capability, IconName> = {
-  text: 'pen', image: 'image', speech: 'mic', transcribe: 'film', video: 'video', motion_html: 'spark',
+  text: 'pen', image: 'image', speech: 'mic', transcribe: 'film', video: 'video', motion_html: 'spark', stock: 'search',
 };
 
 export const TIER_LABEL: Record<Tier, string> = { local: 'Local', cloud_free: 'Cloud free', cloud_paid: 'Cloud paid' };

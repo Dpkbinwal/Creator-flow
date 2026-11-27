@@ -25,6 +25,8 @@ export const MEDIA_KINDS: readonly MediaKind[] = ['audio', 'timings', 'preview',
 export interface PutMediaInput {
   workspaceId: string;
   projectId?: string | null;
+  /** docs/23: the video this file belongs to (null for workspace uploads and voice previews). */
+  videoId?: string | null;
   runId?: string | null;
   kind: MediaKind;
   body: Buffer;
@@ -119,6 +121,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
         data: {
           workspaceId: input.workspaceId,
           projectId: input.projectId ?? null,
+          videoId: input.videoId ?? null,
           runId: input.runId ?? null,
           kind: input.kind,
           storageKey,

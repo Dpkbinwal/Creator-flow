@@ -21,3 +21,4 @@ export * from './launch';
 export * from './lifecycle';
 export * from './platform';
 export * from './assistant';
+export * from './video';

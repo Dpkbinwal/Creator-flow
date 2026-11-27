@@ -20,7 +20,8 @@ import { OutputPreview, RunStatusBadge, SceneChips, STATUS_LABEL } from '../../.
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Skeleton } from '../../../../components/ui';
 import { OverrideNote, QcChecks, QcOverrideForm } from '../../../../components/video';
 import { api, getOrNull, type BudgetsView, type NichesView, type Page, type Run, type RunEvent, type RunStatus, type RunStep, type StepStatus, type Template, atLeast } from '../../../../lib/api';
-import { ck, useVideo } from '../../../../lib/content';
+import { ck, useRunVideo } from '../../../../lib/content';
+import { videoRoot } from '../../../../lib/video-scope';
 import { useLive } from '../../../../lib/live';
 import { useMe } from '../../../../lib/session';
 
@@ -66,7 +67,7 @@ export default function AutomationStudio() {
   // The QC gate card reads the project's Video Studio view, so run events refresh it too.
   // The approval cards read the approvals; a client's decision (approval.updated) refreshes them and the run.
   // The publish step's posts move on their own (post.updated reaches the workspace), so the publishing queries refresh too.
-  const live = useLive(`run:${id}`, projectId ? [['run', id], ['run-events', id], ck.video(projectId), ['approvals'], ['publishing']] : [['run', id], ['run-events', id], ['approvals'], ['publishing']]);
+  const live = useLive(`run:${id}`, projectId ? [['run', id], ['run-events', id], ck.video(run.data?.videoId ? `v:${run.data.videoId}` : projectId), ['videos', projectId], ['approvals'], ['publishing']] : [['run', id], ['run-events', id], ['approvals'], ['publishing']]);
   const r = run.data;
 
   const enabledNodes = r?.steps.filter((s) => s.status !== 'disabled').map((s) => s.node).join(',');
@@ -133,6 +134,7 @@ export default function AutomationStudio() {
       <Breadcrumbs className="mb-4" items={[
         { label: 'Automation Studio', href: '/runs' },
         { label: r.projectTitle ?? 'Project', href: `/projects/${r.projectId}` },
+        ...(r.videoId && r.videoSeq ? [{ label: `Video #${r.videoSeq}`, href: videoRoot(r.projectId, r.videoId) }] : []),
         { label: `Run · ${new Date(r.startedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` },
       ]} />
 
@@ -165,8 +167,8 @@ export default function AutomationStudio() {
             {(r.status === 'running' || r.status === 'waiting') && <Button variant="secondary" onClick={() => runCmd('pause')} disabled={busy}><Icon name="pause" className="h-3.5 w-3.5" />Pause</Button>}
             {r.status === 'paused' && <Button onClick={() => runCmd('resume')} disabled={busy}><Icon name="play" className="h-3.5 w-3.5" />Resume</Button>}
             {active && <Button variant="danger" onClick={async () => (await confirmDialog({ title: 'Stop this run?', body: 'Work in progress is cancelled and the run cannot be resumed.', confirmLabel: 'Stop run', tone: 'danger', icon: 'stop' })) && runCmd('stop')} disabled={busy}><Icon name="stop" className="h-3.5 w-3.5" />Stop</Button>}
-            <Link href={`/projects/${r.projectId}`}><Button variant="secondary"><Icon name="folder" className="h-3.5 w-3.5" />Open project</Button></Link>
-            {finished && <Link href={`/projects/${r.projectId}/automation`}><Button><Icon name="retry" className="h-3.5 w-3.5" />New run</Button></Link>}
+            <Link href={videoRoot(r.projectId, r.videoId)}><Button variant="secondary"><Icon name="folder" className="h-3.5 w-3.5" />{r.videoSeq ? `Open video #${r.videoSeq}` : 'Open project'}</Button></Link>
+            {finished && <Link href={`${videoRoot(r.projectId, r.videoId)}/automation`}><Button><Icon name="retry" className="h-3.5 w-3.5" />New run</Button></Link>}
           </div>
         </div>
 
@@ -343,8 +345,8 @@ function Finale({ run, done, total, elapsed, estimate, onPick }: { run: Run; don
           <div className="min-w-0"><p className="font-semibold">Run complete</p><p className="text-sm text-fg-2">All {total} steps finished in {fmtDuration(elapsed)} for {money(run.costActual)}.</p></div>
         </div>
         <div className="relative flex flex-wrap gap-2">
-          <Link href={`/projects/${run.projectId}`}><Button variant="secondary" className="h-8 text-sm">View content</Button></Link>
-          {on('publish') && <Link href={`/projects/${run.projectId}/publish`}><Button variant="secondary" className="h-8 text-sm"><Icon name="share" className="h-3.5 w-3.5" />Posts</Button></Link>}
+          <Link href={videoRoot(run.projectId, run.videoId)}><Button variant="secondary" className="h-8 text-sm">View content</Button></Link>
+          {on('publish') && <Link href={`${videoRoot(run.projectId, run.videoId)}/publish`}><Button variant="secondary" className="h-8 text-sm"><Icon name="share" className="h-3.5 w-3.5" />Posts</Button></Link>}
           {on('analytics') && <Link href="/analytics"><Button variant="ghost" className="h-8 text-sm"><Icon name="chart" className="h-3.5 w-3.5" />Analytics</Button></Link>}
         </div>
       </div>
@@ -464,13 +466,13 @@ function Inspector({ step, index, steps, run, events, cost, busy, follow, scroll
               <span>
                 <span className="font-medium text-fg">Quality control found a problem.</span>{' '}
                 {step.errorMessage ?? 'A check failed on the final render.'}{' '}
-                <Link href={`/projects/${run.projectId}/video#qc`} className="text-fg underline underline-offset-2">Review in Video Studio</Link>
+                <Link href={`${videoRoot(run.projectId, run.videoId)}/video#qc`} className="text-fg underline underline-offset-2">Review in Video Studio</Link>
               </span>
             ) : step.gateReason === 'changes_requested' ? (
               <span>
                 <span className="font-medium text-fg">The client asked for changes.</span>{' '}
                 Regenerate the affected scenes or re-render; the new version goes back to the client for approval.{' '}
-                <Link href={`/projects/${run.projectId}/video#edit`} className="text-fg underline underline-offset-2">Open Video Studio</Link>
+                <Link href={`${videoRoot(run.projectId, run.videoId)}/video#edit`} className="text-fg underline underline-offset-2">Open Video Studio</Link>
               </span>
             ) : step.node === 'niche' ? 'Choose one of the scored niches above. Everything after this runs on its own until client approval.' : (
               <span>
@@ -517,18 +519,18 @@ function Inspector({ step, index, steps, run, events, cost, busy, follow, scroll
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <SectionLabel>Output{step.outputVersions > 1 ? ` · version ${step.outputVersions}` : ''}</SectionLabel>
             {step.node === 'publish' && !step.output && (
-              <Link href={`/projects/${run.projectId}/publish`} className="inline-flex items-center gap-1 text-sm text-fg-2 underline-offset-2 hover:text-fg hover:underline">
+              <Link href={`${videoRoot(run.projectId, run.videoId)}/publish`} className="inline-flex items-center gap-1 text-sm text-fg-2 underline-offset-2 hover:text-fg hover:underline">
                 Open the Publish page<Icon name="chevron" className="h-3.5 w-3.5" />
               </Link>
             )}
             {studio && (
-              <Link href={`/projects/${run.projectId}/${studio.slug}${studioHash}`} className="inline-flex items-center gap-1 rounded-full border border-line-2 px-2.5 py-0.5 text-sm text-fg-2 hover:bg-surface-2 hover:text-fg">
+              <Link href={`${videoRoot(run.projectId, run.videoId)}/${studio.slug}${studioHash}`} className="inline-flex items-center gap-1 rounded-full border border-line-2 px-2.5 py-0.5 text-sm text-fg-2 hover:bg-surface-2 hover:text-fg">
                 {studio.open}<Icon name="chevron" className="h-3.5 w-3.5" />
               </Link>
             )}
           </div>
           <div className="rounded-ctl border border-line bg-surface-2/40 p-3">
-            {step.node === 'publish' ? <PublishStepOutput output={step.output} projectId={run.projectId} /> : <OutputPreview step={step} />}
+            {step.node === 'publish' ? <PublishStepOutput output={step.output} projectId={run.projectId} videoId={run.videoId} /> : <OutputPreview step={step} />}
           </div>
         </section>
       </div>
@@ -768,7 +770,7 @@ function BudgetGate({ step, run, isAdmin, busy, onContinue, onSkip }: { step: Ru
  * editor or admin override with an audited reason (the run continues to approval) or re-run the checks.
  */
 function QcGate({ step, run, busy, onDone, onRerun }: { step: RunStep; run: Run; busy: boolean; onDone: (r: Run) => void; onRerun: () => void }) {
-  const video = useVideo(run.projectId);
+  const video = useRunVideo(run);
   const v = video.data;
   const report = v?.qc ?? null;
   const final = v?.final ?? null;
@@ -800,8 +802,9 @@ function QcGate({ step, run, busy, onDone, onRerun }: { step: RunStep; run: Run;
       )}
       <div className="mt-4 flex flex-wrap gap-2">
         <Button variant="secondary" disabled={busy} onClick={onRerun}><Icon name="retry" className="h-3.5 w-3.5" />Re-run checks</Button>
-        <Link href={`/projects/${run.projectId}/video#qc`}><Button variant="ghost">Open in Video Studio<Icon name="chevron" className="h-3.5 w-3.5" /></Button></Link>
+        <Link href={`${videoRoot(run.projectId, run.videoId)}/video#qc`}><Button variant="ghost">Open in Video Studio<Icon name="chevron" className="h-3.5 w-3.5" /></Button></Link>
       </div>
     </Card>
   );
 }
+

@@ -249,9 +249,12 @@ model Project {
   noFreeTiers   Boolean       @default(false) @map("no_free_tiers")
   budgetCap     Decimal?      @map("budget_cap") @db.Decimal(12, 6)
   topic         String?
+  brief         String? // docs/23: the shared brief every video and idea in the project is generated for
   targetSeconds Int           @default(60) @map("target_seconds")
   voice         String?
   voiceSpeed    Decimal       @default(1) @map("voice_speed") @db.Decimal(3, 2)
+  motionWriter  String?       @map("motion_writer") // FR-MOT-02: preferred Motion HTML provider; null = the workspace route
+  stockFootage  Boolean       @default(false) @map("stock_footage") // FR-VID-02: Cheap scenes try a stock clip first
   version       Int           @default(1)
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -259,10 +262,123 @@ model Project {
   client        Client        @relation(fields: [clientId], references: [id], onDelete: Restrict)
 
   uatFeedback UatFeedback[]
+  videos          Video[]
+  postingSchedule PostingSchedule?
+  reviewLinks     ProjectReviewLink[]
 
   @@index([workspaceId])
   @@index([clientId, status])
   @@map("projects")
+}
+
+// ───────────────────────── Multi-video projects (docs/23, ADR-013) ─────────────────────────
+
+/// planned → producing → in_review → approved → scheduled → published; late = not approved by its slot
+/// (client/team choose post late or skip); failed / skipped / cancelled are final for the slot.
+enum VideoStatus {
+  planned
+  producing
+  in_review
+  late
+  approved
+  scheduled
+  published
+  failed
+  skipped
+  cancelled
+}
+
+/// One video inside a project. Every run, script, storyboard, voice track, media version, approval and post belongs to one.
+model Video {
+  id            String      @id @default(uuid(7)) @db.Uuid
+  workspaceId   String      @map("workspace_id") @db.Uuid
+  projectId     String      @map("project_id") @db.Uuid
+  clientId      String      @map("client_id") @db.Uuid
+  seq           Int // #1, #2 … inside the project
+  title         String? // null = "<project title>" (Video #1) or "<project title> #n"
+  topic         String? // null = the project's topic
+  ideaId        String?     @map("idea_id") @db.Uuid
+  targetSeconds Int?        @map("target_seconds") // null = the project's
+  videoMode     VideoMode?  @map("video_mode") // null = the project's
+  language      String? // null = the project's
+  voice         String?
+  voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
+  platforms     Platform[] // empty = the project's
+  slotAt        DateTime?   @map("slot_at") @db.Timestamptz(3) // the schedule slot it fills (or the manual publish time)
+  status        VideoStatus @default(planned)
+  statusReason  String?     @map("status_reason")
+  origin        String      @default("manual") // manual | schedule
+  lateDecision  String?     @map("late_decision") // post_late | skip — answered by the client or the team when the slot was missed
+  lateDecidedBy String?     @map("late_decided_by") // user id, "client" or "default"
+  lateDecidedAt DateTime?   @map("late_decided_at") @db.Timestamptz(3)
+  budgetCap     Decimal?    @map("budget_cap") @db.Decimal(12, 6)
+  costActual    Decimal     @default(0) @map("cost_actual") @db.Decimal(12, 6)
+  createdBy     String?     @map("created_by") @db.Uuid
+  version       Int         @default(1)
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, seq])
+  @@unique([projectId, slotAt]) // one video per slot: the planner is idempotent
+  @@index([workspaceId, status])
+  @@index([workspaceId, slotAt])
+  @@index([clientId, slotAt]) // per-client daily cap
+  @@index([status, slotAt]) // planner: late videos
+  @@map("videos")
+}
+
+/// One private link per project for the client (docs/23 P5): every video waiting for review and every late video.
+/// Only the token's SHA-256 is stored; the link is shown once when created.
+model ProjectReviewLink {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  tokenHash   String    @unique @map("token_hash")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
+  lastUsedAt  DateTime? @map("last_used_at") @db.Timestamptz(3)
+  clientEmail String?   @map("client_email")
+  message     String?
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  project     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([workspaceId])
+  @@map("project_review_links")
+}
+
+/// A project's posting schedule: slots × weekdays × platforms; the planner creates videos ahead of each slot.
+model PostingSchedule {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  workspaceId    String    @map("workspace_id") @db.Uuid
+  projectId      String    @unique @map("project_id") @db.Uuid
+  enabled        Boolean   @default(false)
+  timezone       String // defaults to the client's timezone
+  slots          Json      @default("[]") // [{ time: "09:00", days: [0..6], platforms: ["instagram", …] }]
+  accountIds     String[]  @default([]) @map("account_ids") @db.Uuid
+  startDate      DateTime  @map("start_date") @db.Date
+  endDate        DateTime? @map("end_date") @db.Date
+  leadHours      Int       @default(36) @map("lead_hours")
+  topicQueue     Json      @default("[]") @map("topic_queue") // user topics, used first; must fit the project topic
+  approvalMode   String    @default("team") @map("approval_mode") // team | client
+  autoApprove    Boolean   @default(false) @map("auto_approve") // approve on QC pass, no human (never on warn/fail)
+  lateDefault    String    @default("post_late") @map("late_default") // post_late | skip, when nobody answers
+  lateMaxHours   Int       @default(24) @map("late_max_hours")
+  dailyBudgetCap Decimal?  @map("daily_budget_cap") @db.Decimal(12, 2)
+  pausedReason   String?   @map("paused_reason")
+  createdBy      String?   @map("created_by") @db.Uuid // whose access the planner runs use (who last saved / enabled it)
+  lastPlannedAt  DateTime? @map("last_planned_at") @db.Timestamptz(3)
+  failuresInRow  Int       @default(0) @map("failures_in_row") // 3 scheduled videos failing in a row pause the schedule
+  digestSentAt   DateTime? @map("digest_sent_at") @db.Timestamptz(3) // client-approval mode: last daily "videos to review" e-mail
+  version        Int       @default(1)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  project        Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, enabled])
+  @@map("posting_schedules")
 }
 
 // Append-only: a trigger in the init migration rejects UPDATE and DELETE.
@@ -322,6 +438,7 @@ model WorkflowRun {
   id          String         @id @default(uuid(7)) @db.Uuid
   workspaceId String         @map("workspace_id") @db.Uuid
   projectId   String         @map("project_id") @db.Uuid
+  videoId     String         @map("video_id") @db.Uuid
   templateKey String         @map("template_key")
   runMode     RunMode        @map("run_mode")
   videoMode   VideoMode      @map("video_mode")
@@ -340,6 +457,7 @@ model WorkflowRun {
 
   @@index([workspaceId, status])
   @@index([projectId])
+  @@index([videoId])
   @@map("workflow_runs")
 }
 
@@ -496,6 +614,21 @@ model ProviderKey {
   @@map("provider_keys")
 }
 
+/// FR-AI-07: a workspace's own price / daily limit for a provider, on top of the code catalog (packages/shared ai.ts).
+/// No row = the catalog values. `price` has the catalog's price kind; `rpd` null = no daily cap.
+model ProviderOverride {
+  workspaceId String   @map("workspace_id") @db.Uuid
+  providerId  String   @map("provider_id")
+  price       Json?
+  rpd         Int?
+  hasRpd      Boolean  @default(false) @map("has_rpd") // true = `rpd` replaces the catalog limit (null there = unlimited)
+  updatedBy   String?  @map("updated_by") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([workspaceId, providerId])
+  @@map("provider_overrides")
+}
+
 /// A capability's custom route. No row = the workspace preset's default (PRESET_ROUTES).
 model AiRoute {
   workspaceId String   @map("workspace_id") @db.Uuid
@@ -619,6 +752,7 @@ model ContentIdea {
   id          String    @id @default(uuid(7)) @db.Uuid
   workspaceId String    @map("workspace_id") @db.Uuid
   projectId   String    @map("project_id") @db.Uuid
+  videoId     String?   @map("video_id") @db.Uuid // the video that used this idea (ideas are a project-level backlog)
   runId       String?   @map("run_id") @db.Uuid
   setVersion  Int       @map("set_version")
   rank        Int
@@ -637,6 +771,7 @@ model ContentIdea {
 
   @@unique([sourceKey, rank])
   @@unique([projectId, setVersion, rank])
+  @@index([projectId, videoId])
   @@map("content_ideas")
 }
 
@@ -644,6 +779,7 @@ model Script {
   id             String   @id @default(uuid(7)) @db.Uuid
   workspaceId    String   @map("workspace_id") @db.Uuid
   projectId      String   @map("project_id") @db.Uuid
+  videoId        String   @map("video_id") @db.Uuid
   runId          String?  @map("run_id") @db.Uuid
   version        Int
   language       String
@@ -663,7 +799,8 @@ model Script {
   createdBy      String?  @map("created_by") @db.Uuid
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  @@unique([projectId, language, version])
+  @@unique([videoId, language, version])
+  @@index([projectId])
   @@map("scripts")
 }
 
@@ -671,11 +808,13 @@ model Storyboard {
   id          String   @id @default(uuid(7)) @db.Uuid
   workspaceId String   @map("workspace_id") @db.Uuid
   projectId   String   @map("project_id") @db.Uuid
+  videoId     String   @map("video_id") @db.Uuid
   runId       String?  @map("run_id") @db.Uuid
   scriptId    String   @map("script_id") @db.Uuid
   version     Int
   style       String
   character   Json?
+  characterRefAssetId String? @map("character_ref_asset_id") @db.Uuid // FR-SB-03: one reference image, reused per character scene
   source      String // generated | edited | scene_regenerated
   providerId  String?  @map("provider_id")
   sourceKey   String?  @unique @map("source_key")
@@ -683,7 +822,8 @@ model Storyboard {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   scenes      Scene[]
 
-  @@unique([projectId, version])
+  @@unique([videoId, version])
+  @@index([projectId])
   @@map("storyboards")
 }
 
@@ -701,6 +841,7 @@ model Scene {
   transition        String
   hasCharacter      Boolean    @map("has_character")
   videoModeOverride String?    @map("video_mode_override")
+  assetId           String?    @map("asset_id") @db.Uuid // FR-MED-03: a Media Library asset used instead of generating
   storyboard        Storyboard @relation(fields: [storyboardId], references: [id], onDelete: Cascade)
 
   @@unique([storyboardId, sceneNo])
@@ -712,6 +853,7 @@ model MediaAsset {
   id             String   @id @default(uuid(7)) @db.Uuid
   workspaceId    String   @map("workspace_id") @db.Uuid
   projectId      String?  @map("project_id") @db.Uuid
+  videoId        String?  @map("video_id") @db.Uuid // docs/23: null = not tied to one video (workspace upload, voice preview)
   runId          String?  @map("run_id") @db.Uuid
   kind           String // audio | timings | image | clip | motion_html | upload | preview
   storageKey     String   @map("storage_key")
@@ -726,6 +868,7 @@ model MediaAsset {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([projectId, kind])
+  @@index([videoId])
   @@map("media_assets")
 }
 
@@ -733,6 +876,7 @@ model VoiceTrack {
   id             String   @id @default(uuid(7)) @db.Uuid
   workspaceId    String   @map("workspace_id") @db.Uuid
   projectId      String   @map("project_id") @db.Uuid
+  videoId        String   @map("video_id") @db.Uuid
   runId          String?  @map("run_id") @db.Uuid
   scriptId       String   @map("script_id") @db.Uuid
   version        Int
@@ -748,7 +892,8 @@ model VoiceTrack {
   sourceKey      String?  @unique @map("source_key")
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  @@unique([projectId, version])
+  @@unique([videoId, version])
+  @@index([projectId])
   @@map("voice_tracks")
 }
 
@@ -759,6 +904,7 @@ model MotionVersion {
   id               String   @id @default(uuid(7)) @db.Uuid
   workspaceId      String   @map("workspace_id") @db.Uuid
   projectId        String   @map("project_id") @db.Uuid
+  videoId          String   @map("video_id") @db.Uuid
   runId            String?  @map("run_id") @db.Uuid
   storyboardId     String   @map("storyboard_id") @db.Uuid
   sceneNo          Int      @map("scene_no")
@@ -772,7 +918,8 @@ model MotionVersion {
   sourceKey        String?  @unique @map("source_key")
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  @@unique([projectId, sceneNo, version])
+  @@unique([videoId, sceneNo, version])
+  @@index([projectId])
   @@map("motion_versions")
 }
 
@@ -781,6 +928,7 @@ model MediaVersion {
   id           String     @id @default(uuid(7)) @db.Uuid
   workspaceId  String     @map("workspace_id") @db.Uuid
   projectId    String     @map("project_id") @db.Uuid
+  videoId      String     @map("video_id") @db.Uuid
   runId        String?    @map("run_id") @db.Uuid
   version      Int
   format       String     @default("9x16")
@@ -798,7 +946,8 @@ model MediaVersion {
   qc           QcReport?
   approvals    Approval[]
 
-  @@unique([projectId, format, version])
+  @@unique([videoId, format, version])
+  @@index([projectId])
   @@map("media_versions")
 }
 
@@ -822,6 +971,7 @@ model MediaUpload {
   id          String   @id @default(uuid(7)) @db.Uuid
   workspaceId String   @map("workspace_id") @db.Uuid
   projectId   String?  @map("project_id") @db.Uuid
+  videoId     String?  @map("video_id") @db.Uuid // docs/23: null = not tied to one video (workspace upload, voice preview)
   filename    String
   mime        String
   bytes       Int
@@ -833,6 +983,7 @@ model MediaUpload {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([workspaceId, status])
+  @@index([videoId])
   @@map("media_uploads")
 }
 
@@ -841,6 +992,7 @@ model Approval {
   id              String          @id @default(uuid(7)) @db.Uuid
   workspaceId     String          @map("workspace_id") @db.Uuid
   projectId       String          @map("project_id") @db.Uuid
+  videoId         String          @map("video_id") @db.Uuid
   runId           String?         @map("run_id") @db.Uuid
   mediaVersionId  String          @map("media_version_id") @db.Uuid
   sha256          String
@@ -863,6 +1015,7 @@ model Approval {
 
   @@index([mediaVersionId])
   @@index([workspaceId, status, dueAt])
+  @@index([videoId])
   @@map("approvals")
 }
 
@@ -936,6 +1089,7 @@ model Post {
   id             String              @id @default(uuid(7)) @db.Uuid
   workspaceId    String              @map("workspace_id") @db.Uuid
   projectId      String              @map("project_id") @db.Uuid
+  videoId        String              @map("video_id") @db.Uuid
   clientId       String              @map("client_id") @db.Uuid
   runId          String?             @map("run_id") @db.Uuid
   mediaVersionId String              @map("media_version_id") @db.Uuid
@@ -970,6 +1124,7 @@ model Post {
 
   @@index([workspaceId, publishAt])
   @@index([status, nextTryAt])
+  @@index([videoId])
   @@map("posts")
 }
 

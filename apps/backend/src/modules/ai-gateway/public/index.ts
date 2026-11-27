@@ -5,3 +5,5 @@ export { BudgetService as AiBudget } from '../internal/budget.service';
 export { BreakerService as AiCircuits } from '../internal/state.services';
 export { GateRequired, isProvidersExhausted } from '../internal/types';
 export type { CallRequest, CallResult, CallScope, NodeRequest, NodeResult, SimulateOptions, UsageCall } from '../internal/types';
+export type { StockClip } from '../internal/stock';
+export { stockQuery } from '../internal/stock';

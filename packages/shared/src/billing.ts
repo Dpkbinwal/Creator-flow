@@ -20,17 +20,19 @@ export interface PlanDef {
   seats: number | null;
   /** Runs of one workspace that may execute at the same time (fairness on the shared queues, ADR-009). */
   maxConcurrentRuns: number;
+  /** Videos posted per client per day, in the client's timezone (ADR-013). Never above MAX_VIDEOS_PER_CLIENT_PER_DAY (6). */
+  videosPerClientPerDay: number;
   /** USD per video finished above the plan's videos (work already running when the limit was hit); null = none. */
   overageUsd: number | null;
   features: string[];
 }
 
 export const PLANS: Record<PlanId, PlanDef> = {
-  free: { id: 'free', name: 'Free', priceUsd: 0, videos: 3, socialAccounts: 1, clients: 1, seats: 1, maxConcurrentRuns: 1, overageUsd: null, features: ['3 videos / month', '720p export, watermark', '1 client, 1 social account', 'Community support'] },
-  starter: { id: 'starter', name: 'Starter', priceUsd: 29, videos: 20, socialAccounts: 2, clients: 3, seats: 3, maxConcurrentRuns: 2, overageUsd: 1.5, features: ['20 videos / month', '1080p export', '2 social accounts', 'Basic analytics'] },
-  creator: { id: 'creator', name: 'Creator', priceUsd: 79, videos: 60, socialAccounts: 8, clients: 10, seats: 5, maxConcurrentRuns: 3, overageUsd: 1.25, features: ['60 videos / month', 'Brand kits', '8 social accounts', 'Workflow templates'] },
-  agency: { id: 'agency', name: 'Agency', priceUsd: 249, videos: 250, socialAccounts: null, clients: null, seats: null, maxConcurrentRuns: 5, overageUsd: 1, features: ['250 videos / month', 'Unlimited clients and accounts', 'Client review portal', 'Team roles and budgets'] },
-  enterprise: { id: 'enterprise', name: 'Enterprise', priceUsd: null, videos: null, socialAccounts: null, clients: null, seats: null, maxConcurrentRuns: 10, overageUsd: null, features: ['Volume pricing', 'SSO and audit logs', 'Bring your own model keys', 'Dedicated support'] },
+  free: { id: 'free', name: 'Free', priceUsd: 0, videos: 3, socialAccounts: 1, clients: 1, seats: 1, maxConcurrentRuns: 1, videosPerClientPerDay: 1, overageUsd: null, features: ['3 videos / month', '720p export, watermark', '1 client, 1 social account', 'Community support'] },
+  starter: { id: 'starter', name: 'Starter', priceUsd: 29, videos: 20, socialAccounts: 2, clients: 3, seats: 3, maxConcurrentRuns: 2, videosPerClientPerDay: 2, overageUsd: 1.5, features: ['20 videos / month', '1080p export', '2 social accounts', 'Basic analytics'] },
+  creator: { id: 'creator', name: 'Creator', priceUsd: 79, videos: 60, socialAccounts: 8, clients: 10, seats: 5, maxConcurrentRuns: 3, videosPerClientPerDay: 4, overageUsd: 1.25, features: ['60 videos / month', 'Brand kits', '8 social accounts', 'Workflow templates'] },
+  agency: { id: 'agency', name: 'Agency', priceUsd: 249, videos: 250, socialAccounts: null, clients: null, seats: null, maxConcurrentRuns: 5, videosPerClientPerDay: 6, overageUsd: 1, features: ['250 videos / month', 'Unlimited clients and accounts', 'Client review portal', 'Team roles and budgets'] },
+  enterprise: { id: 'enterprise', name: 'Enterprise', priceUsd: null, videos: null, socialAccounts: null, clients: null, seats: null, maxConcurrentRuns: 10, videosPerClientPerDay: 6, overageUsd: null, features: ['Volume pricing', 'SSO and audit logs', 'Bring your own model keys', 'Dedicated support'] },
 };
 /** Plans a workspace can buy itself (Enterprise goes through sales). */
 export const SELF_SERVE_PLANS = ['free', 'starter', 'creator', 'agency'] as const;
@@ -50,12 +52,16 @@ const overrideValue = z.number().int().min(0).max(1_000_000).nullable();
  * a number = that limit, null = unlimited.
  */
 export const LimitOverrides = z
-  .object({ videos: overrideValue, clients: overrideValue, socialAccounts: overrideValue, seats: overrideValue, maxConcurrentRuns: z.number().int().min(1).max(100) })
+  .object({
+    videos: overrideValue, clients: overrideValue, socialAccounts: overrideValue, seats: overrideValue, maxConcurrentRuns: z.number().int().min(1).max(100),
+    // ADR-013: a super admin can lower or raise it, never above 6 a day per client.
+    videosPerClientPerDay: z.number().int().min(0).max(6),
+  })
   .partial()
   .strict();
 export type LimitOverrides = z.infer<typeof LimitOverrides>;
 /** Effective limits (plan merged with overrides); null = unlimited. */
-export interface EffectiveLimits { planId: PlanId; videos: number | null; clients: number | null; socialAccounts: number | null; seats: number | null; maxConcurrentRuns: number; overridden: (keyof LimitOverrides)[] }
+export interface EffectiveLimits { planId: PlanId; videos: number | null; clients: number | null; socialAccounts: number | null; seats: number | null; maxConcurrentRuns: number; videosPerClientPerDay: number; overridden: (keyof LimitOverrides)[] }
 /** GET /billing/limits: what this workspace may use and what it uses now. */
 export interface LimitsView { limits: EffectiveLimits; usage: Record<LimitResource, number>; runningRuns: number; periodEnd: string }
 /** details of a 402 PLAN_LIMIT (read by the web UpgradeDialog). */

@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { CAPABILITIES, PRESET_ROUTES, providerDef, PutBudgetsBody, PutRoutesBody, SetKeyBody, SimFaultBody, UsageQuery, type AiRoutesView } from '@cf/shared';
+import { CAPABILITIES, PRESET_ROUTES, providerDef, PutBudgetsBody, PutProviderOverrideBody, PutRoutesBody, SetKeyBody, SimFaultBody, UsageQuery, type AiRoutesView } from '@cf/shared';
 import { aiSimulation, localGpu } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { parse } from '../../../platform/http';
@@ -10,7 +10,7 @@ import { AuditService } from '../../audit/public';
 import { AuthContext, CurrentAuth, Roles } from '../../auth/public';
 import { BudgetService } from './budget.service';
 import { AiGatewayService } from './gateway.service';
-import { BreakerService, KeysService, month, RoutesService, SimulationService } from './state.services';
+import { BreakerService, KeysService, month, OverridesService, RoutesService, SimulationService } from './state.services';
 
 const bad = (message: string) => new AppError(400, 'VALIDATION_FAILED', message);
 
@@ -27,6 +27,7 @@ export class AiController {
     private readonly breaker: BreakerService,
     private readonly sim: SimulationService,
     private readonly budget: BudgetService,
+    private readonly overrides: OverridesService,
   ) {}
 
   private provider(id: string, { cloudOnly = false } = {}) {
@@ -65,6 +66,34 @@ export class AiController {
     this.provider(id, { cloudOnly: true });
     if (!(await this.keys.remove(a.workspaceId, id))) throw Errors.notFound('Key');
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'ai.key.remove', targetType: 'provider', targetId: id, ip: a.ip });
+    this.changed(a);
+  }
+
+  /** FR-AI-07: the workspace's own price and/or daily limit. Applies to the next estimate and call. */
+  @Put('ai/providers/:id/override')
+  @Roles('admin')
+  async setOverride(@CurrentAuth() a: AuthContext, @Param('id') id: string, @Body() body: unknown) {
+    const def = this.provider(id);
+    const b = parse(PutProviderOverrideBody, body);
+    if (b.price && b.price.kind !== 'free' && b.price.kind !== def.price.kind) {
+      throw bad(`${def.label} is billed ${def.price.kind === 'free' ? 'as free' : `by ${def.price.kind.replace('_', ' ')}`}; the price must keep that kind (or be free).`);
+    }
+    if (b.price && def.tier === 'local' && b.price.kind !== 'free') throw bad('Local engines run on this machine and are always free.');
+    const before = await this.overrides.effective(a.workspaceId, id);
+    await this.overrides.set(a.workspaceId, id, b, a.userId);
+    const after = await this.overrides.effective(a.workspaceId, id);
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'ai.provider.override', targetType: 'provider', targetId: id, before: { price: before?.price, rpd: before?.limits.rpd ?? null }, after: { price: after?.price, rpd: after?.limits.rpd ?? null }, ip: a.ip });
+    this.changed(a);
+    return { price: after!.price, limits: after!.limits };
+  }
+
+  @Delete('ai/providers/:id/override')
+  @Roles('admin')
+  @HttpCode(204)
+  async removeOverride(@CurrentAuth() a: AuthContext, @Param('id') id: string) {
+    this.provider(id);
+    if (!(await this.overrides.remove(a.workspaceId, id))) throw Errors.notFound('Override');
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'ai.provider.override_reset', targetType: 'provider', targetId: id, ip: a.ip });
     this.changed(a);
   }
 

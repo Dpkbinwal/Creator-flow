@@ -1,5 +1,6 @@
 // API contracts (docs/09 §2.1–2.2). Shared by backend (validation) and web (types + forms).
 import { z } from 'zod';
+import { providerDef } from './ai';
 
 export const THEME_PREFS = ['system', 'light', 'dark'] as const;
 /** Workspace roles, highest first. A route marked @Roles('admin') also admits the owner (rank check). */
@@ -99,6 +100,12 @@ export const CreateProjectBody = z
     budgetCap: z.number().positive().max(100000).nullish(),
     topic: z.string().trim().min(3).max(300).nullish(), // used when the run has no research step
     targetSeconds: z.number().int().min(15).max(180).optional(), // video length (default 60)
+    // docs/23: the shared brief every video and idea in the project is generated for (brand, product, offer, audience)
+    brief: z.string().trim().max(4000).nullish(),
+    // FR-MOT-02: preferred Motion HTML writer; null = the workspace route (AI models page)
+    motionWriter: z.string().refine((id) => !!providerDef(id)?.capabilities.includes('motion_html'), 'Not a Motion HTML writer').nullish(),
+    // FR-VID-02: Cheap-mode scenes try a matching stock clip (Pexels/Pixabay) before the Ken Burns still
+    stockFootage: z.boolean().optional(),
   })
   .strict();
 export const UpdateProjectBody = CreateProjectBody.omit({ clientId: true })

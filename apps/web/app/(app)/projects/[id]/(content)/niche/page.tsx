@@ -10,6 +10,7 @@ import { Icon } from '../../../../../../components/icons';
 import { Badge, Button, Card, ErrorBanner, Input, PageHeader, Select } from '../../../../../../components/ui';
 import { api, type NicheItem, type Run } from '../../../../../../lib/api';
 import { ck, fmtWhen, useNiches, useRunFor, useSimulation } from '../../../../../../lib/content';
+import { useScope } from '../../../../../../lib/video-scope';
 
 type Sort = 'score' | 'competition' | 'az';
 const SORTS = [{ id: 'score', label: 'Score' }, { id: 'competition', label: 'Lowest competition' }, { id: 'az', label: 'A–Z' }] as const;
@@ -19,6 +20,7 @@ const COMPS = [{ id: 'all', label: 'All' }, { id: 'low', label: 'Low' }, { id: '
 
 export default function NicheDiscovery() {
   const { id } = useParams<{ id: string }>();
+  const scope = useScope(id);
   const qc = useQueryClient();
   const [version, setVersion] = useState<number | null>(null);
   const niches = useNiches(id, version);
@@ -100,7 +102,7 @@ export default function NicheDiscovery() {
           </Note>
         )}
         {selected ? (
-          <Note tone="ok" icon="check" label="Picked niche" action={<Link href={`/projects/${id}/research`}><Button variant="secondary">See ideas<Icon name="chevron" className="h-3.5 w-3.5" /></Button></Link>}>
+          <Note tone="ok" icon="check" label="Picked niche" action={<Link href={scope.href('research')}><Button variant="secondary">See ideas<Icon name="chevron" className="h-3.5 w-3.5" /></Button></Link>}>
             Picked: <b className="font-medium text-fg">{selected.title}</b>. Content Research generates ideas for this niche.
           </Note>
         ) : gate ? (
@@ -151,7 +153,7 @@ export default function NicheDiscovery() {
               canPick={!!gate}
               busy={pick.isPending}
               onPick={() => pick.mutate(index)}
-              researchHref={`/projects/${id}/research`}
+              researchHref={scope.href('research')}
             />
           ))}
         </ul>

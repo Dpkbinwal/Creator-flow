@@ -3,6 +3,7 @@ import type { MediaVersion, QcReport, StepTask } from '@prisma/client';
 import { effectiveMode, type MediaVersionView, type QcCheck, type QcReportView, type SceneStage, type VideoMode, type VideoSceneView, type VideoView, type NodeId } from '@cf/shared';
 import { Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
+import { resolveVideo } from '../../../platform/videos';
 import { AiGateway } from '../../ai-gateway/public';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
@@ -10,6 +11,9 @@ import { MediaService } from '../../media/public';
 
 const stage = (status: string | undefined, stepStatus?: string): SceneStage =>
   status === 'succeeded' ? 'done' : status === 'failed' ? (stepStatus === 'waiting_gate' ? 'waiting' : 'failed') : status === 'running' || status === 'failed_retryable' ? 'running' : 'pending';
+
+/** Which video: a video id, or a project id = that project's newest video (docs/23). */
+export type VideoRef = { videoId: string } | { projectId: string };
 
 /** Video Studio and final versions (FR-VID-01..05, FR-MOT-04/05, FR-REN-03, FR-QC-01). */
 @Injectable()
@@ -50,10 +54,12 @@ export class ProductionService {
     };
   }
 
-  async video(a: AuthContext, projectId: string): Promise<VideoView> {
-    const p = await this.project(a, projectId);
+  async video(a: AuthContext, ref: VideoRef): Promise<VideoView> {
+    const { project: p, video, settings } = await resolveVideo(this.prisma, a.workspaceId, ref);
+    const projectId = p.id;
+    const videoId = video.id;
     // The latest run that includes video generation, else the latest run.
-    const runs = await this.prisma.workflowRun.findMany({ where: { projectId }, orderBy: { createdAt: 'desc' }, take: 10, include: { steps: { where: { node: { in: ['story', 'image', 'video'] } }, include: { tasks: true } } } });
+    const runs = await this.prisma.workflowRun.findMany({ where: { videoId }, orderBy: { createdAt: 'desc' }, take: 10, include: { steps: { where: { node: { in: ['story', 'image', 'video'] } }, include: { tasks: true } } } });
     const run = runs.find((r) => r.steps.some((s) => s.node === 'video' && s.status !== 'disabled')) ?? runs[0] ?? null;
     const imageStep = run?.steps.find((s) => s.node === 'image');
     const videoStep = run?.steps.find((s) => s.node === 'video');
@@ -61,13 +67,13 @@ export class ProductionService {
     const storyOut = storyStep?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: storyStep.outputId } }) : null;
     const sbId = (storyOut?.data as { storyboardId?: string } | null)?.storyboardId;
     const sb = (sbId && (await this.prisma.storyboard.findUnique({ where: { id: sbId }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } })))
-      || (await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } }));
+      || (await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } }));
 
     const taskOf = (tasks: StepTask[] | undefined, n: number) => tasks?.find((t) => t.sceneNo === n);
     const costs = run ? await this.prisma.aiUsage.groupBy({ by: ['taskId'], where: { runId: run.id, taskId: { not: null } }, _sum: { cost: true } }) : [];
     const costOf = new Map(costs.map((c) => [c.taskId, Number(c._sum.cost ?? 0)]));
-    const latestSb = sb ? await this.prisma.storyboard.findFirst({ where: { projectId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { select: { sceneNo: true, videoModeOverride: true } } } }) : null;
-    const motions = await this.prisma.motionVersion.findMany({ where: { projectId }, orderBy: { version: 'desc' } });
+    const latestSb = sb ? await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { select: { sceneNo: true, videoModeOverride: true } } } }) : null;
+    const motions = await this.prisma.motionVersion.findMany({ where: { videoId }, orderBy: { version: 'desc' } });
 
     const scenes: VideoSceneView[] = [];
     for (const s of sb?.scenes ?? []) {
@@ -81,7 +87,7 @@ export class ProductionService {
       const override = later ? later.videoModeOverride : s.videoModeOverride;
       scenes.push({
         sceneNo: s.sceneNo, durationMs: s.durationMs, caption: s.caption, narration: s.narration, prompt: s.prompt,
-        mode: effectiveMode(override, p.videoMode as VideoMode), modeOverridden: !!override,
+        mode: effectiveMode(override, settings.videoMode as VideoMode), modeOverridden: !!override,
         image: {
           stage: io?.skipped ? 'done' : stage(it?.status, imageStep?.status), url: io?.imageAssetId ? this.media.fileUrl(io.imageAssetId) : null,
           thumbUrl: io?.imageAssetId ? this.media.fileUrl(io.imageAssetId) : null, providerId: io?.providerId ?? null, error: it?.error ?? null, attempt: it?.attempt ?? 0,
@@ -103,27 +109,35 @@ export class ProductionService {
       });
     }
 
-    const versions = await this.prisma.mediaVersion.findMany({ where: { projectId, format: '9x16' }, orderBy: { version: 'desc' }, include: { qc: true } });
+    const versions = await this.prisma.mediaVersion.findMany({ where: { videoId, format: '9x16' }, orderBy: { version: 'desc' }, include: { qc: true } });
     const final = versions[0] ?? null;
     const nodes = run ? (await this.prisma.workflowStep.findMany({ where: { runId: run.id, status: { not: 'disabled' } }, select: { node: true } })).map((x) => x.node as NodeId) : [];
-    const estimate = nodes.length ? await this.gateway.estimate(a.workspaceId, nodes, projectId) : { costUsd: 0 };
+    const estimate = nodes.length ? await this.gateway.estimate(a.workspaceId, nodes, projectId, settings.videoMode) : { costUsd: 0 };
     return {
-      projectId, runId: run?.id ?? null, runStatus: run?.status ?? null, videoMode: p.videoMode as VideoMode, storyboardVersion: sb?.version ?? null,
+      projectId, videoId, runId: run?.id ?? null, runStatus: run?.status ?? null, videoMode: settings.videoMode as VideoMode, storyboardVersion: sb?.version ?? null,
       scenes, final: final ? this.versionView(final) : null, versions: versions.map((v) => this.versionView(v)), qc: await this.qcView(final?.qc ?? null),
       estimateUsd: estimate.costUsd, actualUsd: run ? Number(run.costActual) : 0,
     };
   }
 
-  async setMode(a: AuthContext, projectId: string, videoMode: VideoMode) {
+  /** Project route = the project default; video route = that video's own mode (docs/23). */
+  async setMode(a: AuthContext, ref: VideoRef, videoMode: VideoMode) {
+    if ('videoId' in ref) {
+      const { project, video, settings } = await resolveVideo(this.prisma, a.workspaceId, ref);
+      await this.prisma.video.update({ where: { id: video.id }, data: { videoMode, version: { increment: 1 } } });
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.video_mode', targetType: 'project', targetId: project.id, before: { videoMode: settings.videoMode }, after: { videoMode, videoId: video.id }, ip: a.ip });
+      return { videoMode };
+    }
+    const projectId = ref.projectId;
     const p = await this.project(a, projectId);
     await this.prisma.project.update({ where: { id: projectId }, data: { videoMode, version: { increment: 1 } } });
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.video_mode', targetType: 'project', targetId: projectId, before: { videoMode: p.videoMode }, after: { videoMode }, ip: a.ip });
     return { videoMode };
   }
 
-  async versions(a: AuthContext, projectId: string) {
-    await this.project(a, projectId);
-    const rows = await this.prisma.mediaVersion.findMany({ where: { projectId }, orderBy: { version: 'desc' } });
+  async versions(a: AuthContext, ref: VideoRef) {
+    const { video } = await resolveVideo(this.prisma, a.workspaceId, ref);
+    const rows = await this.prisma.mediaVersion.findMany({ where: { videoId: video.id }, orderBy: { version: 'desc' } });
     return { items: rows.map((v) => this.versionView(v)) };
   }
 

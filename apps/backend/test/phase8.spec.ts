@@ -14,6 +14,7 @@ import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 import { hashPassword } from '../src/modules/auth/public';
 import { encryptSecret } from '../src/platform/crypto';
+import { videoOf } from './videos';
 
 const API = '/api/v1';
 const PW = 'correct horse battery staple';
@@ -46,7 +47,7 @@ async function seedPost(s: Session, o: { projectId: string; clientId: string; ac
   await prisma.simPlatformPost.create({ data: { platform: o.platform, accountExternalId: o.externalAccount, containerId: `c_${randomUUID()}`, externalId, tag: 'cf:test', title: o.title, status: 'published', publishedAt } });
   return prisma.post.create({
     data: {
-      workspaceId: s.workspaceId, projectId: o.projectId, clientId: o.clientId, mediaVersionId: randomUUID(), accountId: o.accountId, platform: o.platform, title: o.title, caption: 'caption',
+      workspaceId: s.workspaceId, projectId: o.projectId, videoId: await videoOf(prisma, o.projectId), clientId: o.clientId, mediaVersionId: randomUUID(), accountId: o.accountId, platform: o.platform, title: o.title, caption: 'caption',
       status: 'published', externalPostId: externalId, permalink: `http://localhost:3000/api/v1/sim-platform/${o.platform}/${externalId}`, publishedAt, publishAt: publishedAt,
     },
   });
@@ -80,7 +81,7 @@ beforeAll(async () => {
   const [pa, pb] = await Promise.all([mk('Cafe tools'), mk('Winter menu')]);
   projectA = pa.id; projectB = pb.id;
   // Project A cost $0.50 to make (FR-ANL-03); B cost nothing.
-  await prisma.workflowRun.create({ data: { workspaceId: s.workspaceId, projectId: projectA, templateKey: 'full', runMode: 'hybrid', videoMode: 'cheap', status: 'completed', createdBy: s.userId, costActual: new Prisma.Decimal(0.5) } });
+  await prisma.workflowRun.create({ data: { workspaceId: s.workspaceId, projectId: projectA, videoId: await videoOf(prisma, projectA), templateKey: 'full', runMode: 'hybrid', videoMode: 'cheap', status: 'completed', createdBy: s.userId, costActual: new Prisma.Decimal(0.5) } });
   const yt = await account(s, client.id, 'youtube');
   const ig = await account(s, client.id, 'instagram');
   posts = [

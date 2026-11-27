@@ -8,6 +8,7 @@ import { publishSimulation } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
+import { settingsOf, touchVideo } from '../../../platform/videos';
 import { ApprovalService } from '../../approval/public';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
@@ -34,6 +35,8 @@ export class PostsService {
 
   changed(p: { id: string; workspaceId: string; status: string }) {
     this.realtime.workspace(p.workspaceId, { type: 'post.updated', payload: { postId: p.id, status: p.status, at: new Date().toISOString() } });
+    // docs/23: the video's status follows its posts (scheduled → published / failed).
+    void this.prisma.post.findUnique({ where: { id: p.id }, select: { videoId: true } }).then((r) => touchVideo(this.prisma, r?.videoId)).catch(() => null);
   }
 
   async views(rows: (Post & { attempt: PublishAttempt | null })[]): Promise<PostView[]> {
@@ -48,7 +51,7 @@ export class PostsService {
       const c = clients.find((x) => x.id === p.clientId);
       const v = versions.find((x) => x.id === p.mediaVersionId);
       return {
-        id: p.id, projectId: p.projectId, projectTitle: projects.find((x) => x.id === p.projectId)?.title ?? '', clientId: p.clientId, clientName: c?.name ?? '', runId: p.runId,
+        id: p.id, projectId: p.projectId, videoId: p.videoId, projectTitle: projects.find((x) => x.id === p.projectId)?.title ?? '', clientId: p.clientId, clientName: c?.name ?? '', runId: p.runId,
         mediaVersionId: p.mediaVersionId, version: v?.version ?? 0, accountId: p.accountId, accountName: accounts.find((x) => x.id === p.accountId)?.displayName ?? '', platform: p.platform as SocialPlatform,
         title: p.title, caption: p.caption, hashtags: p.hashtags, visibility: p.visibility as Visibility, firstComment: p.firstComment, aiDisclosure: p.aiDisclosure,
         coverUrl: p.coverAssetId ? this.media.fileUrl(p.coverAssetId) : null, thumbUrl: v?.thumbAssetId ? this.media.fileUrl(v.thumbAssetId) : null,
@@ -67,25 +70,26 @@ export class PostsService {
   }
   async get(a: AuthContext, id: string) { return (await this.views([await this.findPost(a, id)]))[0]!; }
 
-  async list(a: AuthContext, q: { from?: string; to?: string; clientId?: string; projectId?: string; platform?: SocialPlatform; status?: PostStatus }) {
+  async list(a: AuthContext, q: { from?: string; to?: string; clientId?: string; projectId?: string; videoId?: string; platform?: SocialPlatform; status?: PostStatus }) {
     const range = q.from || q.to ? { gte: q.from ? new Date(q.from) : undefined, lt: q.to ? new Date(q.to) : undefined } : undefined;
     const rows = await this.prisma.post.findMany({
       where: {
-        workspaceId: a.workspaceId, status: q.status ?? { not: 'cancelled' }, ...(q.clientId ? { clientId: q.clientId } : {}), ...(q.projectId ? { projectId: q.projectId } : {}), ...(q.platform ? { platform: q.platform } : {}),
+        workspaceId: a.workspaceId, status: q.status ?? { not: 'cancelled' }, ...(q.clientId ? { clientId: q.clientId } : {}), ...(q.projectId ? { projectId: q.projectId } : {}), ...(q.videoId ? { videoId: q.videoId } : {}), ...(q.platform ? { platform: q.platform } : {}),
         // A post sits on the calendar at its publish time, or when it was published / created.
         ...(range ? { OR: [{ publishAt: range }, { publishedAt: range }, { publishAt: null, publishedAt: null, createdAt: range }] } : {}),
       },
       include: { attempt: true },
       // With a date range (calendar) up to 500 in time order; without one, the 100 most recent (NFR-PERF-02).
-      orderBy: range || q.projectId ? [{ publishAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }] : [{ createdAt: 'desc' }], take: range || q.projectId ? 500 : 100,
+      orderBy: range || q.projectId || q.videoId ? [{ publishAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }] : [{ createdAt: 'desc' }], take: range || q.projectId || q.videoId ? 500 : 100,
     });
     return { items: await this.views(rows) };
   }
 
-  /** Script-based defaults for the publish form (and the run's Publish step). */
-  async defaults(projectId: string) {
-    const s = await this.prisma.script.findFirst({ where: { projectId }, orderBy: [{ createdAt: 'desc' }] });
-    const p = await this.prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { title: true } });
+  /** Script-based defaults for the publish form (and the run's Publish step), from the video's newest script. */
+  async defaults(videoId: string) {
+    const s = await this.prisma.script.findFirst({ where: { videoId }, orderBy: [{ createdAt: 'desc' }] });
+    const video = await this.prisma.video.findUniqueOrThrow({ where: { id: videoId }, include: { project: true } });
+    const p = { title: settingsOf(video.project, video).title };
     const words = (s?.title ?? p.title).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).slice(0, 3);
     return {
       title: (s?.title ?? p.title).slice(0, 100),
@@ -107,13 +111,14 @@ export class PostsService {
     const v = await this.prisma.mediaVersion.findFirst({ where: { id: versionId, workspaceId: a.workspaceId } });
     if (!v) throw Errors.notFound('Media version');
     const p = await this.prisma.project.findUniqueOrThrow({ where: { id: v.projectId }, include: { client: true } });
+    const settings = settingsOf(p, await this.prisma.video.findUniqueOrThrow({ where: { id: v.videoId } }));
     const ap = await this.approvals.liveFor(versionId);
     const accounts = await this.prisma.socialAccount.findMany({ where: { workspaceId: a.workspaceId, clientId: p.clientId }, orderBy: { platform: 'asc' } });
     const existing = await this.prisma.post.findMany({ where: { mediaVersionId: versionId, status: { not: 'cancelled' } }, include: { attempt: true } });
     return {
       mediaVersionId: v.id, version: v.version, approved: ap?.status === 'approved' && ap.sha256 === v.sha256, approvalStatus: ap?.status ?? null, approvedBy: ap?.status === 'approved' ? ap.decidedByName : null,
-      projectId: p.id, clientId: p.clientId, clientName: p.client.name, clientTimezone: p.client.timezone, projectPlatforms: p.platforms as SocialPlatform[], publishAt: p.publishAt?.toISOString() ?? null,
-      defaults: await this.defaults(p.id), accounts: await this.accounts.views(accounts), existing: await this.views(existing),
+      projectId: p.id, clientId: p.clientId, clientName: p.client.name, clientTimezone: p.client.timezone, projectPlatforms: settings.platforms, publishAt: settings.publishAt?.toISOString() ?? null,
+      defaults: await this.defaults(v.videoId), accounts: await this.accounts.views(accounts), existing: await this.views(existing),
       thumbUrl: v.thumbAssetId ? this.media.fileUrl(v.thumbAssetId) : null, durationMs: v.durationMs,
     };
   }
@@ -152,7 +157,7 @@ export class PostsService {
       const out: string[] = [];
       for (const t of body.targets) {
         const acc = accounts.find((x) => x.id === t.accountId)!;
-        out.push(await this.insert(tx, { workspaceId: a.workspaceId, projectId: p.id, clientId: p.clientId, runId: null, mediaVersionId: v.id, accountId: acc.id, platform: acc.platform as SocialPlatform, createdBy: a.userId, simulate: body.simulate ?? null, needsReconnect: acc.status === 'needs_reconnect' ? acc.displayName : null }, t));
+        out.push(await this.insert(tx, { workspaceId: a.workspaceId, projectId: p.id, videoId: v.videoId, clientId: p.clientId, runId: null, mediaVersionId: v.id, accountId: acc.id, platform: acc.platform as SocialPlatform, createdBy: a.userId, simulate: body.simulate ?? null, needsReconnect: acc.status === 'needs_reconnect' ? acc.displayName : null }, t));
       }
       return out;
     }).catch((e) => {
@@ -166,13 +171,13 @@ export class PostsService {
   }
 
   /** Insert one post (also used by the run's Publish step, inside its transaction). */
-  async insert(tx: Tx, base: { id?: string; workspaceId: string; projectId: string; clientId: string; runId: string | null; mediaVersionId: string; accountId: string; platform: SocialPlatform; createdBy: string | null; simulate: object | null; needsReconnect: string | null }, t: Pick<PostTarget, 'title' | 'caption' | 'hashtags' | 'visibility' | 'firstComment' | 'publishAt' | 'coverAssetId'> & { aiDisclosure?: boolean }) {
+  async insert(tx: Tx, base: { id?: string; workspaceId: string; projectId: string; videoId: string; clientId: string; runId: string | null; mediaVersionId: string; accountId: string; platform: SocialPlatform; createdBy: string | null; simulate: object | null; needsReconnect: string | null }, t: Pick<PostTarget, 'title' | 'caption' | 'hashtags' | 'visibility' | 'firstComment' | 'publishAt' | 'coverAssetId'> & { aiDisclosure?: boolean }) {
     const when = t.publishAt ? new Date(t.publishAt) : null;
     const future = !!when && when.getTime() > Date.now() + 1000;
     const status: PostStatus = base.needsReconnect ? 'held' : future ? 'scheduled' : 'queued';
     const row = await tx.post.create({
       data: {
-        ...(base.id ? { id: base.id } : {}), workspaceId: base.workspaceId, projectId: base.projectId, clientId: base.clientId, runId: base.runId, mediaVersionId: base.mediaVersionId, accountId: base.accountId, platform: base.platform,
+        ...(base.id ? { id: base.id } : {}), workspaceId: base.workspaceId, projectId: base.projectId, videoId: base.videoId, clientId: base.clientId, runId: base.runId, mediaVersionId: base.mediaVersionId, accountId: base.accountId, platform: base.platform,
         title: t.title ?? null, caption: t.caption ?? '', hashtags: (t.hashtags ?? []).map((h) => (h.startsWith('#') ? h : `#${h}`)), visibility: t.visibility ?? 'public', firstComment: t.firstComment ?? null, aiDisclosure: t.aiDisclosure ?? true,
         coverAssetId: t.coverAssetId ?? null, publishAt: when ?? new Date(), status, holdReason: base.needsReconnect ? `Reconnect ${base.needsReconnect} to publish` : null,
         simulate: (base.simulate ?? undefined) as Prisma.InputJsonValue | undefined, createdBy: base.createdBy,

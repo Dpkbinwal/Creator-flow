@@ -12,6 +12,8 @@ import { Icon } from '../../../components/icons';
 import { StatTile } from '../../../components/list-kit';
 import { cx, PlatformMark, PostDialog, PostDot } from '../../../components/publishing';
 import { Card, ErrorBanner, Select, Skeleton } from '../../../components/ui';
+import { VIDEO_STATUS } from '../../../lib/videos';
+import type { VideoBrief } from '@cf/shared';
 import { api, POST_STATUSES, SOCIAL_PLATFORMS, type Client, type Page, type PostStatus, type PostView, type SocialPlatform } from '../../../lib/api';
 import {
   addDays, ATTENTION, canReschedule, dayKey, fmtTimeTz, fmtTz, fromZoned, IN_FLIGHT, platformName, POST_LABEL, postWhen, timeKey, usePostAction, usePosts,
@@ -77,6 +79,21 @@ function Calendar() {
   }), [days, tz]);
   const posts = usePosts({ ...range, ...(clientId ? { clientId } : {}), ...(platform ? { platform } : {}), ...(status !== 'active' ? { status } : {}) });
   const items = useMemo(() => (posts.data ?? []).filter((p) => (status === 'active' ? p.status !== 'cancelled' : p.status === status)), [posts.data, status]);
+  // docs/23 P5: scheduled videos that have no posts yet (still being made, in review, late) sit on their slot, dashed.
+  const planned = useQuery({
+    queryKey: ['videos', 'planned', range.from, range.to, clientId],
+    enabled: status === 'active' && !platform,
+    queryFn: async () => (await api<{ items: VideoBrief[] }>(`/videos?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}${clientId ? `&clientId=${clientId}` : ''}`)).data.items,
+  });
+  const vByDay = useMemo(() => {
+    const m = new Map<string, VideoBrief[]>();
+    for (const v of planned.data ?? []) {
+      if (!v.slotAt || !['planned', 'producing', 'in_review', 'late', 'approved'].includes(v.status)) continue;
+      const k = dayKey(v.slotAt, tz);
+      m.set(k, [...(m.get(k) ?? []), v]);
+    }
+    return m;
+  }, [planned.data, tz]);
   const byDay = useMemo(() => {
     const m = new Map<string, PostView[]>();
     for (const p of items) {
@@ -278,6 +295,15 @@ function Calendar() {
                         />
                       </li>
                     ))}
+                    {(vByDay.get(day) ?? []).map((v) => (
+                      <li key={v.id} className="min-w-0">
+                        <Link href={`/projects/${v.projectId}/videos/${v.id}`} title={`Video #${v.seq} · ${v.title} · ${VIDEO_STATUS[v.status].label}`}
+                          className={cx('flex min-w-0 items-center gap-1.5 rounded-[6px] border border-dashed px-1.5 py-0.5 text-[11px] hover:bg-surface-2', v.status === 'late' ? 'border-bad/60 text-bad' : 'border-line-2 text-fg-2')}>
+                          <span className="font-mono">{v.slotAt ? fmtTimeTz(v.slotAt, tz) : ''}</span>
+                          <span className="min-w-0 flex-1 truncate">#{v.seq} {v.title}</span>
+                        </Link>
+                      </li>
+                    ))}
                   </ul>
                 </li>
               );
@@ -299,8 +325,21 @@ function Calendar() {
           <Card className="overflow-hidden">
             <div className="flex items-baseline justify-between gap-2 border-b border-line px-4 py-3">
               <h2 className="truncate font-semibold tracking-tight">{dayTitle(agendaDay)}</h2>
-              <span className="shrink-0 text-xs text-fg-3">{agendaDay === today ? 'Today · ' : ''}{agenda.length} post{agenda.length === 1 ? '' : 's'}</span>
+              <span className="shrink-0 text-xs text-fg-3">{agendaDay === today ? 'Today · ' : ''}{agenda.length} post{agenda.length === 1 ? '' : 's'}{(vByDay.get(agendaDay) ?? []).length ? ` · ${(vByDay.get(agendaDay) ?? []).length} planned` : ''}</span>
             </div>
+            {(vByDay.get(agendaDay) ?? []).length > 0 && (
+              <ul className="space-y-1 border-b border-line p-3" aria-label="Planned videos on this day">
+                {(vByDay.get(agendaDay) ?? []).map((v) => (
+                  <li key={v.id}>
+                    <Link href={`/projects/${v.projectId}/videos/${v.id}`} className="flex items-center gap-2 rounded-ctl border border-dashed border-line-2 px-2.5 py-1.5 text-sm hover:bg-surface-2">
+                      <span className="font-mono text-xs text-fg-3">{v.slotAt ? fmtTimeTz(v.slotAt, tz) : ''}</span>
+                      <span className="min-w-0 flex-1 truncate">#{v.seq} {v.title}<span className="block truncate text-xs text-fg-3">{v.clientName} · {v.projectTitle}</span></span>
+                      <span className={cx('shrink-0 text-xs', v.status === 'late' ? 'text-bad' : 'text-fg-3')}>{VIDEO_STATUS[v.status].label}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
             {agenda.length ? (
               <ul className="max-h-[300px] space-y-1.5 overflow-auto p-3">{agenda.map((p) => <li key={p.id}><PostChip post={p} big onOpen={() => setOpen(p)} /></li>)}</ul>
             ) : <p className="px-4 py-6 text-center text-sm text-fg-3">No posts on this day. Click a day number to look at another.</p>}

@@ -14,6 +14,7 @@ import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 import { hashPassword } from '../src/modules/auth/public';
 import { productionChecks } from '../src/platform/production';
+import { videoOf } from './videos';
 
 const API = '/api/v1';
 const PW = 'correct horse battery staple';
@@ -42,7 +43,7 @@ const send = (s: Session, method: 'post' | 'put' | 'patch' | 'delete', url: stri
 async function project(ws: string, withVideo = true, clientName = `Pilot ${randomUUID().slice(0, 5)}`) {
   const c = await prisma.client.create({ data: { workspaceId: ws, name: clientName } });
   const p = await prisma.project.create({ data: { workspaceId: ws, clientId: c.id, title: `UAT video ${randomUUID().slice(0, 4)}` } });
-  if (withVideo) await prisma.mediaVersion.create({ data: { workspaceId: ws, projectId: p.id, version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 15_000, width: 1080, height: 1920, fps: 30, sizeBytes: 1 } });
+  if (withVideo) await prisma.mediaVersion.create({ data: { workspaceId: ws, projectId: p.id, videoId: await videoOf(prisma, p.id), version: 1, assetId: randomUUID(), sha256: 'x'.repeat(64), durationMs: 15_000, width: 1080, height: 1920, fps: 30, sizeBytes: 1 } });
   return { clientId: c.id, projectId: p.id };
 }
 const signed = (payload: object, secret = 'sim-meta-app-secret') => {
@@ -163,7 +164,7 @@ describe('compliance', () => {
   it('NFR-CMP-04: posts carry the AI-content label by default and it can be turned off before publishing', async () => {
     const v = await project(admin.workspaceId);
     const acc = await prisma.socialAccount.create({ data: { workspaceId: admin.workspaceId, clientId: v.clientId, platform: 'youtube', externalId: `sim-yt-${randomUUID()}`, displayName: 'Pilot YT', scopes: [] } });
-    const post = await prisma.post.create({ data: { workspaceId: admin.workspaceId, projectId: v.projectId, clientId: v.clientId, mediaVersionId: randomUUID(), accountId: acc.id, platform: 'youtube', title: 'Five café tools', publishAt: new Date(Date.now() + 86_400_000) } });
+    const post = await prisma.post.create({ data: { workspaceId: admin.workspaceId, projectId: v.projectId, videoId: await videoOf(prisma, v.projectId), clientId: v.clientId, mediaVersionId: randomUUID(), accountId: acc.id, platform: 'youtube', title: 'Five café tools', publishAt: new Date(Date.now() + 86_400_000) } });
     expect((await get(admin, `/posts/${post.id}`)).body.aiDisclosure).toBe(true);
     const off = await send(admin, 'patch', `/posts/${post.id}`, { aiDisclosure: false });
     expect(off.status).toBe(200);
@@ -175,7 +176,7 @@ describe('compliance', () => {
     const v = await project(admin.workspaceId);
     const metaUser = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
     const acc = await prisma.socialAccount.create({ data: { workspaceId: admin.workspaceId, clientId: v.clientId, platform: 'instagram', externalId: metaUser, displayName: 'Pilot IG', scopes: [], accessTokenEnc: 'x', refreshTokenEnc: 'y' } });
-    const post = await prisma.post.create({ data: { workspaceId: admin.workspaceId, projectId: v.projectId, clientId: v.clientId, mediaVersionId: randomUUID(), accountId: acc.id, platform: 'instagram', status: 'scheduled', publishAt: new Date(Date.now() + 86_400_000) } });
+    const post = await prisma.post.create({ data: { workspaceId: admin.workspaceId, projectId: v.projectId, videoId: await videoOf(prisma, v.projectId), clientId: v.clientId, mediaVersionId: randomUUID(), accountId: acc.id, platform: 'instagram', status: 'scheduled', publishAt: new Date(Date.now() + 86_400_000) } });
 
     const bad = await request(app.getHttpServer()).post(`${API}/platforms/meta/data-deletion`).type('form').send({ signed_request: signed({ algorithm: 'HMAC-SHA256', user_id: metaUser }, 'wrong-secret') });
     expect(bad.status).toBe(400);

@@ -47,8 +47,14 @@ export const ReviewDecisionBody = z
   .refine((b) => b.decision === 'approve' || (b.comment?.length ?? 0) >= 3, { message: 'Say what should change (at least a few words).', path: ['comment'] });
 export type ReviewDecisionBody = z.infer<typeof ReviewDecisionBody>;
 
+/** docs/23, ADR-013: a team member approves (or asks for changes) in the app. */
+export const TeamDecisionBody = z
+  .object({ decision: z.enum(['approve', 'request_changes']), comment: z.string().trim().max(2000).optional() })
+  .strict();
+export type TeamDecisionBody = z.infer<typeof TeamDecisionBody>;
+
 export const ApprovalQuery = z
-  .object({ status: z.enum(['pending', 'changes_requested', 'approved', 'void', 'open', 'all']).default('open'), projectId: z.string().uuid().optional() })
+  .object({ status: z.enum(['pending', 'changes_requested', 'approved', 'void', 'open', 'all']).default('open'), projectId: z.string().uuid().optional(), videoId: z.string().uuid().optional() })
   .strict();
 
 // ───────────────────────── views ─────────────────────────
@@ -66,6 +72,8 @@ export interface ReviewLinkView {
 /** Team-side view (queue rows and the detail panel). */
 export interface ApprovalView {
   id: string; status: ApprovalStatus; projectId: string; projectTitle: string; clientId: string; clientName: string;
+  /** docs/23: the video under review and its title ("<project>" for video #1, "<project> #n" after). */
+  videoId?: string; videoTitle?: string;
   runId: string | null; mediaVersionId: string; version: number; sha256: string;
   videoUrl: string; thumbUrl: string | null; durationMs: number | null;
   dueAt: string | null; overdue: boolean; message: string | null; clientEmail: string | null;
@@ -92,4 +100,48 @@ export interface ReviewPortalView {
   /** Other versions of this video (metadata only, no files: the token covers this version alone). */
   history: { version: number; createdAt: string; status: ApprovalStatus | null; current: boolean }[];
   newerVersion: number | null; // this version was replaced; the team will send a new link
+}
+
+// ───────────────────────── project review link (docs/23 P5, ADR-013) ─────────────────────────
+// One link per project for the client: every video waiting for review and every late video, decided one by one.
+
+export const CreateBatchLinkBody = z
+  .object({
+    expiresInDays: z.number().int().min(1).max(30).default(14),
+    clientEmail: z.string().trim().email().max(200).optional(),
+    message: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+export type CreateBatchLinkBody = z.infer<typeof CreateBatchLinkBody>;
+
+export const BatchDecisionBody = z
+  .object({
+    decision: z.enum(['approve', 'request_changes']),
+    comment: z.string().trim().max(2000).optional(),
+    authorName: z.string().trim().min(1).max(80),
+  })
+  .strict();
+export type BatchDecisionBody = z.infer<typeof BatchDecisionBody>;
+
+export const BatchLateBody = z.object({ decision: z.enum(['post_late', 'skip']), authorName: z.string().trim().min(1).max(80) }).strict();
+export type BatchLateBody = z.infer<typeof BatchLateBody>;
+
+export interface BatchLinkView {
+  id: string; expiresAt: string; revokedAt: string | null; lastUsedAt: string | null; createdAt: string; createdByName: string | null;
+  clientEmail: string | null; status: 'active' | 'expired' | 'revoked';
+}
+export interface BatchLinkCreated { link: BatchLinkView; url: string; emailed: boolean; emailNote: string }
+
+export interface BatchPortalItem {
+  videoId: string; seq: number; title: string; topic: string | null;
+  /** The video's state: in_review (decide), late (post late / skip; maybe also decide), approved / scheduled / published (done). */
+  videoStatus: string; slotAt: string | null; platforms: string[]; lateDecision: 'post_late' | 'skip' | null;
+  /** The version waiting for a decision, if any (approve / request changes). */
+  approval: { id: string; status: ApprovalStatus; version: number; sha256: string; videoUrl: string; posterUrl: string | null; durationMs: number | null; decidedByName: string | null; decisionComment: string | null } | null;
+}
+export interface BatchPortalView {
+  workspaceName: string; clientName: string; projectTitle: string; brandColor: string | null; message: string | null; expiresAt: string;
+  items: BatchPortalItem[];
+  /** Counts for the header: waiting for you / late / done in the last 7 days. */
+  counts: { toReview: number; late: number; done: number };
 }
