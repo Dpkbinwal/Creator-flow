@@ -22,7 +22,7 @@
     "@aws-sdk/client-s3": "^3.1178.0",
     "@aws-sdk/s3-request-presigner": "^3.1178.0",
     "@bull-board/api": "^6.7.0",
-    "@bull-board/express": "^6.7.0",
+    "@bull-board/express": "^9.14.0",
     "@cf/shared": "workspace:*",
     "@huggingface/transformers": "3.8.1",
     "@nestjs/common": "^10.4.15",
