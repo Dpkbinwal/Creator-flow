@@ -9,6 +9,7 @@ import { config, renderWorkDir } from '../../../platform/config';
 import { diskInfo, purgeTemp } from '../../../platform/disk';
 import { logger } from '../../../platform/logger';
 import { analyzeFile } from './analyze';
+import { parseWavHeader } from './audio';
 import { assemble as assembleVideo } from './assemble';
 import { BrowserPool, LoadTimeout } from './browser';
 import { captionsAss as buildCaptions } from './captions';
@@ -199,6 +200,40 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
           { signal: scope.signal, cwd: tmp.dir },
         );
         return await fsp.readFile(path.join(tmp.dir, 'out.mp4'));
+      } finally {
+        await tmp.cleanup();
+      }
+    });
+  }
+
+  /**
+   * FR-VO-03: replace [startS, endS) of a voice track with a new segment, joined with short equal-power crossfades so
+   * there is no click. Output: 16-bit PCM WAV at the track's sample rate, mono (what the voice step stores).
+   */
+  async spliceAudio(track: Buffer, segment: Buffer, opts: { startS: number; endS: number; crossfadeS?: number }, signal: AbortSignal): Promise<Buffer> {
+    const info = parseWavHeader(track);
+    if (!info) throw PermanentError('The voice track is not a WAV file');
+    const total = info.durationMs / 1000;
+    const x = opts.crossfadeS ?? 0.03;
+    const start = Math.max(0, Math.min(total, opts.startS));
+    const end = Math.max(start, Math.min(total, opts.endS));
+    const fmt = `aformat=sample_fmts=s16:sample_rates=${info.sampleRate}:channel_layouts=mono`;
+    const head = start > x * 2; // enough audio before the line to crossfade into
+    const tail = total - end > x * 2;
+    const parts = [`[0:a]${fmt},asplit=2[t1][t2]`, `[1:a]${fmt},asetpts=PTS-STARTPTS[mid]`];
+    parts.push(head ? `[t1]atrim=0:${start.toFixed(4)},asetpts=PTS-STARTPTS[a]` : '[t1]anullsink');
+    parts.push(tail ? `[t2]atrim=start=${end.toFixed(4)},asetpts=PTS-STARTPTS[c]` : '[t2]anullsink');
+    let cur = '[mid]';
+    if (head) { parts.push(`[a]${cur}acrossfade=d=${x}:c1=qsin:c2=qsin[ab]`); cur = '[ab]'; }
+    if (tail) { parts.push(`${cur}[c]acrossfade=d=${x}:c1=qsin:c2=qsin[abc]`); cur = '[abc]'; }
+    parts.push(`${cur}anull[out]`);
+    return this.heavy(signal, 120_000, () => TransientError('Voice splice timed out'), async (scope) => {
+      const tmp = await makeTempDir(this.opts.workDir);
+      try {
+        await fsp.writeFile(path.join(tmp.dir, 'track.wav'), track);
+        await fsp.writeFile(path.join(tmp.dir, 'seg.wav'), segment);
+        await ffmpeg(['-y', '-loglevel', 'error', '-i', 'track.wav', '-i', 'seg.wav', '-filter_complex', parts.join(';'), '-map', '[out]', '-c:a', 'pcm_s16le', '-f', 'wav', 'out.wav'], { signal: scope.signal, cwd: tmp.dir });
+        return await fsp.readFile(path.join(tmp.dir, 'out.wav'));
       } finally {
         await tmp.cleanup();
       }

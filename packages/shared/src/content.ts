@@ -145,6 +145,8 @@ export interface WordTiming { w: string; s: number; e: number } // seconds
 export interface VoiceView {
   id: string; version: number; scriptId: string; scriptVersion: number; stale: boolean; voice: string; speed: number; language: string;
   providerId: string; alignerId: string; simulated: boolean; durationMs: number; audioUrl: string; words: WordTiming[]; createdAt: string;
+  /** FR-VO-03: one line per script scene, with its span in the track (they tile the track). */
+  lines: { lineNo: number; text: string; startMs: number; endMs: number }[];
 }
 export interface VoicePreview { audioUrl: string; durationMs: number; providerId: string; simulated: boolean }
 

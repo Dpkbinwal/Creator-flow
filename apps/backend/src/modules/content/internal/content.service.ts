@@ -15,6 +15,8 @@ import { AiBudget, AiGateway, GateRequired, type CallScope, type UsageCall } fro
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
 import { MediaService } from '../../media/public';
+import { RenderService } from '../../render/public';
+import { voiceLines } from './voice-lines';
 import { scenePrompt } from './prompts';
 
 type Tx = Prisma.TransactionClient;
@@ -43,6 +45,7 @@ export class ContentService {
     private readonly gateway: AiGateway,
     private readonly budget: AiBudget,
     private readonly media: MediaService,
+    private readonly render: RenderService,
   ) {}
 
   private async project(a: AuthContext, projectId: string) {
@@ -359,14 +362,65 @@ export class ContentService {
     const { video } = await this.scope(a, ref);
     const t = await this.prisma.voiceTrack.findFirst({ where: { videoId: video.id }, orderBy: { version: 'desc' } });
     if (!t) throw Errors.notFound('Voice track');
-    const script = await this.prisma.script.findUnique({ where: { id: t.scriptId }, select: { version: true, language: true } });
+    const script = await this.prisma.script.findUnique({ where: { id: t.scriptId }, select: { version: true, language: true, scenes: true } });
     const latestScript = await this.prisma.script.findFirst({ where: { videoId: video.id, language: script?.language ?? t.language }, orderBy: { version: 'desc' }, select: { id: true } });
     const words = (JSON.parse((await this.media.getBuffer(t.timingsAssetId)).toString('utf8')) as { words: VoiceView['words'] }).words;
     return {
       id: t.id, version: t.version, scriptId: t.scriptId, scriptVersion: script?.version ?? 0, stale: !!latestScript && latestScript.id !== t.scriptId,
       voice: t.voice, speed: Number(t.speed), language: t.language, providerId: t.providerId, alignerId: t.alignerId, simulated: t.simulated,
       durationMs: t.durationMs, audioUrl: this.media.fileUrl(t.audioAssetId), words, createdAt: t.createdAt.toISOString(),
+      lines: voiceLines(((script?.scenes ?? []) as { text: string }[]).map((x) => x.text), words, t.durationMs),
     };
+  }
+
+  /**
+   * FR-VO-03: regenerate one line of the newest voice track without regenerating the rest. The line (one script scene)
+   * is spoken again with the track's voice, speed and language, spliced in over its span with short crossfades, and the
+   * whole track is re-aligned (word timings shift for everything after it). The result is a new voice track version;
+   * re-render (Edit & render) to use it in the video.
+   */
+  async regenerateLine(a: AuthContext, ref: VideoRef, lineNo: number): Promise<VoiceView> {
+    const { project, video } = await this.scope(a, ref);
+    const t = await this.prisma.voiceTrack.findFirst({ where: { videoId: video.id }, orderBy: { version: 'desc' } });
+    if (!t) throw Errors.notFound('Voice track');
+    const script = await this.prisma.script.findUniqueOrThrow({ where: { id: t.scriptId }, select: { scenes: true } });
+    const texts = (script.scenes as { text: string }[]).map((x) => x.text);
+    if (!Number.isInteger(lineNo) || lineNo < 1 || lineNo > texts.length) throw Errors.notFound('Voice line');
+    const words = (JSON.parse((await this.media.getBuffer(t.timingsAssetId)).toString('utf8')) as { words: VoiceView['words'] }).words;
+    const line = voiceLines(texts, words, t.durationMs)[lineNo - 1]!;
+    const language: ScriptLanguage = isScriptLanguage(t.language) ? t.language : 'en';
+    const scope: CallScope = { workspaceId: a.workspaceId, projectId: project.id, node: 'voice', attempt: 1, label: `Voice, line ${lineNo} (regenerate)` };
+    const signal = AbortSignal.timeout(300_000);
+    let tts, align;
+    try {
+      tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>(scope, 'speech', { kind: 'speech', text: line.text, voice: t.voice, speed: Number(t.speed), language }, signal);
+    } catch (e) { asHttp(e); }
+    const wav = await this.render.spliceAudio(await this.media.getBuffer(t.audioAssetId), tts.data.wav, { startS: line.startMs / 1000, endS: line.endMs / 1000 }, signal);
+    const durationMs = (await this.render.probe(wav)).durationMs;
+    try {
+      align = await this.gateway.call<{ words: VoiceView['words'] }>({ ...scope, label: 'Voice word timings (line regenerate)' }, 'transcribe', { kind: 'transcribe', wav, text: texts.join(' '), language, durationMs }, signal);
+    } catch (e) { asHttp(e); }
+    const key = `voice-line:${t.id}:${lineNo}:${Date.now()}`;
+    const meta = { workspaceId: a.workspaceId, projectId: project.id, videoId: video.id, runId: t.runId };
+    const audio = await this.media.put({ ...meta, kind: 'audio', body: wav, mime: 'audio/wav', durationMs, providerId: tts.providerId, idempotencyKey: `${key}:audio` });
+    const timings = await this.media.put({ ...meta, kind: 'timings', body: Buffer.from(JSON.stringify({ words: align.data.words })), mime: 'application/json', providerId: align.providerId, idempotencyKey: `${key}:timings` });
+    const alerts: RealtimeEvent[] = [];
+    const created = await this.prisma.$transaction(async (tx) => {
+      const v = (await tx.voiceTrack.aggregate({ where: { videoId: video.id }, _max: { version: true } }))._max.version ?? 0;
+      const row = await tx.voiceTrack.create({
+        data: {
+          workspaceId: a.workspaceId, projectId: project.id, videoId: video.id, runId: t.runId, scriptId: t.scriptId, version: v + 1, voice: t.voice, speed: t.speed, language: t.language,
+          providerId: tts.providerId, alignerId: align.providerId, simulated: tts.simulated, audioAssetId: audio.id, timingsAssetId: timings.id, durationMs, sourceKey: key,
+        },
+      });
+      await this.bill(tx, a, null, `${key}:tts`, tts, alerts);
+      await this.bill(tx, a, null, `${key}:align`, align, alerts);
+      return row;
+    });
+    alerts.forEach((e) => this.realtime.workspace(a.workspaceId, e));
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.voice.line_regenerated', targetType: 'project', targetId: project.id, after: { videoId: video.id, lineNo, fromVersion: t.version, version: created.version }, ip: a.ip });
+    await this.event(t.runId, a.workspaceId, 'content.voice_line', `Voice line ${lineNo} regenerated (voice version ${created.version}). Re-render to use it.`);
+    return this.voice(a, ref);
   }
 
   /** Project route: the project default (all videos without their own voice). Video route: that video's override. */

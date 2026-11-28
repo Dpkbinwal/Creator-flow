@@ -11,6 +11,7 @@ import { Icon } from '../../../../../../components/icons';
 import { TrackPlayer } from '../../../../../../components/voice';
 import { Badge, Button, Card, ErrorBanner, PageHeader, Textarea } from '../../../../../../components/ui';
 import { api, type VoiceDef, type VoicePreview } from '../../../../../../lib/api';
+import { VoiceLines } from '../../../../../../components/voice-lines';
 import { fmtSec, fmtWhen, scriptLangOf, useProject, useRunFor, useScripts, useUnsavedGuard, useVoiceTrack } from '../../../../../../lib/content';
 import { useScope } from '../../../../../../lib/video-scope';
 
@@ -184,6 +185,7 @@ export default function VoiceStudio() {
                       ['From script', `v${tr.scriptVersion}`],
                     ]}
                   />
+                  <VoiceLines projectId={id} track={tr} disabled={tr.stale} />
                   {tr.simulated && <p className="mt-3 text-xs text-fg-3">Simulated voice: the audio and timings come from the simulation provider, not a real TTS engine. Word timings are still in the stored format.</p>}
                 </div>
               </Card>

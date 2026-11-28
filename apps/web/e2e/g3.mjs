@@ -135,6 +135,19 @@ try {
     await card.getByRole('button', { name: 'Unlock niche' }).click();
     await card.getByText('Not locked').waitFor({ timeout: 15_000 });
   });
+  await step('Voice Studio: regenerate one line; a new voice version, the rest kept (FR-VO-03)', async () => {
+    await page.goto(`${projectUrl}/voice`);
+    const lines = page.getByRole('region', { name: 'Voice-over lines' });
+    await lines.waitFor({ timeout: 60_000 });
+    const head = page.getByRole('heading', { name: /^Voice-over · v\d+/ });
+    const before = Number((await head.innerText()).match(/v(\d+)/)[1]);
+    must(await lines.getByRole('listitem').count() >= 2, 'fewer than 2 lines');
+    await lines.getByRole('button', { name: 'Regenerate line 2' }).click();
+    await lines.getByRole('status').filter({ hasText: 'Line 2 was spoken again' }).waitFor({ timeout: 180_000 });
+    await page.getByRole('heading', { name: `Voice-over · v${before + 1}` }).waitFor();
+    await page.screenshot({ path: path.join(shots, 'g3-6-voice-line.png'), fullPage: true });
+  });
+
   await step('Video Studio: swap the music track for the next render (FR-REN-02)', async () => {
     // Any video that already has a render: open one from the Client Approval queue.
     await page.goto(`${BASE}/approvals`);

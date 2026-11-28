@@ -92,6 +92,18 @@ export class ContentController {
   @Get('videos/:videoId/voice')
   videoVoice(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string) { return this.content.voice(a, { videoId }); }
 
+  /** FR-VO-03: speak one line again; the rest of the track is kept (a new voice track version). */
+  @Post('projects/:id/voice/lines/:lineNo/regenerate')
+  @HttpCode(200)
+  regenerateLine(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Param('lineNo', ParseIntPipe) lineNo: number) {
+    return this.content.regenerateLine(a, { projectId: id }, lineNo);
+  }
+  @Post('videos/:videoId/voice/lines/:lineNo/regenerate')
+  @HttpCode(200)
+  videoRegenerateLine(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string, @Param('lineNo', ParseIntPipe) lineNo: number) {
+    return this.content.regenerateLine(a, { videoId }, lineNo);
+  }
+
   @Get('voices')
   voices() {
     return { items: VOICES };
