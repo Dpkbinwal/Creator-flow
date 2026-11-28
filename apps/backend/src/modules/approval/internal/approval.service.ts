@@ -231,6 +231,8 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   async send(a: AuthContext, versionId: string, body: SendForReviewBody): Promise<SendForReviewResult> {
     const v = await this.prisma.mediaVersion.findFirst({ where: { id: versionId, workspaceId: a.workspaceId } });
     if (!v) throw Errors.notFound('Media version');
+    // FR-REN-04: 1:1 / 16:9 copies are downloads; the client reviews (and posts publish) the 9:16 master they come from.
+    if (v.format !== '9x16') throw conflict(`This is the ${v.format.replace('x', ':')} copy of v${v.version}. Send the 9:16 version for review.`);
     const token = randomBytes(32).toString('base64url'); // 256 bits; only its hash is stored
     const days = body.expiresInDays ?? REVIEW_TTL_DAYS_DEFAULT;
     let reopened: Approval | null = null;

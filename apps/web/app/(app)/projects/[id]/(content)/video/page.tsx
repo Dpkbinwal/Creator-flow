@@ -10,6 +10,8 @@ import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SendForReviewButton } from '../../../../../../components/approval';
 import { UatFeedbackCard } from '../../../../../../components/uat-feedback';
+import { MusicPicker } from '../../../../../../components/music-picker';
+import { SceneTrimButton } from '../../../../../../components/scene-trim';
 import { cx, Dialog, Facts, Note, NotGenerated, Skeleton } from '../../../../../../components/content';
 import { ApprovalBadge } from '../../../../../../components/review-ui';
 import { Icon } from '../../../../../../components/icons';
@@ -535,7 +537,13 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
             <h2 className="font-medium">Timeline</h2>
             <p className="text-sm text-fg-3">Assembled automatically: scenes in order, the voice-over synced, captions burned in, music ducked under the voice, loudness normalised.</p>
           </div>
-          <Badge>{fmtClock(totalMs)} · {shown?.fps ?? FORMAT.fps} fps · 9:16</Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            {v.videoId && run && v.final && (
+              <SceneTrimButton videoId={v.videoId} projectId={projectId} scenes={v.scenes.map((s) => ({ sceneNo: s.sceneNo, durationMs: s.durationMs }))}
+                disabled={!regen.ok || rendering} onSaved={() => cmd.mutate({ runId: run.id, node: 'edit', command: 'regenerate' })} />
+            )}
+            <Badge>{fmtClock(totalMs)} · {shown?.fps ?? FORMAT.fps} fps · 9:16</Badge>
+          </div>
         </div>
         <div className="p-4 sm:p-5">
           <Timeline scenes={v.scenes} voice={voice} totalMs={totalMs} t={t} onSeek={shown ? seek : undefined} />
@@ -593,6 +601,9 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
                   ]} />
                   <div className="flex flex-wrap gap-2">
                     <a href={shown.downloadUrl} className={linkBtn('primary')}><Icon name="download" className="h-4 w-4" />Download MP4</a>
+                    {shown.extraFormats?.map((x) => (
+                      <a key={x.id} href={x.downloadUrl} className={linkBtn('secondary')} title={`${x.width}×${x.height} · ${fmtBytes(x.sizeBytes)}`}><Icon name="download" className="h-4 w-4" />{x.format === '1x1' ? '1:1' : '16:9'} MP4</a>
+                    ))}
                     {run && (
                       <Button variant="secondary" disabled={!regen.ok || cmd.isPending || rendering} title={regen.ok ? undefined : regen.reason} onClick={() => cmd.mutate({ runId: run.id, node: 'edit', command: 'regenerate' })}>
                         <Icon name="film" className="h-4 w-4" />{rendering ? 'Rendering…' : 'Re-render'}
@@ -600,6 +611,7 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
                     )}
                   </div>
                   {run && !regen.ok && !rendering && <p className="text-xs text-fg-3">{regen.reason}</p>}
+                  {v.videoId && <MusicPicker videoId={v.videoId} projectId={projectId} disabled={rendering} />}
                   {isLatest && (
                     <div className="space-y-2 rounded-ctl border border-line p-3" role="group" aria-label="Client approval">
                       <p className="text-sm text-fg-2">

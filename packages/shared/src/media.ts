@@ -31,6 +31,8 @@ export interface MediaVersionView {
   id: string; version: number; format: string; url: string; downloadUrl: string; thumbUrl: string | null; sha256: string;
   durationMs: number; width: number; height: number; fps: number; sizeBytes: number; runId: string | null; createdAt: string;
   qcStatus: 'pending' | 'pass' | 'warn' | 'fail' | 'overridden';
+  /** FR-REN-04: the 1:1 / 16:9 copies made from this 9:16 master (download only; review and publishing use the master). */
+  extraFormats?: { id: string; format: string; width: number; height: number; sizeBytes: number; url: string; downloadUrl: string }[];
 }
 export interface VideoView {
   projectId: string; /** docs/23: the video this studio view is for. */ videoId?: string; runId: string | null; runStatus: string | null; videoMode: VideoMode; storyboardVersion: number | null;
@@ -68,3 +70,26 @@ export const UploadQuery = z.object({ filename: z.string().trim().min(1).max(200
 export const QcOverrideBody = z.object({ reason: z.string().trim().min(10).max(1000) }).strict();
 export const ProjectModeBody = z.object({ videoMode: z.enum(['cheap', 'motion', 'premium']) }).strict();
 export const MotionRegenerateBody = z.object({ instructions: z.string().trim().max(1000).optional() }).strict();
+
+// ---------- music library (FR-REN-02) ----------
+/** Generated music beds the final render can use, plus "none". */
+export const MUSIC_TRACKS = [
+  { id: 'calm', label: 'Calm ambient', hint: 'Soft pad, no drums' },
+  { id: 'upbeat', label: 'Upbeat pop', hint: '120 bpm, plucks and a light kick' },
+  { id: 'cinematic', label: 'Cinematic', hint: 'Slow minor swells, low drone' },
+  { id: 'lofi', label: 'Lo-fi chill', hint: '80 bpm, warm sevenths, soft drums' },
+  { id: 'none', label: 'No music', hint: 'Voice only' },
+] as const;
+export type MusicTrack = (typeof MUSIC_TRACKS)[number]['id'];
+export const MUSIC_TRACK_IDS = MUSIC_TRACKS.map((t) => t.id) as [MusicTrack, ...MusicTrack[]];
+
+/** The brand kit's free-text music style → a library track (default: calm). */
+export function musicTrackFor(style: string | null | undefined): MusicTrack {
+  const s = (style ?? '').toLowerCase();
+  if (!s.trim()) return 'calm';
+  if (/\b(none|no music|silent|voice only)\b/.test(s)) return 'none';
+  if (/lo-?fi|chill|jazz|study|hip.?hop/.test(s)) return 'lofi';
+  if (/cinematic|epic|dramatic|orchestral|trailer|dark|moody/.test(s)) return 'cinematic';
+  if (/upbeat|energetic|pop|happy|dance|fun|bright|edm|fast/.test(s)) return 'upbeat';
+  return 'calm';
+}

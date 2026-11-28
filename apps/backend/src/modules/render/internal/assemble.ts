@@ -6,7 +6,7 @@
 import { promises as fsp } from 'fs';
 import * as path from 'path';
 import { PermanentError } from '@cf/shared';
-import { ambientBed, parseWavHeader } from './audio';
+import { musicBed, parseWavHeader, type BedStyle } from './audio';
 import { ffmpeg, probeFile } from './ffmpeg';
 import { JobScope, makeTempDir } from './util';
 
@@ -14,9 +14,12 @@ export interface AssembleInput {
   clips: Buffer[];
   voiceWav: Buffer;
   captionsAss?: string | null;
-  music?: 'ambient' | null;
+  /** FR-REN-02: a library bed ('ambient' = 'calm', kept for old callers); null = voice only. */
+  music?: BedStyle | 'ambient' | null;
   /** Logo intro / outro clips (no audio) and their exact lengths. */
   intro?: { clip: Buffer; ms: number } | null;
+  /** FR-REN-02 trim: per clip, the part to keep (seconds, clip time); null = all of it. */
+  clipTrims?: ({ startS: number; endS: number } | null)[];
   outro?: { clip: Buffer; ms: number } | null;
   width: number;
   height: number;
@@ -65,8 +68,8 @@ export async function assemble(input: AssembleInput, workRoot: string, scope: Jo
     if (input.outro) await fsp.writeFile(path.join(tmp.dir, 'outro.mp4'), input.outro.clip);
     const hasCaptions = !!input.captionsAss?.trim();
     if (hasCaptions) await fsp.writeFile(path.join(tmp.dir, 'captions.ass'), input.captionsAss!, 'utf8');
-    const hasMusic = input.music === 'ambient';
-    if (hasMusic) await fsp.writeFile(path.join(tmp.dir, 'music.wav'), await ambientBed(Number(D) + 0.1, scope.signal));
+    const hasMusic = !!input.music;
+    if (hasMusic) await fsp.writeFile(path.join(tmp.dir, 'music.wav'), await musicBed(input.music === 'ambient' ? 'calm' : input.music!, Number(D) + 0.1, scope.signal));
 
     // ----- audio graph (voice is input V, music input M) -----
     const audioGraph = (V: number, M: number) => {
@@ -100,8 +103,9 @@ export async function assemble(input: AssembleInput, workRoot: string, scope: Jo
     // ----- video graph (clips are inputs 0..n-1) -----
     const n = clipFiles.length;
     const V = n, M = n + 1;
+    const trimOf = (i: number) => { const t = input.clipTrims?.[i]; return t ? `trim=start=${t.startS.toFixed(3)}:end=${t.endS.toFixed(3)},setpts=PTS-STARTPTS,` : ''; };
     const vparts = clipFiles.map(
-      (_, i) => `[${i}:v:0]fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`,
+      (_, i) => `[${i}:v:0]${trimOf(i)}fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`,
     );
     const concat = `${clipFiles.map((_, i) => `[v${i}]`).join('')}concat=n=${n}:v=1:a=0[vc]`;
     const norm = `fps=${fps},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bicubic,crop=${W}:${H},setsar=1,format=yuv420p,setpts=PTS-STARTPTS`;

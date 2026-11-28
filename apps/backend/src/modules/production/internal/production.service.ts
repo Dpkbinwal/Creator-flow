@@ -37,8 +37,10 @@ export class ProductionService {
     return new Map(users.map((u) => [u.id, u.name]));
   }
 
-  versionView(v: MediaVersion): MediaVersionView {
+  versionView(v: MediaVersion, extras: MediaVersion[] = []): MediaVersionView {
+    const mine = extras.filter((x) => x.version === v.version && x.format !== v.format);
     return {
+      ...(mine.length ? { extraFormats: mine.map((x) => ({ id: x.id, format: x.format, width: x.width, height: x.height, sizeBytes: x.sizeBytes, url: this.media.fileUrl(x.assetId), downloadUrl: `${this.media.fileUrl(x.assetId)}?download=1` })) } : {}),
       id: v.id, version: v.version, format: v.format, url: this.media.fileUrl(v.assetId), downloadUrl: `${this.media.fileUrl(v.assetId)}?download=1`,
       thumbUrl: v.thumbAssetId ? this.media.fileUrl(v.thumbAssetId) : null, sha256: v.sha256, durationMs: v.durationMs, width: v.width, height: v.height,
       fps: v.fps, sizeBytes: v.sizeBytes, runId: v.runId, createdAt: v.createdAt.toISOString(), qcStatus: v.qcStatus as MediaVersionView['qcStatus'],
@@ -110,12 +112,13 @@ export class ProductionService {
     }
 
     const versions = await this.prisma.mediaVersion.findMany({ where: { videoId, format: '9x16' }, orderBy: { version: 'desc' }, include: { qc: true } });
+    const extras = await this.prisma.mediaVersion.findMany({ where: { videoId, format: { not: '9x16' } } });
     const final = versions[0] ?? null;
     const nodes = run ? (await this.prisma.workflowStep.findMany({ where: { runId: run.id, status: { not: 'disabled' } }, select: { node: true } })).map((x) => x.node as NodeId) : [];
     const estimate = nodes.length ? await this.gateway.estimate(a.workspaceId, nodes, projectId, settings.videoMode) : { costUsd: 0 };
     return {
       projectId, videoId, runId: run?.id ?? null, runStatus: run?.status ?? null, videoMode: settings.videoMode as VideoMode, storyboardVersion: sb?.version ?? null,
-      scenes, final: final ? this.versionView(final) : null, versions: versions.map((v) => this.versionView(v)), qc: await this.qcView(final?.qc ?? null),
+      scenes, final: final ? this.versionView(final, extras) : null, versions: versions.map((v) => this.versionView(v, extras)), qc: await this.qcView(final?.qc ?? null),
       estimateUsd: estimate.costUsd, actualUsd: run ? Number(run.costActual) : 0,
     };
   }
@@ -138,7 +141,8 @@ export class ProductionService {
   async versions(a: AuthContext, ref: VideoRef) {
     const { video } = await resolveVideo(this.prisma, a.workspaceId, ref);
     const rows = await this.prisma.mediaVersion.findMany({ where: { videoId: video.id }, orderBy: { version: 'desc' } });
-    return { items: rows.map((v) => this.versionView(v)) };
+    // The 9:16 masters, each with its 1:1 / 16:9 copies (FR-REN-04).
+    return { items: rows.filter((v) => v.format === '9x16').map((v) => this.versionView(v, rows)) };
   }
 
   async qc(a: AuthContext, versionId: string) {

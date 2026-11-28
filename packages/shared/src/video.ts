@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { SOCIAL_PLATFORMS } from './publishing';
 import { SCRIPT_LANGUAGE_IDS, type ScriptLanguage } from './content';
+import { MUSIC_TRACK_IDS, type MusicTrack } from './media';
 
 /**
  * planned → producing → in_review → approved → scheduled → published.
@@ -182,6 +183,10 @@ export function expandSlots(
 const VIDEO_MODES = ['cheap', 'motion', 'premium'] as const;
 
 /** A video's own settings. Omitted = unchanged; null (or [] for platforms) = use the project's value again. */
+/** FR-REN-02 trim: cut this much from the start / end of a scene's clip, in the final assembly only. */
+export const SceneTrim = z.object({ sceneNo: z.number().int().min(1).max(99), startMs: z.number().int().min(0).max(60_000), endMs: z.number().int().min(0).max(60_000) }).strict();
+export type SceneTrim = z.infer<typeof SceneTrim>;
+
 const VideoOverrides = z.object({
   title: z.string().trim().min(1).max(200).nullish(),
   topic: z.string().trim().min(3).max(300).nullish(),
@@ -190,6 +195,10 @@ const VideoOverrides = z.object({
   language: z.enum(SCRIPT_LANGUAGE_IDS).nullish(),
   voice: z.string().min(1).max(60).nullish(),
   voiceSpeed: z.number().min(0.5).max(2).nullish(),
+  /** FR-REN-02: this video's music track (null = the brand kit's music style). */
+  music: z.enum(MUSIC_TRACK_IDS).nullish(),
+  /** FR-REN-02: per-scene trims (replaces the list; [] or null clears). One entry per scene. */
+  sceneTrims: z.array(SceneTrim).max(99).refine((xs) => new Set(xs.map((x) => x.sceneNo)).size === xs.length, 'One trim per scene').nullish(),
   platforms: z.array(z.enum(SOCIAL_PLATFORMS)).max(4).optional(),
   /** When it should go out (the planner sets this for scheduled videos). */
   slotAt: z.string().datetime({ offset: true }).nullish(),
@@ -325,6 +334,10 @@ export interface VideoDetail extends VideoSummary {
   version: number;
   settings: { topic: string | null; language: ScriptLanguage; targetSeconds: number; videoMode: (typeof VIDEO_MODES)[number]; voice: string | null; voiceSpeed: number; platforms: (typeof SOCIAL_PLATFORMS)[number][]; publishAt: string | null };
   overrides: string[];
+  /** FR-REN-02: this video's own music track; null = the brand kit's music style decides. */
+  music: MusicTrack | null;
+  /** FR-REN-02: per-scene trims applied in the final assembly. */
+  sceneTrims: SceneTrim[];
   projectTitle: string;
   latestRun: { id: string; status: string; startedAt: string } | null;
 }

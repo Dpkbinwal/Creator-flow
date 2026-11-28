@@ -95,6 +95,9 @@ export const BrandKitBody = z
   .strict();
 
 // ---------- projects ----------
+/** FR-REN-04: formats a render can also be made in (9:16 is always made). */
+export const EXTRA_FORMATS = ['1x1', '16x9'] as const;
+export type ExtraFormat = (typeof EXTRA_FORMATS)[number];
 export const CreateProjectBody = z
   .object({
     clientId: z.string().uuid(),
@@ -113,6 +116,8 @@ export const CreateProjectBody = z
     motionWriter: z.string().refine((id) => !!providerDef(id)?.capabilities.includes('motion_html'), 'Not a Motion HTML writer').nullish(),
     // FR-VID-02: Cheap-mode scenes try a matching stock clip (Pexels/Pixabay) before the Ken Burns still
     stockFootage: z.boolean().optional(),
+    // FR-REN-04: also make 1:1 and/or 16:9 versions of every render
+    extraFormats: z.array(z.enum(EXTRA_FORMATS)).max(2).refine((xs) => new Set(xs).size === xs.length, 'Each format once').optional(),
   })
   .strict();
 export const UpdateProjectBody = CreateProjectBody.omit({ clientId: true })

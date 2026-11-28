@@ -174,6 +174,37 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * FR-REN-04: the 9:16 master as another frame (1:1 or 16:9): the whole master, fitted to the height, over a blurred and
+   * dimmed fill of itself, so nothing (captions, logo) is cropped. Audio is copied as is (already loudness-normalised).
+   */
+  async reframe(mp4: Buffer, opts: { width: number; height: number; fps: number }, signal: AbortSignal): Promise<Buffer> {
+    assertDims(opts.width, opts.height, opts.fps);
+    const { width: W, height: H, fps } = opts;
+    const blur = Math.max(2, Math.round(Math.min(W, H) / 40));
+    const graph = [
+      '[0:v]split=2[a][b]',
+      `[a]scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bilinear,crop=${W}:${H},boxblur=${blur}:2,eq=brightness=-0.12:saturation=0.85[bg]`,
+      `[b]scale=-2:${H}:flags=bicubic,setsar=1[fg]`,
+      `[bg][fg]overlay=x=(W-w)/2:y=0,format=yuv420p[v]`,
+    ].join(';');
+    return this.heavy(signal, 15 * 60_000, () => TransientError('Reframe timed out'), async (scope) => {
+      const tmp = await makeTempDir(this.opts.workDir);
+      try {
+        await fsp.writeFile(path.join(tmp.dir, 'in.mp4'), mp4);
+        await ffmpeg(
+          ['-y', '-loglevel', 'error', '-i', 'in.mp4', '-filter_complex', graph, '-map', '[v]', '-map', '0:a?',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(fps), '-g', String(fps * 2),
+            '-c:a', 'copy', '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', 'out.mp4'],
+          { signal: scope.signal, cwd: tmp.dir },
+        );
+        return await fsp.readFile(path.join(tmp.dir, 'out.mp4'));
+      } finally {
+        await tmp.cleanup();
+      }
+    });
+  }
+
   /** Premium stand-in: a cinematic move (dolly/truck/crane with keystone) + grade from the still. Same duration contract. */
   async simulatedVideoClip(png: Buffer, opts: { durationMs: number; width: number; height: number; fps: number; seed: string }, signal: AbortSignal): Promise<Buffer> {
     assertDims(opts.width, opts.height, opts.fps);
@@ -231,7 +262,7 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
 
   /** Final assembly (docs/07 §9). Output duration = voice duration. */
   async assemble(
-    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; music?: 'ambient' | null; intro?: { clip: Buffer; ms: number } | null; outro?: { clip: Buffer; ms: number } | null; width: number; height: number; fps: number },
+    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; music?: 'calm' | 'upbeat' | 'cinematic' | 'lofi' | 'ambient' | null; intro?: { clip: Buffer; ms: number } | null; outro?: { clip: Buffer; ms: number } | null; clipTrims?: ({ startS: number; endS: number } | null)[]; width: number; height: number; fps: number },
     signal: AbortSignal,
   ): Promise<{ mp4: Buffer; durationMs: number }> {
     assertDims(input.width, input.height, input.fps);

@@ -65,6 +65,7 @@ export class ProjectsController {
           brief: input.brief ?? null,
           motionWriter: input.motionWriter ?? null,
           stockFootage: input.stockFootage ?? false,
+          extraFormats: input.extraFormats ?? [],
           ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}),
         },
         include: { client: { select: { name: true } } },

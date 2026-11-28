@@ -29,8 +29,8 @@ const MODES: { id: string; label: string; cost: string; icon: IconName }[] = [
   { id: 'motion', label: 'Motion', cost: '≈ $0.02–0.05', icon: 'code' },
   { id: 'premium', label: 'Premium', cost: '≈ $1–4', icon: 'video' },
 ];
-type Form = { title: string; videoMode: string; platforms: string[]; language: string; publishAt: string; status: string; noFreeTiers: boolean; budgetCap: string; topic: string; brief: string; targetSeconds: string; motionWriter: string; stockFootage: boolean };
-const toForm = (p: Project): Form => ({ title: p.title, videoMode: p.videoMode, platforms: p.platforms, language: p.language, publishAt: toLocalInput(p.publishAt), status: p.status, noFreeTiers: p.noFreeTiers, budgetCap: p.budgetCap?.toString() ?? '', topic: p.topic ?? '', brief: p.brief ?? '', targetSeconds: String(p.targetSeconds ?? 60), motionWriter: p.motionWriter ?? '', stockFootage: p.stockFootage ?? false });
+type Form = { title: string; videoMode: string; platforms: string[]; language: string; publishAt: string; status: string; noFreeTiers: boolean; budgetCap: string; topic: string; brief: string; targetSeconds: string; motionWriter: string; stockFootage: boolean; extraFormats: string[] };
+const toForm = (p: Project): Form => ({ title: p.title, videoMode: p.videoMode, platforms: p.platforms, language: p.language, publishAt: toLocalInput(p.publishAt), status: p.status, noFreeTiers: p.noFreeTiers, budgetCap: p.budgetCap?.toString() ?? '', topic: p.topic ?? '', brief: p.brief ?? '', targetSeconds: String(p.targetSeconds ?? 60), motionWriter: p.motionWriter ?? '', stockFootage: p.stockFootage ?? false, extraFormats: p.extraFormats ?? [] });
 
 export default function ProjectDetail() {
   const { id } = useParams<{ id: string }>();
@@ -58,6 +58,7 @@ export default function ProjectDetail() {
           brief: f.brief.trim() || null,
           motionWriter: f.motionWriter || null,
           ...(f.stockFootage !== (p0?.stockFootage ?? false) ? { stockFootage: f.stockFootage } : {}),
+          ...([...f.extraFormats].sort().join() !== [...(p0?.extraFormats ?? [])].sort().join() ? { extraFormats: f.extraFormats } : {}),
           ...(f.targetSeconds && Number.isInteger(Number(f.targetSeconds)) ? { targetSeconds: Number(f.targetSeconds) } : {}),
         },
       });
@@ -210,6 +211,19 @@ export default function ProjectDetail() {
                 <span className={cx('mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors', f.stockFootage ? 'bg-accent' : 'bg-surface-3')}><span className={cx('h-4 w-4 rounded-full bg-white shadow transition-transform', f.stockFootage && 'translate-x-4')} /></span>
                 <span><span className="block text-sm font-medium">Use stock footage in Cheap mode</span><span className="block text-xs text-fg-2">Each scene first looks for a matching free clip (Pexels, Pixabay). No good match: the AI image with a camera move is used. The source and licence are kept with each clip.</span></span>
               </button>
+              <Field group label="Extra formats" hint="Every render is 9:16. Also make these copies (the whole video on a blurred fill, so nothing is cropped). Downloads only: review and publishing use 9:16.">
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Extra formats">
+                  {([['1x1', 'Square 1:1'], ['16x9', 'Landscape 16:9']] as const).map(([id, label]) => {
+                    const on = f.extraFormats.includes(id);
+                    return (
+                      <button key={id} type="button" aria-pressed={on} onClick={() => set({ extraFormats: on ? f.extraFormats.filter((x) => x !== id) : [...f.extraFormats, id] })}
+                        className={cx('inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm', on ? 'border-accent bg-accent-soft text-accent' : 'border-line-2 text-fg-2 hover:bg-surface-2')}>
+                        {on && <Icon name="check" className="h-3.5 w-3.5" />}{label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </Field>
               <Field label="Target length (seconds)" error={fe.targetSeconds} hint="15–180 s. The script is timed to this, ±10%."><Input type="number" min="15" max="180" step="1" value={f.targetSeconds} onChange={(e) => set({ targetSeconds: e.target.value })} /></Field>
               <Field label="Topic" error={fe.topic} hint="Used when a run has no research step"><Input value={f.topic} maxLength={300} placeholder="e.g. 5 AI tools that save café owners 10 hours a week" onChange={(e) => set({ topic: e.target.value })} /></Field>
               <Field label="Project brief" error={fe.brief} hint="Brand, product, offer and audience. Every video and idea in this project is made for this brief."><Textarea rows={3} maxLength={4000} value={f.brief} placeholder="e.g. DPK sells kitchen appliances in Jaipur. Promote the Diwali sale to young families; friendly, practical tone." onChange={(e) => set({ brief: e.target.value })} /></Field>

@@ -131,7 +131,7 @@ describe('E2E-05: client review, request changes, approve the new version', () =
     const r = await portal(token1).get();
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ status: 'pending', version: 1, sha256: v1.sha256, clientName: expect.stringMatching(/^Brewline/), projectTitle: 'Cafe tools', message: 'Please check the hook' });
-    expect(r.body.videoUrl).toMatch(/^http:\/\/localhost:9000\//);
+    expect(r.body.videoUrl).toMatch(/^http:\/\/(localhost|127\.0\.0\.1):9000\//); // the storage origin (S3_ENDPOINT)
     expect(r.body.captions.length).toBeGreaterThan(0);
     expect(r.body.captions[0]).toEqual({ startMs: expect.any(Number), endMs: expect.any(Number), text: expect.any(String) });
     expect(r.body.platforms).toEqual(['youtube', 'instagram']);

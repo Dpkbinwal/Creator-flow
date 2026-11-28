@@ -1,7 +1,8 @@
 /**
  * G3 (docs/22) browser check: brand logo + "Logo intro & outro" in the brand kit (FR-WS-02 / FR-REN-01) and the niche
  * lock (FR-NIC-02): pick a niche once, lock it for the client from Niche Discovery, the next run skips the niche gate,
- * the client page shows the lock and unlocks it. Creates its own client and project.
+ * the client page shows the lock and unlocks it; Video Studio swaps a video's music track (FR-REN-02). Creates its own
+ * client and project.
  * Needs backend (:4000) + web, and the seeded admin in the root .env.
  *   WEB_URL=http://localhost:3000 node e2e/g3.mjs
  */
@@ -23,7 +24,7 @@ const T = { timeout: 600_000 };
 const results = [];
 const step = async (name, fn) => {
   try { await fn(); results.push(`✅ ${name}`); }
-  catch (e) { results.push(`❌ ${name}: ${e.message.split('\n')[0]}`); throw e; }
+  catch (e) { const at = (e.stack ?? '').match(/g3\.mjs:(\d+)/)?.[1]; results.push(`❌ ${name}: ${e.message.split('\n')[0]}${at ? ` (line ${at})` : ''}`); throw e; }
 };
 const must = (cond, msg) => { if (!cond) throw new Error(msg); };
 
@@ -133,6 +134,53 @@ try {
     await page.screenshot({ path: path.join(shots, 'g3-3-client-lock.png'), fullPage: true });
     await card.getByRole('button', { name: 'Unlock niche' }).click();
     await card.getByText('Not locked').waitFor({ timeout: 15_000 });
+  });
+  await step('Video Studio: swap the music track for the next render (FR-REN-02)', async () => {
+    // Any video that already has a render: open one from the Client Approval queue.
+    await page.goto(`${BASE}/approvals`);
+    await page.getByRole('radio', { name: /^All/ }).click();
+    await page.getByRole('list', { name: 'Review queue' }).getByRole('button').first().click();
+    await page.getByRole('link', { name: 'Video Studio', exact: true }).first().click();
+    const pick = page.getByLabel('Music track');
+    await pick.and(page.locator(':enabled')).waitFor({ timeout: 60_000 });
+    const before = await pick.inputValue();
+    const want = before === 'lofi' ? 'upbeat' : 'lofi';
+    const saved = page.waitForResponse((r) => /\/videos\/[0-9a-f-]{36}$/.test(r.url()) && r.request().method() === 'PATCH', { timeout: 30_000 });
+    await pick.selectOption(want);
+    must((await saved).ok(), 'saving the track failed');
+    await page.reload();
+    // The picker is disabled (and empty) until the video's details load.
+    await page.getByLabel('Music track').and(page.locator(':enabled')).waitFor({ timeout: 60_000 });
+    must((await page.getByLabel('Music track').inputValue()) === want, 'the track did not stick');
+    await page.screenshot({ path: path.join(shots, 'g3-4-music.png'), fullPage: false });
+    const back = page.waitForResponse((r) => /\/videos\/[0-9a-f-]{36}$/.test(r.url()) && r.request().method() === 'PATCH', { timeout: 30_000 });
+    await page.getByLabel('Music track').selectOption(before); // leave it as it was
+    await back;
+  });
+
+  await step('Timeline: trim a scene, save; only Edit & render runs again (FR-REN-02)', async () => {
+    const btn = page.getByRole('button', { name: /^Trim scenes/ });
+    await btn.waitFor({ timeout: 60_000 });
+    if (await btn.isDisabled()) throw new Error('Trim scenes is disabled');
+    await btn.click();
+    const dlg = page.getByRole('dialog', { name: 'Trim scenes' });
+    await dlg.getByLabel('Scene 1: cut from start, seconds').fill('0.5');
+    await dlg.getByLabel('Scene 1: cut from end, seconds').fill('999');
+    await dlg.getByRole('alert').filter({ hasText: 'keep at least' }).waitFor();
+    if (!(await dlg.getByRole('button', { name: 'Save and re-render' }).isDisabled())) throw new Error('an impossible trim can be saved');
+    await dlg.getByLabel('Scene 1: cut from end, seconds').fill('0.3');
+    await page.screenshot({ path: path.join(shots, 'g3-5-trim.png'), fullPage: false });
+    await dlg.getByRole('button', { name: 'Save and re-render' }).click();
+    await dlg.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: /^Trim scenes \(1\)/ }).waitFor({ timeout: 30_000 });
+    await page.getByText('Rendering…').first().waitFor({ timeout: 30_000 }).catch(() => {});
+    await page.getByRole('button', { name: /^Trim scenes \(1\)/ }).and(page.locator(':enabled')).waitFor({ timeout: 300_000 });
+    // Leave the video as it was: clear the trim (no second render needed for the check).
+    await page.getByRole('button', { name: /^Trim scenes/ }).click();
+    await dlg.getByLabel('Scene 1: cut from start, seconds').fill('');
+    await dlg.getByLabel('Scene 1: cut from end, seconds').fill('');
+    await dlg.getByRole('button', { name: 'Save and re-render' }).click();
+    await dlg.waitFor({ state: 'detached' });
   });
 } catch {
   await page.screenshot({ path: path.join(shots, 'g3-failure.png'), fullPage: true }).catch(() => {});

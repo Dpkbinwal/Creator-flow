@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma, type Scene } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { deflateSync } from 'zlib';
-import { BadOutputError, effectiveMode, nodeDef, PermanentError, TransientError, type NodeId, type VideoMode } from '@cf/shared';
+import { BadOutputError, effectiveMode, musicTrackFor, nodeDef, PermanentError, TransientError, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
@@ -75,8 +75,9 @@ export class ProductionProcessor {
     const textOk = colors.text && contrast(colors.text, '#000000') >= 4.5;
     const caption = { primary: textOk ? colors.text! : '#FFFFFF', outline: '#000000', highlight: colors.primary ?? colors.accent };
     // FR-REN-01: logo intro/outro on the brand background.
+    const musicStyle = p.client.brandKit?.musicStyle ?? null;
     const logo = p.client.brandKit?.introOutro && p.client.brandKit.logoAssetId ? { assetId: p.client.brandKit.logoAssetId, background: colors.background ?? colors.bg ?? '#111111' } : null;
-    return { project: p, palette, caption, logo, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
+    return { project: p, palette, caption, logo, musicStyle, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
   }
 
   private async voiceFor(videoId: string) {
@@ -405,7 +406,19 @@ export class ProductionProcessor {
     if (fault === 'silence') voiceWav = muteStart(voiceWav, 3500);
     if (fault === 'black') clips[0] = await this.render.kenBurns(blackPng(), { durationMs: sb?.scenes[0]?.durationMs ?? 3000, width, height, fps, movement: 'static', seed: 'black' }, signal);
 
-    const { caption, logo } = await this.brand(run.projectId);
+    const { caption, logo, musicStyle } = await this.brand(run.projectId);
+    // FR-REN-02: the video's own track, else the brand kit's music style; 'none' = voice only.
+    const videoRow = run.videoId ? await this.prisma.video.findUnique({ where: { id: run.videoId }, select: { music: true, sceneTrims: true } }) : null;
+    // FR-REN-02 trim: keep [start, duration - end] of each trimmed scene's clip, never less than 0.5 s.
+    const trims = (videoRow?.sceneTrims as { sceneNo: number; startMs: number; endMs: number }[] | null) ?? [];
+    const clipTrims = (sb?.scenes ?? []).map((s) => {
+      const t = trims.find((x) => x.sceneNo === s.sceneNo);
+      if (!t || (!t.startMs && !t.endMs)) return null;
+      const start = Math.min(t.startMs, Math.max(0, s.durationMs - 500));
+      const end = Math.max(start + 500, s.durationMs - t.endMs);
+      return { startS: start / 1000, endS: end / 1000 };
+    });
+    const track = (videoRow?.music as MusicTrack | null) ?? musicTrackFor(musicStyle);
     // FR-REN-01: the logo opens (1.2 s) and closes (1.6 s, fading out) the video; the voice and captions start after it.
     let intro: { clip: Buffer; ms: number } | null = null;
     let outro: { clip: Buffer; ms: number } | null = null;
@@ -417,15 +430,25 @@ export class ProductionProcessor {
     const introS = (intro?.ms ?? 0) / 1000;
     const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
     const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + (intro?.ms ?? 0), ...caption }) : null;
-    const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' ? null : 'ambient', intro, outro, width, height, fps }, signal);
+    const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' || track === 'none' ? null : track, intro, outro, clipTrims: clipTrims.length === clips.length ? clipTrims : undefined, width, height, fps }, signal);
     const probe = await this.render.probe(mp4);
     const digest = sha256(mp4);
     const asset = await this.media.put({ ...meta, kind: 'render', body: mp4, mime: 'video/mp4', durationMs, providerId: 'ffmpeg-assembly', idempotencyKey: `${sourceKey}:render` });
     const thumb = await this.putThumb(meta, mp4, `${sourceKey}:thumb`, Math.min(1500, durationMs / 3));
     const captionsAsset = captions ? await this.media.put({ ...meta, kind: 'timings', body: Buffer.from(captions, 'utf8'), mime: 'text/x-ssa', idempotencyKey: `${sourceKey}:captions` }) : null;
     const versionId = randomUUID();
+    // FR-REN-04: the project's extra formats, reframed from this master (each its own media version, same number).
+    const project = await this.prisma.project.findUniqueOrThrow({ where: { id: run.projectId }, select: { extraFormats: true } });
+    const extras: { format: string; id: string; assetId: string; sha256: string; width: number; height: number; sizeBytes: number }[] = [];
+    for (const format of project.extraFormats.filter((x) => x === '1x1' || x === '16x9')) {
+      const H = width; // the master's width becomes the height: 1080 → 1080×1080 and 1920×1080
+      const W = format === '1x1' ? H : Math.round((H * 16) / 9 / 2) * 2;
+      const out = await this.render.reframe(mp4, { width: W, height: H, fps }, signal);
+      const a = await this.media.put({ ...meta, kind: 'render', body: out, mime: 'video/mp4', durationMs, providerId: 'ffmpeg-reframe', idempotencyKey: `${sourceKey}:render:${format}` });
+      extras.push({ format, id: randomUUID(), assetId: a.id, sha256: sha256(out), width: W, height: H, sizeBytes: out.length });
+    }
     return this.result(
-      { mediaVersionId: versionId, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, introMs: intro?.ms ?? 0, outroMs: outro?.ms ?? 0, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16'] },
+      { mediaVersionId: versionId, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, introMs: intro?.ms ?? 0, outroMs: outro?.ms ?? 0, music: track, sceneTrims: trims, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16', ...extras.map((x) => x.format)], extraVersionIds: Object.fromEntries(extras.map((x) => [x.format, x.id])) },
       [{ ...FREE, providerId: 'ffmpeg-assembly', model: 'libx264+aac', units: { seconds: Math.round(durationMs / 100) / 10 }, latencyMs: Date.now() - t0, notes: voice ? [] : ['Edit & render: no voice-over yet, so the video has silence where the voice goes'] }],
       async (tx) => {
         if (await tx.mediaVersion.findUnique({ where: { sourceKey } })) return;
@@ -435,6 +458,12 @@ export class ProductionProcessor {
         await tx.mediaVersion.create({
           data: { id: versionId, workspaceId: run.workspaceId, projectId: run.projectId, videoId: run.videoId, runId: run.id, version: v + 1, format: '9x16', assetId: asset.id, thumbAssetId: thumb.id, sha256: digest, durationMs, width: probe.width, height: probe.height, fps: Math.round(probe.fps), sizeBytes: probe.sizeBytes, sourceKey },
         });
+        // Extra formats carry the master's version number; approval and publishing stay on the 9:16 master.
+        for (const x of extras) {
+          await tx.mediaVersion.create({
+            data: { id: x.id, workspaceId: run.workspaceId, projectId: run.projectId, videoId: run.videoId, runId: run.id, version: v + 1, format: x.format, assetId: x.assetId, thumbAssetId: thumb.id, sha256: x.sha256, durationMs, width: x.width, height: x.height, fps: Math.round(probe.fps), sizeBytes: x.sizeBytes, sourceKey: `${sourceKey}:${x.format}` },
+          });
+        }
       },
     );
   }

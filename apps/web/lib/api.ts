@@ -72,7 +72,7 @@ export interface Client { id: string; name: string; contactEmail: string | null;
 export interface BrandKit { id: string; clientId: string; colors: Record<string, string>; fonts: Record<string, string>; tone: string | null; bannedWords: string[]; defaultVoice: string | null; musicStyle: string | null; /** FR-WS-02 */ logoAssetId: string | null; /** FR-REN-01 */ introOutro: boolean; version: number }
 // G5, NFR-PRV-04: client offboarding (export, then delete). The view lives in @cf/shared (api.ts).
 export type { ClientOffboardingView, OffboardingStatus } from '@cf/shared';
-export interface Project { id: string; clientId: string; client?: { name: string }; title: string; videoMode: VideoMode; platforms: Platform[]; language: string; publishAt: string | null; status: 'draft' | 'active' | 'archived'; noFreeTiers: boolean; budgetCap: number | null; motionWriter?: string | null; stockFootage?: boolean; version: number; createdAt: string; updatedAt: string;
+export interface Project { id: string; clientId: string; client?: { name: string }; title: string; videoMode: VideoMode; platforms: Platform[]; language: string; publishAt: string | null; status: 'draft' | 'active' | 'archived'; noFreeTiers: boolean; budgetCap: number | null; motionWriter?: string | null; stockFootage?: boolean; /** FR-REN-04 */ extraFormats?: ('1x1' | '16x9')[]; version: number; createdAt: string; updatedAt: string;
   // Phase 4 (content steps). Optional so a response without them still type-checks.
   topic?: string | null; targetSeconds?: number; voice?: string | null; voiceSpeed?: number;
   /** docs/23: the brief every video and idea in the project is generated for. */

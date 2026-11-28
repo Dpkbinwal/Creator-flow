@@ -214,7 +214,7 @@ export default function ClientDetail() {
                   )}
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field label="Default voice"><Input value={kitForm.defaultVoice} onChange={(e) => setKitForm({ ...kitForm, defaultVoice: e.target.value })} placeholder="af_heart" /></Field>
-                    <Field label="Music style"><Input value={kitForm.musicStyle} onChange={(e) => setKitForm({ ...kitForm, musicStyle: e.target.value })} placeholder="Upbeat lo-fi" /></Field>
+                    <Field label="Music style" hint="Picks the track: calm, upbeat, cinematic, lo-fi or none. Each video can swap it in AI Video Studio."><Input value={kitForm.musicStyle} onChange={(e) => setKitForm({ ...kitForm, musicStyle: e.target.value })} placeholder="Upbeat" /></Field>
                   </div>
                   {!Object.keys(kfe).length && <ErrorBanner error={saveKit.error} />}
                   <div className="flex flex-wrap items-center gap-3">

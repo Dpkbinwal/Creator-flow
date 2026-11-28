@@ -190,7 +190,7 @@ describe('E2E-03: Motion mode', () => {
       expect(sc.image.stage).toBe('done'); // skipped: no still needed
       expect(sc.clip.stage).toBe('done');
       expect(sc.motion).toMatchObject({ version: 1, status: 'valid', problems: [] });
-      expect(sc.motion.previewUrl).toMatch(/^http:\/\/localhost:9000\//); // storage origin, not the app's (TC-MOT-06)
+      expect(sc.motion.previewUrl).toMatch(/^http:\/\/(localhost|127\.0\.0\.1):9000\//); // storage origin, not the app's (TC-MOT-06)
     }
     expect(v.final).toMatchObject({ width: W, height: H, fps: 30 });
     expect(v.qc.checks.find((c: { id: string }) => c.id === 'captions').result).toBe('pass'); // voice in sync

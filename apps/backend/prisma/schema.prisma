@@ -257,6 +257,7 @@ model Project {
   voiceSpeed    Decimal       @default(1) @map("voice_speed") @db.Decimal(3, 2)
   motionWriter  String?       @map("motion_writer") // FR-MOT-02: preferred Motion HTML provider; null = the workspace route
   stockFootage  Boolean       @default(false) @map("stock_footage") // FR-VID-02: Cheap scenes try a stock clip first
+  extraFormats  String[]      @default([]) @map("extra_formats") // FR-REN-04: also render 1x1 and/or 16x9
   version       Int           @default(1)
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -305,6 +306,8 @@ model Video {
   language      String? // null = the project's
   voice         String?
   voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
+  music         String?     // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
+  sceneTrims    Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
   platforms     Platform[] // empty = the project's
   slotAt        DateTime?   @map("slot_at") @db.Timestamptz(3) // the schedule slot it fills (or the manual publish time)
   status        VideoStatus @default(planned)

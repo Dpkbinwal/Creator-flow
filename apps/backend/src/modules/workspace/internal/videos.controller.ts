@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { Prisma, type Project, type Video } from '@prisma/client';
-import { CreateVideoBody, UpdateVideoBody, VideosQuery, WorkspaceVideosQuery, type VideoAttentionView, type VideoBrief, type VideoDetail, type VideoStatus, type VideoSummary, type VideosView } from '@cf/shared';
+import { CreateVideoBody, UpdateVideoBody, VideosQuery, WorkspaceVideosQuery, type MusicTrack, type SceneTrim, type VideoAttentionView, type VideoBrief, type VideoDetail, type VideoStatus, type VideoSummary, type VideosView } from '@cf/shared';
 import { Errors } from '../../../platform/errors';
 import { parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
@@ -22,6 +22,8 @@ function overrides(input: CreateVideoBody | UpdateVideoBody): Prisma.VideoUnchec
   if (input.language !== undefined) d.language = input.language;
   if (input.voice !== undefined) d.voice = input.voice;
   if (input.voiceSpeed !== undefined) d.voiceSpeed = input.voiceSpeed;
+  if (input.music !== undefined) d.music = input.music;
+  if (input.sceneTrims !== undefined) d.sceneTrims = input.sceneTrims?.filter((t) => t.startMs > 0 || t.endMs > 0).sort((a, b) => a.sceneNo - b.sceneNo) ?? Prisma.DbNull;
   if (input.platforms !== undefined) d.platforms = input.platforms;
   if (input.slotAt !== undefined) d.slotAt = input.slotAt ? new Date(input.slotAt) : null;
   return d;
@@ -65,6 +67,8 @@ export class VideosController {
       ...summary!, version: v.version, projectTitle: project.title,
       settings: { topic: s.topic, language: s.language, targetSeconds: s.targetSeconds, videoMode: s.videoMode, voice: s.voice, voiceSpeed: s.voiceSpeed, platforms: s.platforms, publishAt: s.publishAt?.toISOString() ?? null },
       overrides: OVERRIDABLE.filter(own),
+      music: (v.music as MusicTrack | null) ?? null,
+      sceneTrims: (v.sceneTrims as SceneTrim[] | null) ?? [],
       latestRun: run ? { id: run.id, status: run.status, startedAt: run.startedAt.toISOString() } : null,
     };
   }
