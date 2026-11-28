@@ -41,8 +41,7 @@ export class InvitesService {
     const link = this.link(token);
     const sent = await this.messages.send({
       workspaceId, channel: 'email', to: email, kind: 'team.invite', redact: [token],
-      subject: `You're invited to ${ws.name} on CreatorFlow`,
-      body: `${inviterName ?? 'The CreatorFlow team'} invited you to join "${ws.name}" as ${role}.\n\nAccept the invite (valid for 72 hours):\n${link}`,
+      template: 'team.invite', vars: { workspaceName: ws.name, inviterName: inviterName ?? 'The CreatorFlow team', role, link },
     });
     return { link, delivery: sent.status };
   }

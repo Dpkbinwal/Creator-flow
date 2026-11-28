@@ -22,3 +22,4 @@ export * from './lifecycle';
 export * from './platform';
 export * from './assistant';
 export * from './video';
+export * from './email';

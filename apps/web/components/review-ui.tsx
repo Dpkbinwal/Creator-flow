@@ -45,7 +45,7 @@ export function ApprovalBadge({ status, newerVersion }: { status: ApprovalStatus
     <span data-testid="approval-status" data-status={status} className="contents">
       <Badge tone={APPROVAL_TONE[status]}>
         <span className={cx('mr-1.5 inline-block h-1.5 w-1.5 rounded-full', status === 'approved' ? 'bg-ok' : status === 'pending' ? 'bg-warn' : status === 'changes_requested' ? 'bg-info' : 'bg-fg-3')} aria-hidden />
-        {status === 'void' && newerVersion ? `Replaced by v${newerVersion}` : APPROVAL_LABEL[status]}
+        {status === 'void' ? (newerVersion ? `Replaced by v${newerVersion}` : 'Withdrawn') : APPROVAL_LABEL[status]}
       </Badge>
     </span>
   );

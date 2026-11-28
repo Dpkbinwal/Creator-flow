@@ -63,6 +63,13 @@ const schema = z.object({
   // Phase 9: alerts, notifications, disk, backups (docs/15)
   EMAIL_FROM: z.string().default('CreatorFlow <alerts@creatorflow.local>'),
   RESEND_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()), // real email via Resend's HTTP API; unset = simulated (recorded in Ops → Messages)
+  // Email provider: auto (Resend if its key is set, else SMTP if configured, else simulated) | resend | smtp | simulated.
+  EMAIL_PROVIDER: z.preprocess(emptyToUndefined, z.enum(['auto', 'resend', 'smtp', 'simulated']).default('auto')),
+  SMTP_HOST: z.preprocess(emptyToUndefined, z.string().optional()), // e.g. smtp.gmail.com
+  SMTP_PORT: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().default(465)),
+  SMTP_SECURE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()), // default: true on port 465, else STARTTLS
+  SMTP_USER: z.preprocess(emptyToUndefined, z.string().optional()),
+  SMTP_PASS: z.preprocess(emptyToUndefined, z.string().optional()), // Gmail: a 16-character App Password, not the account password
   META_APP_SECRET: z.preprocess(emptyToUndefined, z.string().optional()), // verifies Meta's data deletion callback; unset + simulation = sim secret
   ANTHROPIC_BASE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()), // a proxy / gateway in front of the Claude API (tests point it at a local fake)
   // G1 live adapters (docs/22). Base URLs are overridable for a proxy; model names change faster than code, so they are config.
@@ -209,5 +216,13 @@ export const youtubeLive = !!(config.YOUTUBE_CLIENT_ID && config.YOUTUBE_CLIENT_
 export const metaLive = !!(config.META_APP_ID && config.META_APP_SECRET);
 export const threadsLive = !!(config.THREADS_APP_ID && config.THREADS_APP_SECRET);
 export const publishSimulation = config.PUBLISH_SIMULATE ? config.PUBLISH_SIMULATE === 'true' : config.NODE_ENV !== 'production';
-export const emailMode: 'smtp' | 'simulated' = config.RESEND_API_KEY ? 'smtp' : 'simulated';
+/** Which provider actually delivers email. A forced provider without its credentials falls back to simulated, never silently to another one. */
+const smtpReady = !!(config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASS);
+export const emailProvider: 'resend' | 'smtp' | 'simulated' =
+  config.EMAIL_PROVIDER === 'resend' ? (config.RESEND_API_KEY ? 'resend' : 'simulated')
+  : config.EMAIL_PROVIDER === 'smtp' ? (smtpReady ? 'smtp' : 'simulated')
+  : config.EMAIL_PROVIDER === 'simulated' ? 'simulated'
+  : config.RESEND_API_KEY ? 'resend' : smtpReady ? 'smtp' : 'simulated';
+/** UI contract (unchanged): 'smtp' = email really goes out (via Resend or SMTP), 'simulated' = recorded only. */
+export const emailMode: 'smtp' | 'simulated' = emailProvider === 'simulated' ? 'simulated' : 'smtp';
 export const telegramMode: 'bot' | 'simulated' = config.TELEGRAM_BOT_TOKEN ? 'bot' : 'simulated';

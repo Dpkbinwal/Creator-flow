@@ -41,6 +41,15 @@ export class ScheduleController {
     return this.schedules.preview(a, id, parse(SchedulePreviewQuery, q).days);
   }
 
+  /** Withdraw a video from client review and cancel it: stops its run, revokes review links, cancels unpublished posts. */
+  @Post('videos/:videoId/withdraw')
+  @HttpCode(200)
+  async withdraw(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string) {
+    const me = await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true } });
+    const v = await this.schedules.withdraw(a, videoId, me?.name ?? 'a teammate');
+    return { id: v.id, status: v.status, statusReason: v.statusReason };
+  }
+
   /** A late video (missed its slot): post it as soon as it is approved, or skip it. */
   @Post('videos/:videoId/late-decision')
   @HttpCode(200)

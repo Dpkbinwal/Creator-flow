@@ -60,11 +60,10 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const proj = await this.prisma.project.findUniqueOrThrow({ where: { id: r.projectId }, select: { title: true, workspace: { select: { name: true } } } });
     const video = await this.prisma.video.findUniqueOrThrow({ where: { id: r.videoId }, select: { title: true, seq: true } });
     const p = { ...proj, title: videoTitle(proj, video) };
-    const due = r.dueAt ? `Please review by ${r.dueAt.toUTCString()}.\n` : '';
+    const kind = reminder ? 'approval.reminder' : 'approval.review_link';
     return this.messages.send({
-      workspaceId, channel: 'email', to, kind: reminder ? 'approval.reminder' : 'approval.review_link',
-      subject: `${reminder ? 'Reminder: ' : ''}${p.workspace.name} sent "${p.title}" (v${r.mediaVersion.version}) for your review`,
-      body: `${r.message ? r.message + '\n\n' : ''}${due}Watch, comment and approve here (no login needed):\n${url}\n\nThis link only works for this version. Do not forward it.`,
+      workspaceId, channel: 'email', to, kind, template: kind,
+      vars: { workspaceName: p.workspace.name, videoTitle: p.title, version: r.mediaVersion.version, message: r.message ?? '', dueDate: r.dueAt ? r.dueAt.toUTCString().slice(0, 16) : '', link: url },
     });
   }
 
@@ -306,6 +305,33 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     return r.count;
   }
 
+  /**
+   * The team withdrew the video from client review (its run was stopped, or the video was cancelled or skipped):
+   * open approvals become void and every review link on them is revoked, so the client can no longer approve a
+   * video the team has dropped. A decided approval stays as history. Returns the approvals it closed.
+   */
+  async withdrawForVideo(tx: Tx, videoId: string) {
+    const open = await tx.approval.findMany({ where: { videoId, status: { in: ['pending', 'changes_requested'] } }, select: { id: true, workspaceId: true, mediaVersionId: true } });
+    if (!open.length) return [];
+    const ids = open.map((x) => x.id);
+    const now = new Date();
+    await tx.approval.updateMany({ where: { id: { in: ids } }, data: { status: 'void', voidedAt: now, version: { increment: 1 } } });
+    await tx.reviewLink.updateMany({ where: { approvalId: { in: ids }, revokedAt: null }, data: { revokedAt: now } });
+    return open;
+  }
+
+  /** Tell the team's open screens about approvals closed by withdrawForVideo (call after the transaction commits). */
+  announceWithdrawn(closed: { id: string; workspaceId: string; mediaVersionId: string }[]) {
+    const at = new Date().toISOString();
+    for (const c of closed) this.realtime.workspace(c.workspaceId, { type: 'approval.updated', payload: { approvalId: c.id, versionId: c.mediaVersionId, status: 'void', at } });
+  }
+
+  /** A void approval was either replaced by a newer render, or withdrawn by the team. Say which. */
+  private async voidConflict(db: Tx, a: { videoId: string; mediaVersionId: string }, replacedMessage: string) {
+    const newest = await db.mediaVersion.findFirst({ where: { videoId: a.videoId }, orderBy: { createdAt: 'desc' }, select: { id: true } });
+    return conflict(newest && newest.id !== a.mediaVersionId ? replacedMessage : 'The team withdrew this video from review. Nothing more is needed from you.');
+  }
+
   /** Dev/test shortcut behind ALLOW_INTERNAL_APPROVAL: record a team approval (audited, marked as internal). */
   async approveInternally(a: AuthContext, approvalId: string) {
     const me = await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true } });
@@ -411,7 +437,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   async clientComment(header: string | undefined, body: ReviewCommentBody, ip: string | null) {
     const link = await this.resolveToken(header, ip);
     const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: link.approvalId }, include: { comments: { select: { id: true } } } });
-    if (r.status === 'void') throw conflict('This version was replaced by a newer one, so it can no longer be commented on.');
+    if (r.status === 'void') throw await this.voidConflict(this.prisma, r, 'This version was replaced by a newer one, so it can no longer be commented on.');
     if (body.parentId && !r.comments.some((c) => c.id === body.parentId)) throw Errors.notFound('Comment');
     const c = await this.prisma.reviewComment.create({ data: { workspaceId: r.workspaceId, approvalId: r.id, atMs: body.atMs, authorKind: 'client', authorName: body.authorName, body: body.body, parentId: body.parentId ?? null } });
     await this.audit.record({ workspaceId: r.workspaceId, actorKind: 'client', action: 'review.comment', targetType: 'approval', targetId: r.id, after: { commentId: c.id, atMs: body.atMs, by: body.authorName, linkId: link.id }, ip });
@@ -434,7 +460,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const r = await this.prisma.$transaction(async (tx) => {
       const cur = await tx.approval.findFirst({ where: { id: approvalId, workspaceId: actor.workspaceId }, include: { mediaVersion: { select: { sha256: true, qcStatus: true } } } });
       if (!cur) throw Errors.notFound('Approval');
-      if (cur.status === 'void') throw conflict('This version was replaced by a newer one. Review the newest version.');
+      if (cur.status === 'void') throw await this.voidConflict(tx, cur, 'This version was replaced by a newer one. Review the newest version.');
       if (cur.status === 'approved') throw conflict('This version is already approved.');
       if (!approve && cur.status === 'changes_requested') throw conflict('Changes were already requested for this version.');
       if (cur.mediaVersion.sha256 !== cur.sha256) throw conflict('This video changed after it was sent for review.');
@@ -466,7 +492,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     if (!approve && !comment) throw Errors.validation([{ path: ['comment'], message: 'Say what should change.' }]);
     const r = await this.prisma.$transaction(async (tx) => {
       const cur = await tx.approval.findUniqueOrThrow({ where: { id: approvalId }, include: { mediaVersion: { select: { sha256: true } } } });
-      if (cur.status === 'void') throw conflict('This version was replaced by a newer one. Reload to see the newest.');
+      if (cur.status === 'void') throw await this.voidConflict(tx, cur, 'This version was replaced by a newer one. Reload to see the newest.');
       if (cur.status === 'approved') throw conflict('This version is already approved.');
       if (!approve && cur.status === 'changes_requested') throw conflict('Changes were already requested for this version.');
       if (cur.mediaVersion.sha256 !== cur.sha256) throw conflict('This video changed after it was sent for review. Reload to see it.');
@@ -488,7 +514,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const approve = body.decision === 'approve';
     const r = await this.prisma.$transaction(async (tx) => {
       const cur = await tx.approval.findUniqueOrThrow({ where: { id: link.approvalId }, include: { mediaVersion: { select: { sha256: true } } } });
-      if (cur.status === 'void') throw conflict('This version was replaced by a newer one. The team will send you a new link.');
+      if (cur.status === 'void') throw await this.voidConflict(tx, cur, 'This version was replaced by a newer one. The team will send you a new link.');
       if (cur.status === 'approved') throw conflict('This version is already approved.');
       if (!approve && cur.status === 'changes_requested') throw conflict('Changes were already requested for this version.');
       if (cur.mediaVersion.sha256 !== cur.sha256) throw conflict('This video changed after it was sent for review. Ask the team for a new link.');

@@ -22,6 +22,7 @@ const NAV: { label: string; href: string; icon: IconName }[] = [
   { label: 'Billing', href: '/admin/billing', icon: 'card' },
   { label: 'Ops & alerts', href: '/admin/ops', icon: 'pulse' },
   { label: 'Support', href: '/admin/support', icon: 'message' },
+  { label: 'Email templates', href: '/admin/emails', icon: 'mail' },
   { label: 'Audit log', href: '/admin/audit', icon: 'history' },
 ];
 

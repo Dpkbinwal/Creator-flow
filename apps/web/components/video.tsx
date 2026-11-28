@@ -5,7 +5,7 @@
 import { FORMAT, type VideoMode } from '@cf/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
-import { api, type QcCheck, type QcReportView, type Run, type SceneStage, type VideoSceneView, type WordTiming } from '../lib/api';
+import { api, type QcCheck, type QcReportView, type Run, type RunEstimate, type SceneStage, type VideoSceneView, type WordTiming } from '../lib/api';
 import { ck, fmtClock, fmtUsd, fmtWhen } from '../lib/content';
 import { cx } from './content';
 import { Icon, type IconName } from './icons';
@@ -20,9 +20,24 @@ export const MODE_INFO: Record<VideoMode, { name: string; short: string; desc: s
 };
 const MODES: VideoMode[] = ['cheap', 'motion', 'premium'];
 
-/** Three radio cards with a one-line explanation and the run estimate for each mode. */
-export function ModePicker({ value, onChange, estimates, disabled, legend = 'Video mode', compact }: {
-  value: VideoMode; onChange: (m: VideoMode) => void; estimates?: Partial<Record<VideoMode, number | undefined>>; disabled?: boolean; legend?: string; compact?: boolean;
+const STEP_LABEL: Record<string, string> = { image: 'Image generation', video: 'AI video generation', voice: 'Voice generation', script: 'Script generation', research: 'Content research', storyboard: 'Storyboard' };
+
+/** Why a mode can't run: one line per step that has no available provider (undefined when every step has one). */
+export function unavailableReason(e?: RunEstimate): string | undefined {
+  const missing = e?.lines.filter((l) => l.providerId === null) ?? [];
+  if (!missing.length) return undefined;
+  return missing.map((l) => `${STEP_LABEL[l.node] ?? l.node}: ${l.reason ?? 'no provider available'}`).join('\n');
+}
+
+/** `unavailable` per mode, built from the three estimates (see unavailableReason). */
+export function unavailableByMode(data: Partial<Record<VideoMode, RunEstimate | undefined>>): Partial<Record<VideoMode, string | undefined>> {
+  return { cheap: unavailableReason(data.cheap), motion: unavailableReason(data.motion), premium: unavailableReason(data.premium) };
+}
+
+/** Three radio cards with a one-line explanation and the run estimate for each mode. A mode with a step that has no
+ *  available provider shows "Unavailable" and an info icon with the reason, never a misleading $0.00. */
+export function ModePicker({ value, onChange, estimates, unavailable, disabled, legend = 'Video mode', compact }: {
+  value: VideoMode; onChange: (m: VideoMode) => void; estimates?: Partial<Record<VideoMode, number | undefined>>; unavailable?: Partial<Record<VideoMode, string | undefined>>; disabled?: boolean; legend?: string; compact?: boolean;
 }) {
   const name = useId();
   return (
@@ -32,6 +47,7 @@ export function ModePicker({ value, onChange, estimates, disabled, legend = 'Vid
         {MODES.map((m) => {
           const on = value === m;
           const est = estimates?.[m];
+          const why = unavailable?.[m];
           return (
             <label
               key={m}
@@ -44,9 +60,23 @@ export function ModePicker({ value, onChange, estimates, disabled, legend = 'Vid
               <input type="radio" name={name} value={m} checked={on} onChange={() => onChange(m)} className="sr-only" />
               <span className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2 font-medium"><Icon name={MODE_INFO[m].icon} className="h-4 w-4 text-fg-2" />{MODE_INFO[m].name}</span>
-                <span className="font-mono text-sm text-fg-2" aria-label={est === undefined ? undefined : `estimated ${fmtUsd(est)} per run`}>
-                  {est === undefined ? <span className="inline-block h-3 w-10 animate-pulse rounded bg-surface-3" /> : `~${fmtUsd(est)}`}
-                </span>
+                {why ? (
+                  <span className="group/why relative inline-flex items-center gap-1 text-xs font-medium text-warn">
+                    Unavailable
+                    <span tabIndex={0} role="img" aria-label={`Why unavailable: ${why}`} className="inline-flex rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={(e) => e.preventDefault()}>
+                      <Icon name="info" className="h-3.5 w-3.5" />
+                    </span>
+                    <span role="tooltip" className="pointer-events-none absolute right-0 top-full z-20 mt-1 hidden w-64 whitespace-pre-line rounded-ctl border border-line-2 bg-surface px-2.5 py-2 text-left text-xs font-normal text-fg-2 shadow-lg group-hover/why:block group-focus-within/why:block">
+                      <span className="mb-1 block font-medium text-fg">This mode can't run yet</span>
+                      {why}
+                      <span className="mt-1.5 block text-fg-3">Add a real key in AI Model Settings, or pick another mode.</span>
+                    </span>
+                  </span>
+                ) : (
+                  <span className="font-mono text-sm text-fg-2" aria-label={est === undefined ? undefined : `estimated ${fmtUsd(est)} per run`}>
+                    {est === undefined ? <span className="inline-block h-3 w-10 animate-pulse rounded bg-surface-3" /> : `~${fmtUsd(est)}`}
+                  </span>
+                )}
               </span>
               <span className="text-xs text-fg-3">{MODE_INFO[m].short}</span>
               {!compact && <span className="text-sm text-fg-2">{MODE_INFO[m].desc}</span>}

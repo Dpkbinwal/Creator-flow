@@ -92,6 +92,13 @@ export function RouteCard({ route, preset, providers, isAdmin, saving, onSave }:
     [o[i], o[i + d]] = [o[i + d], o[i]];
     set({ order: o });
   };
+  /** "Use this": move the provider to position 1 and, if the mode blocks its tier, switch to the mode it needs.
+   *  Staged like any other edit, so it still needs Save. */
+  const useThis = (id: string) => {
+    const p = byId.get(id);
+    const mode = p && !tierAllowed(p.tier, cur.mode) ? (p.tier as Mode) : cur.mode;
+    set({ mode, order: [id, ...cur.order.filter((x) => x !== id)] });
+  };
   const label = CAP_SHORT[route.capability];
 
   return (
@@ -153,6 +160,18 @@ export function RouteCard({ route, preset, providers, isAdmin, saving, onSave }:
                 </div>
                 {isAdmin && (
                   <span className="flex shrink-0 items-center">
+                    {id !== chosen && p && (
+                      <Button
+                        variant="ghost"
+                        className="mr-1 h-7 px-2 text-xs"
+                        disabled={saving}
+                        title={tierBlocked ? `Move to 1st and switch this job to ${TIER_LABEL[p.tier as Mode]}` : 'Move to 1st'}
+                        aria-label={`Use ${p.label} for ${label}`}
+                        onClick={() => useThis(id)}
+                      >
+                        Use this
+                      </Button>
+                    )}
                     <IconButton label={`Move ${p?.label ?? id} up`} icon={<Icon name="up" className="h-3.5 w-3.5" />} disabled={i === 0 || saving} onClick={() => move(i, -1)} />
                     <IconButton label={`Move ${p?.label ?? id} down`} icon={<Icon name="down" className="h-3.5 w-3.5" />} disabled={i === cur.order.length - 1 || saving} onClick={() => move(i, 1)} />
                     <IconButton label={`Remove ${p?.label ?? id} from ${label}`} icon={<Icon name="x" className="h-3.5 w-3.5" />} disabled={saving} onClick={() => set({ order: cur.order.filter((x) => x !== id) })} className="hover:text-bad" />

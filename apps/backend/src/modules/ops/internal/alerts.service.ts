@@ -4,7 +4,7 @@ import {
   ALERT_RULES, ALERT_SEVERITIES, DEFAULT_NOTIFICATION_SETTINGS, NotificationSettingsBody,
   type AlertKind, type AlertSeverity, type Channel, type NotificationSettings, type OpsAlertView,
 } from '@cf/shared';
-import { config, runsWorker } from '../../../platform/config';
+import { config, runsWorker, webPublicUrl } from '../../../platform/config';
 import { diskInfo } from '../../../platform/disk';
 import { Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
@@ -173,17 +173,19 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
       const skip = (why: string, channel: Channel) => out.push({ channel, status: 'skipped', at: new Date().toISOString(), detail: why });
       if (!force && s.muted.includes(view.kind)) { skip('muted in settings', 'email'); continue; }
       if (!force && RANK[view.severity] < RANK[s.minSeverity]) { skip(`below the ${s.minSeverity} threshold`, 'email'); continue; }
-      const subject = `[CreatorFlow · ${view.severity}] ${view.title}`;
-      const body = `${view.message}\n\nRunbook: ${view.runbook}${view.link ? `\nOpen: ${view.link}` : ''}\nFirst seen ${view.firstAt}${view.count > 1 ? ` · ${view.count} times` : ''}`;
+      const tpl = {
+        template: 'alert', kind: `alert.${view.kind}`,
+        vars: { severity: view.severity, title: view.title, message: view.message, runbook: view.runbook, link: view.link ? (view.link.startsWith('/') ? `${webPublicUrl}${view.link}` : view.link) : '', firstSeen: view.firstAt, count: view.count > 1 ? view.count : '' },
+      };
       if (s.email.enabled) {
         const to = s.email.recipients.length ? s.email.recipients : (await this.prisma.workspaceMember.findMany({ where: { workspaceId: ws, role: { in: ['owner', 'admin'] }, deactivatedAt: null }, include: { user: { select: { email: true } } } })).map((m) => m.user.email);
         for (const addr of to) {
-          const m = await this.messages.send({ workspaceId: ws, channel: 'email', to: addr, subject, body, kind: `alert.${view.kind}` });
+          const m = await this.messages.send({ workspaceId: ws, channel: 'email', to: addr, ...tpl });
           out.push({ channel: 'email', status: m.status, at: new Date().toISOString(), detail: `${addr}${m.error ? `: ${m.error}` : ''}` });
         }
       }
       if (s.telegram.enabled && s.telegram.chatId) {
-        const m = await this.messages.send({ workspaceId: ws, channel: 'telegram', to: s.telegram.chatId, subject, body, kind: `alert.${view.kind}` });
+        const m = await this.messages.send({ workspaceId: ws, channel: 'telegram', to: s.telegram.chatId, ...tpl });
         out.push({ channel: 'telegram', status: m.status, at: new Date().toISOString(), detail: m.error });
       }
     }

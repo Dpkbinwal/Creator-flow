@@ -76,10 +76,10 @@ export class BatchReviewService {
     if (body.clientEmail) {
       const pending = await this.prisma.approval.count({ where: { projectId, status: 'pending' } });
       const late = await this.prisma.video.count({ where: { projectId, status: 'late', lateDecision: null } });
+      const kind = why === 'digest' ? 'approval.digest' : 'approval.review_batch';
       const m = await this.messages.send({
-        workspaceId, channel: 'email', to: body.clientEmail, kind: why === 'digest' ? 'approval.digest' : 'approval.review_batch',
-        subject: `${p.workspace.name}: ${pending} video${pending === 1 ? '' : 's'} of "${p.title}" to review${late ? `, ${late} late` : ''}`,
-        body: `${body.message ? body.message + '\n\n' : ''}Watch, approve or request changes here (no login needed):\n${url}\n\nThe link works until ${link.expiresAt.toUTCString()}. Do not forward it.`,
+        workspaceId, channel: 'email', to: body.clientEmail, kind, template: kind,
+        vars: { workspaceName: p.workspace.name, projectTitle: p.title, pending, late: late || '', message: body.message ?? '', expiresAt: link.expiresAt.toUTCString().slice(0, 16), link: url },
       });
       emailed = m.status === 'sent';
       emailNote = m.status === 'sent' ? `Emailed to ${body.clientEmail}. You can also copy the link.`

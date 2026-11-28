@@ -15,7 +15,6 @@ const DAY = 86_400_000;
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const fmt = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 const link = (path: string) => `${webPublicUrl}${path}`;
-const SIGN = '\n\n— CreatorFlow\nYou get these emails as an owner or admin of this workspace.';
 
 /** Monday 00:00 UTC of the ISO week containing `d`, and its "YYYY-Www" label. */
 function isoWeek(d: Date) {
@@ -113,10 +112,13 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
   }
 
   /** Claims the email (unique key) and sends it. Returns false when it was already sent. */
-  private async send(workspaceId: string, r: Recipient, kind: LifecycleKind, key: string, subject: string, body: string): Promise<boolean> {
+  private async send(workspaceId: string, r: Recipient, kind: LifecycleKind, key: string, vars: Record<string, string | number>): Promise<boolean> {
     const claimed = await this.prisma.lifecycleEmail.createMany({ data: [{ workspaceId, userId: r.userId, kind, key }], skipDuplicates: true });
     if (!claimed.count) return false;
-    const msg = await this.messages.send({ workspaceId, channel: 'email', to: r.email, subject, body: `Hi ${r.name.split(' ')[0] || 'there'},\n\n${body}${SIGN}`, kind: `lifecycle.${kind}` });
+    const msg = await this.messages.send({
+      workspaceId, channel: 'email', to: r.email, kind: `lifecycle.${kind}`, template: `lifecycle.${kind}`,
+      vars: { firstName: r.name.split(' ')[0] || 'there', appUrl: webPublicUrl, ...vars },
+    });
     await this.prisma.lifecycleEmail.update({ where: { key }, data: { messageId: msg.id } });
     return true;
   }
@@ -139,8 +141,7 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
     const fresh = await this.prisma.workspace.findMany({ where: { status: 'active', createdVia: { not: 'seed' }, createdAt: { gte: new Date(now.getTime() - 7 * DAY) } }, select: { id: true, name: true } });
     for (const w of fresh) {
       for (const r of await this.recipients(w.id, ['owner'])) {
-        const ok = await this.send(w.id, r, 'welcome', `welcome:${w.id}:${r.userId}`, `Welcome to CreatorFlow: ${w.name} is ready`,
-          `Your workspace "${w.name}" is ready, with a ${TRIAL_DAYS}-day trial of the Agency plan.\n\nThe quickest way to your first video:\n1. Add a client and its brand kit\n2. Connect a social account\n3. Start an automation: research, script, voice, visuals and edit run on their own\n4. Send the finished video to your client for approval, then publish\n\nYour checklist is on the dashboard: ${link('/')}`);
+        const ok = await this.send(w.id, r, 'welcome', `welcome:${w.id}:${r.userId}`, { workspaceName: w.name, trialDays: TRIAL_DAYS });
         if (ok) n++;
       }
     }
@@ -157,8 +158,7 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
     for (const w of idle) {
       if (await this.prisma.workflowRun.count({ where: { workspaceId: w.id } })) continue;
       for (const r of await this.recipients(w.id, ['owner'])) {
-        const ok = await this.send(w.id, r, 'first_run_nudge', `first_run_nudge:${w.id}:${r.userId}`, 'Your first video is one click away',
-          `"${w.name}" has no videos yet. Pick a project and press "New automation": CreatorFlow researches, writes, voices, renders and checks it, and you approve before anything is published.\n\nStart here: ${link('/projects')}`);
+        const ok = await this.send(w.id, r, 'first_run_nudge', `first_run_nudge:${w.id}:${r.userId}`, { workspaceName: w.name });
         if (ok) n++;
       }
     }
@@ -177,8 +177,7 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
       const days = Math.max(1, Math.ceil((s.periodEnd.getTime() - now.getTime()) / DAY));
       for (const r of await this.recipients(s.workspaceId, ['owner', 'admin'])) {
         const ok = await this.send(s.workspaceId, r, 'trial_ending', `trial_ending:${s.workspaceId}:${s.periodEnd.toISOString()}:${r.userId}`,
-          `Your ${plan.name} trial ends in ${days} day${days === 1 ? '' : 's'}`,
-          `The ${plan.name} trial for "${s.workspace.name}" ends on ${fmt(s.periodEnd)}. Add a card to keep everything running; your videos, clients and settings stay as they are either way.\n\nChoose a plan: ${link('/billing')}`);
+          { workspaceName: s.workspace.name, planName: plan.name, daysLeft: days, endDate: fmt(s.periodEnd) });
         if (ok) n++;
       }
     }
@@ -206,8 +205,8 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
         ? `Invoice ${inv.number} for "${s.workspace.name}" (${usd(Number(inv.total))}) is due. Pay it by card, UPI or netbanking`
         : `${noCard ? `The trial for "${s.workspace.name}" ended and there is no card on file` : `We could not charge the card for "${s.workspace.name}" (${inv.failureReason ?? 'declined'})`}. Invoice ${inv.number} for ${usd(Number(inv.total))} is unpaid`;
       for (const r of await this.recipients(s.workspaceId, ['owner', 'admin'])) {
-        const ok = await this.send(s.workspaceId, r, 'payment_reminder', `payment_reminder:${inv.id}:d${step}:${r.userId}`, subject,
-          `${why}.\n\nEverything keeps working for now. In ${left} day${left === 1 ? '' : 's'} new videos pause until it is paid; nothing already running is affected.\n\n${byLink ? 'Pay now' : 'Update the card'}: ${link('/billing')}`);
+        const ok = await this.send(s.workspaceId, r, 'payment_reminder', `payment_reminder:${inv.id}:d${step}:${r.userId}`,
+          { workspaceName: s.workspace.name, headline: subject, reason: why, daysLeft: left, actionLabel: byLink ? 'Pay now' : 'Update the card' });
         if (ok) n++;
       }
     }
@@ -228,7 +227,12 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
       const already = await this.prisma.lifecycleEmail.count({ where: { workspaceId: w.id, kind: 'weekly_digest', key: { startsWith: `weekly_digest:${w.id}:${label}:` } } });
       if (already >= rec.length) continue;
       const d = await this.digest(w.id, now);
-      for (const r of rec) if (await this.send(w.id, r, 'weekly_digest', `weekly_digest:${w.id}:${label}:${r.userId}`, d.subject, d.body)) n++;
+      const vars = {
+        workspaceName: d.workspaceName, period: `${fmt(new Date(d.from))} – ${fmt(new Date(d.to))}`, videos: d.videos, runsCompleted: d.runsCompleted,
+        runsFailed: d.runsFailed || '', published: d.published, views: d.views.toLocaleString('en-US'), aiSpend: usd(d.aiSpendUsd),
+        planUsage: `${d.plan.name}, ${d.plan.videosUsed}${d.plan.videosLimit === null ? '' : ` of ${d.plan.videosLimit}`} videos used`, awaitingApproval: d.awaitingApproval || '',
+      };
+      for (const r of rec) if (await this.send(w.id, r, 'weekly_digest', `weekly_digest:${w.id}:${label}:${r.userId}`, vars)) n++;
     }
     return n;
   }

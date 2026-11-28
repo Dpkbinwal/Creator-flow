@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Dialog } from '../../../components/dialog';
 import { Icon, type IconName } from '../../../components/icons';
+import { EmailPreviewFrame } from '../../../components/email-preview';
 import { AlertItem, ChannelModeBadge, channelNote, kindLabel, MessageStatusChip, TestAlertResult } from '../../../components/ops';
 import { cx } from '../../../components/publishing';
 import { Badge, Button, Card, Empty, ErrorBanner, PageHeader, Spinner } from '../../../components/ui';
@@ -613,8 +614,16 @@ function MessagesCard({ s }: { s: OpsSummary }) {
               <dt className="text-fg-3">Kind</dt><dd>{kindLabel(open.kind)}</dd>
               <dt className="text-fg-3">Created</dt><dd>{fmtExact(open.createdAt)}</dd>
               {open.error && <><dt className="text-fg-3">Error</dt><dd className="break-words text-bad">{open.error}</dd></>}
+              {open.templateKey && <><dt className="text-fg-3">Template</dt><dd>{open.templateKey} · {open.templateVersion ? `v${open.templateVersion}` : 'default'}</dd></>}
             </dl>
-            <pre tabIndex={0} aria-label="Message body" className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-ctl border border-line bg-surface-2 p-3 font-sans text-sm">{open.body}</pre>
+            {open.html
+              ? <EmailPreviewFrame title="Email as sent" html={open.html} height={520} />
+              : <pre tabIndex={0} aria-label="Message body" className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-ctl border border-line bg-surface-2 p-3 font-sans text-sm">{open.body}</pre>}
+            {open.html && (
+              <details className="text-sm"><summary className="cursor-pointer text-fg-2">Plain-text version</summary>
+                <pre tabIndex={0} aria-label="Message body" className="mt-2 max-h-[40vh] overflow-auto whitespace-pre-wrap break-words rounded-ctl border border-line bg-surface-2 p-3 font-sans text-sm">{open.body}</pre>
+              </details>
+            )}
           </div>
         )}
       </Dialog>

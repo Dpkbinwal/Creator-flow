@@ -221,6 +221,32 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     return this.prisma.video.findUniqueOrThrow({ where: { id: videoId } });
   }
 
+  /**
+   * Withdraw a video from client review and drop it in one step: stop its active runs, close its open approvals
+   * (the client's review links stop working), cancel its unpublished posts, and mark it cancelled. Everything it made
+   * stays in the project. Refused once any post has started going out.
+   */
+  async withdraw(a: AuthContext, videoId: string, by: string) {
+    const v = await this.prisma.video.findFirst({ where: { id: videoId, workspaceId: a.workspaceId } });
+    if (!v) throw Errors.notFound('Video');
+    if (v.status === 'cancelled' || v.status === 'skipped') return v;
+    if (v.status === 'published') throw new AppError(409, 'INVALID_TRANSITION', 'This video is already published.');
+    const out = await this.prisma.post.count({ where: { videoId, status: { in: ['queued', 'uploading', 'processing', 'published'] } } });
+    if (out) throw new AppError(409, 'INVALID_TRANSITION', 'A post of this video is already going out or published, so it can no longer be withdrawn.');
+    const runs = await this.prisma.workflowRun.findMany({ where: { videoId, status: { in: ['running', 'paused', 'waiting'] } }, select: { id: true } });
+    for (const r of runs) await this.runs.runCommand(a, r.id, 'stop'); // also closes the run's approvals
+    const reason = `Withdrawn from review by ${by}`;
+    const { closed, posts } = await this.prisma.$transaction(async (tx) => {
+      const closed = await this.approvals.withdrawForVideo(tx, videoId); // approvals left open without an active run
+      const posts = await tx.post.updateMany({ where: { videoId, status: { in: ['scheduled', 'held', 'needs_decision'] } }, data: { status: 'cancelled', version: { increment: 1 } } });
+      await tx.video.update({ where: { id: videoId }, data: { status: 'cancelled', statusReason: reason, version: { increment: 1 } } });
+      return { closed, posts: posts.count };
+    });
+    if (closed.length) this.approvals.announceWithdrawn(closed);
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'video.withdraw', targetType: 'project', targetId: v.projectId, after: { videoId, seq: v.seq, stoppedRuns: runs.map((r) => r.id), closedApprovals: closed.map((c) => c.id), cancelledPosts: posts }, ip: a.ip });
+    return this.prisma.video.findUniqueOrThrow({ where: { id: videoId } });
+  }
+
   // ───────────────────────── planner ─────────────────────────
 
   /** One planner pass (also called by tests with a fixed `now`). Only one worker runs it at a time. */

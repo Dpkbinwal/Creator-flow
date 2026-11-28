@@ -10,6 +10,7 @@ import { ApiError, type ApprovalView, type ReviewLinkView, type Run, type RunSte
 import { activeLinks, lastSent, lastViewed, useApproval, useApprovals, useRevokeLink, useSendForReview } from '../lib/approvals';
 import { regenerateState, useRunVideo } from '../lib/content';
 import { videoRoot } from '../lib/video-scope';
+import { useWithdrawVideo } from '../lib/videos';
 import { Dialog } from './dialog';
 import { Icon } from './icons';
 import { ApprovalBadge, cx, fmtAgo, fmtClock, fmtWhen } from './review-ui';
@@ -266,7 +267,11 @@ export function DecisionNote({ a, onSeek }: { a: ApprovalView; onSeek?: (ms: num
     return (
       <div role="note" aria-label="Decision" className="flex gap-2.5 rounded-card border border-line bg-surface-2 px-4 py-3 text-base">
         <Icon name="history" className="mt-0.5 h-4 w-4 shrink-0 text-fg-2" />
-        <p className="min-w-0 text-fg-2"><b className="font-medium text-fg">Replaced{a.newerVersion ? ` by v${a.newerVersion}` : ''}.</b> A newer render exists, so this approval no longer counts and its links show the client a “replaced” page.</p>
+        {a.newerVersion ? (
+          <p className="min-w-0 text-fg-2"><b className="font-medium text-fg">Replaced by v{a.newerVersion}.</b> A newer render exists, so this approval no longer counts and its links show the client a “replaced” page.</p>
+        ) : (
+          <p className="min-w-0 text-fg-2"><b className="font-medium text-fg">Withdrawn.</b> The team took this video out of review, so its review links no longer open.</p>
+        )}
       </div>
     );
   }
@@ -281,6 +286,23 @@ export function DecisionNote({ a, onSeek }: { a: ApprovalView; onSeek?: (ms: num
         {a.dueAt && <> Due <span className={cx(a.overdue && 'font-medium text-bad')}>{fmtWhen(a.dueAt)}{a.overdue ? ' (overdue)' : ''}</span>.</>}
       </p>
     </div>
+  );
+}
+
+/** Drop a video the client is reviewing: stops its run, revokes the review links, cancels it (everything made stays). */
+export function WithdrawVideoButton({ videoId, projectId, seq }: { videoId: string; projectId: string; seq?: number | null }) {
+  const withdraw = useWithdrawVideo(videoId, projectId);
+  const name = seq ? `video #${seq}` : 'this video';
+  return (
+    <>
+      <Button variant="ghost" className="text-bad" disabled={withdraw.isPending || withdraw.isSuccess}
+        onClick={async () => {
+          if (await confirmDialog({ title: `Withdraw ${name} from review?`, body: 'The run stops, the client’s review link stops working, and the video is cancelled, so it will not be posted. Its script and renders stay in the project.', confirmLabel: 'Withdraw and cancel', cancelLabel: 'Keep it', tone: 'danger' })) withdraw.mutate();
+        }}>
+        {withdraw.isPending ? 'Withdrawing…' : withdraw.isSuccess ? 'Withdrawn' : 'Withdraw & cancel video'}
+      </Button>
+      <ErrorBanner error={withdraw.error} />
+    </>
   );
 }
 
@@ -339,6 +361,7 @@ export function ClientApprovalGate({ step, run, isAdmin, busy, onInternalApprove
             Approve on the client's behalf (internal)
           </Button>
         )}
+        {run.videoId && <WithdrawVideoButton videoId={run.videoId} projectId={run.projectId} seq={run.videoSeq} />}
       </div>
       <ErrorBanner error={approveError} />
     </Card>

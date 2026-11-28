@@ -51,8 +51,8 @@ export function Deliveries({ deliveries }: { deliveries: OpsAlertView['deliverie
   );
 }
 
-const MESSAGE_TONE = { sent: 'ok', simulated: 'info', failed: 'bad' } as const;
-const MESSAGE_LABEL = { sent: 'Sent', simulated: 'Simulated', failed: 'Failed' } as const;
+const MESSAGE_TONE = { sent: 'ok', simulated: 'info', failed: 'bad', skipped: 'neutral' } as const;
+const MESSAGE_LABEL = { sent: 'Sent', simulated: 'Simulated', failed: 'Failed', skipped: 'Skipped' } as const;
 export function MessageStatusChip({ status }: { status: MessageView['status'] }) {
   return <span data-testid="message-status" data-status={status} className="contents"><Badge tone={MESSAGE_TONE[status]}>{MESSAGE_LABEL[status]}</Badge></span>;
 }

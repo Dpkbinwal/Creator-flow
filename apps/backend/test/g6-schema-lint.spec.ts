@@ -16,6 +16,9 @@ const NOT_PER_WORKSPACE: Record<string, string> = {
   backups: 'machine-wide database backups (platform admins only)',
   restore_drills: 'machine-wide restore drills (platform admins only)',
   data_deletion_requests: 'Meta deletion callbacks identify a person across workspaces',
+  email_templates: 'platform-wide email templates edited in Admin → Email templates (docs/25)',
+  email_template_versions: 'published history of the platform-wide email templates (docs/25)',
+  email_layout: 'one platform-wide brand layout around every email (docs/25)',
   _prisma_migrations: 'Prisma\'s own bookkeeping (test database only)',
 };
 

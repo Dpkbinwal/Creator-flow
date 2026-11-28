@@ -61,7 +61,7 @@ export interface OpsAlertView {
 }
 
 export interface MessageView {
-  id: string; channel: Exclude<Channel, 'in_app'>; to: string; subject: string; body: string; status: 'sent' | 'simulated' | 'failed'; error: string | null; createdAt: string; kind: string;
+  id: string; channel: Exclude<Channel, 'in_app'>; to: string; subject: string; body: string; status: 'sent' | 'simulated' | 'failed' | 'skipped'; html?: string | null; templateKey?: string | null; templateVersion?: number | null; error: string | null; createdAt: string; kind: string;
 }
 
 export interface BackupView {

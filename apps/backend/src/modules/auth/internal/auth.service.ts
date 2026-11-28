@@ -212,8 +212,7 @@ export class AuthService {
     const link = `${webPublicUrl}/verify-email?token=${encodeURIComponent(token)}`;
     const sent = await this.messages.send({
       workspaceId: null, channel: 'email', to: email, kind: 'auth.verify_email', redact: [token],
-      subject: 'Confirm your CreatorFlow email',
-      body: `Hi ${name},\n\nConfirm your email to start creating videos:\n${link}\n\nThe link works for 48 hours. If you did not sign up, ignore this email.`,
+      template: 'auth.verify_email', vars: { firstName: name.split(' ')[0] || 'there', link },
     });
     return sent.status === 'simulated' && devLinks() ? link : undefined;
   }
@@ -252,8 +251,7 @@ export class AuthService {
     const link = `${webPublicUrl}/reset-password?token=${encodeURIComponent(token)}`;
     const sent = await this.messages.send({
       workspaceId: null, channel: 'email', to: email, kind: 'auth.reset_password', redact: [token],
-      subject: 'Reset your CreatorFlow password',
-      body: `Hi ${name},\n\nReset your password here (valid for 1 hour):\n${link}\n\nIf you did not ask for this, ignore this email; your password stays the same.`,
+      template: 'auth.reset_password', vars: { firstName: name.split(' ')[0] || 'there', link },
     });
     return sent.status === 'simulated' && devLinks() ? link : undefined;
   }

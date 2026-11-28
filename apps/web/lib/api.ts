@@ -145,7 +145,7 @@ export { ANALYTICS_TRACK_DAYS } from '@cf/shared';
 /** PATCH /posts/:id (UpdatePostBody in @cf/shared). `publishAt: null` = now. */
 export interface UpdatePost { title?: string; caption?: string; hashtags?: string[]; visibility?: 'public' | 'unlisted' | 'private'; firstComment?: string | null; publishAt?: string | null }
 /** GET /runs/estimate */
-export interface RunEstimate { costUsd: number; lines: { node: string; providerId: string | null; costUsd: number }[]; simulated: boolean; note?: string }
+export interface RunEstimate { costUsd: number; lines: { node: string; providerId: string | null; costUsd: number; reason?: string }[]; simulated: boolean; note?: string }
 
 /** GET that maps 404 ("not generated yet") to null. */
 export async function getOrNull<T>(path: string): Promise<T | null> {

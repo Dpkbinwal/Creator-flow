@@ -2,6 +2,12 @@ import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, P
 import type { Request, Response } from 'express';
 import {
   CreateTenantBody,
+  EmailEnabledBody,
+  EmailLayout,
+  PreviewEmailBody,
+  PublishEmailTemplateBody,
+  SaveEmailDraftBody,
+  TestEmailBody,
   ImpersonateBody,
   PlatformAuditQuery,
   PlatformRunsQuery,
@@ -29,6 +35,7 @@ import {
   type AuthContext,
 } from '../../auth/public';
 import { MessagesService } from '../../notifications/public';
+import { EmailTemplatesAdminService } from './email-templates-admin.service';
 import { PlatformAdminService } from './platform-admin.service';
 import { PlatformReadService } from './platform-read.service';
 
@@ -44,6 +51,7 @@ export class PlatformController {
     private readonly admin: PlatformAdminService,
     private readonly messages: MessagesService,
     private readonly prisma: PrismaService,
+    private readonly emails: EmailTemplatesAdminService,
   ) {}
 
   // ── two-factor (reachable before the TOTP check) ──
@@ -104,6 +112,60 @@ export class PlatformController {
   /** Messages that belong to no workspace (sign-up verification, password resets); tokens are already redacted. */
   @Get('messages')
   messagesList(@Query('limit') limit?: string) { return this.messages.list(null, Math.min(200, Math.max(1, Number(limit) || 50))); }
+
+  // ── email templates (docs/25): reads for support + superadmin, changes superadmin only ──
+  @Get('email-templates')
+  emailTemplates() { return this.emails.list(); }
+
+  @Get('email-layout')
+  emailLayout() { return this.emails.getLayout(); }
+
+  @Patch('email-layout')
+  @PlatformAdmin('superadmin')
+  saveEmailLayout(@CurrentAuth() a: AuthContext, @Body() body: unknown) { return this.emails.saveLayout(a, parse(EmailLayout, body)); }
+
+  @Get('email-templates/:key')
+  emailTemplate(@Param('key') key: string) { return this.emails.detail(key); }
+
+  @Patch('email-templates/:key/draft')
+  @PlatformAdmin('superadmin')
+  saveEmailDraft(@CurrentAuth() a: AuthContext, @Param('key') key: string, @Body() body: unknown) { return this.emails.saveDraft(a, key, parse(SaveEmailDraftBody, body)); }
+
+  @Delete('email-templates/:key/draft')
+  @PlatformAdmin('superadmin')
+  discardEmailDraft(@CurrentAuth() a: AuthContext, @Param('key') key: string) { return this.emails.discardDraft(a, key); }
+
+  @Post('email-templates/:key/preview')
+  @HttpCode(200)
+  previewEmail(@Param('key') key: string, @Body() body: unknown) { const b = parse(PreviewEmailBody, body); return this.emails.preview(key, b.content, b.vars, b.layout); }
+
+  @Post('email-templates/:key/test')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  testEmail(@CurrentAuth() a: AuthContext, @Param('key') key: string, @Body() body: unknown) { const b = parse(TestEmailBody, body); return this.emails.test(a, key, b.content, b.vars); }
+
+  @Post('email-templates/:key/publish')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  publishEmail(@CurrentAuth() a: AuthContext, @Param('key') key: string, @Body() body: unknown) { return this.emails.publish(a, key, parse(PublishEmailTemplateBody, body ?? {}).note); }
+
+  @Post('email-templates/:key/restore/:version')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  restoreEmail(@CurrentAuth() a: AuthContext, @Param('key') key: string, @Param('version') version: string) {
+    const v = Number(version);
+    if (!Number.isInteger(v) || v < 1) throw Errors.notFound('Template version');
+    return this.emails.restore(a, key, v);
+  }
+
+  @Post('email-templates/:key/reset')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  resetEmail(@CurrentAuth() a: AuthContext, @Param('key') key: string) { return this.emails.reset(a, key); }
+
+  @Patch('email-templates/:key')
+  @PlatformAdmin('superadmin')
+  setEmailEnabled(@CurrentAuth() a: AuthContext, @Param('key') key: string, @Body() body: unknown) { return this.emails.setEnabled(a, key, parse(EmailEnabledBody, body).enabled); }
 
   // ── tenant changes (superadmin) ──
   @Post('workspaces')

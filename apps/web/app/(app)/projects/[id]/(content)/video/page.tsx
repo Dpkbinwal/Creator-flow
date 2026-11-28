@@ -18,7 +18,7 @@ import { Icon } from '../../../../../../components/icons';
 import { STATUS_LABEL, StatusDot } from '../../../../../../components/run';
 import { Badge, Button, Card, ErrorBanner, PageHeader, Select, Textarea } from '../../../../../../components/ui';
 import {
-  Hash, MODE_INFO, ModeBadge, ModePicker, MotionPlayer, OverrideNote, QcBadge, QcChecks, qcCounts, QcOverrideForm, SceneMedia, StageBadge, Tabs, Timeline,
+  Hash, MODE_INFO, ModeBadge, ModePicker, unavailableByMode, MotionPlayer, OverrideNote, QcBadge, QcChecks, qcCounts, QcOverrideForm, SceneMedia, StageBadge, Tabs, Timeline,
 } from '../../../../../../components/video';
 import { useApprovals } from '../../../../../../lib/approvals';
 import { api, type ApprovalView, type MediaVersionView, type Run, type StoryboardView, type VideoSceneView, type VideoView } from '../../../../../../lib/api';
@@ -104,7 +104,7 @@ export default function VideoStudio() {
               <h2 id="mode-h" className="font-medium">Video mode</h2>
               <p className="text-sm text-fg-3">For every scene without its own mode · estimate per run</p>
             </div>
-            <ModePicker value={mode} onChange={(m) => { if (m === mode) return; setPicked(m); setMode.mutate(m, { onError: () => setPicked(null) }); }} estimates={{ cheap: est.data.cheap?.costUsd, motion: est.data.motion?.costUsd, premium: est.data.premium?.costUsd }} legend="Project video mode" />
+            <ModePicker value={mode} onChange={(m) => { if (m === mode) return; setPicked(m); setMode.mutate(m, { onError: () => setPicked(null) }); }} estimates={{ cheap: est.data.cheap?.costUsd, motion: est.data.motion?.costUsd, premium: est.data.premium?.costUsd }} unavailable={unavailableByMode(est.data)} legend="Project video mode" />
             <div className="mt-2 min-h-5 text-sm" aria-live="polite">
               {setMode.isPending ? <span className="text-fg-3">Saving…</span>
                 : setMode.isSuccess ? <span className="text-ok">Saved. Scenes made from now on use {MODE_INFO[setMode.data.videoMode].name}.</span>

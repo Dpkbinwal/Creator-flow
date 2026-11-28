@@ -62,6 +62,24 @@ export function useCancelVideo(videoId: string, projectId: string) {
   });
 }
 
+/**
+ * Withdraw a video from client review and cancel it in one step: the server stops its run, closes its open
+ * approvals (review links stop working) and cancels its unpublished posts. Everything it made stays.
+ */
+export function useWithdrawVideo(videoId: string, projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => (await api<{ id: string; status: VideoStatus; statusReason: string | null }>(`/videos/${videoId}/withdraw`, { method: 'POST' })).data,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: vk.one(videoId) });
+      qc.invalidateQueries({ queryKey: vk.list(projectId) });
+      qc.invalidateQueries({ queryKey: ['approvals'] });
+      qc.invalidateQueries({ queryKey: ['runs'] });
+      qc.invalidateQueries({ queryKey: ['run'] });
+    },
+  });
+}
+
 /** Words and colours for a video's status (the badge, the board columns and the filters agree). */
 export const VIDEO_STATUS: Record<VideoStatus, { label: string; tone: 'neutral' | 'accent' | 'ok' | 'warn' | 'bad'; note: string }> = {
   planned: { label: 'Planned', tone: 'neutral', note: 'Not started yet' },

@@ -328,7 +328,9 @@ export class AiGatewayService {
     const project = projectId ? await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: ws }, select: { noFreeTiers: true, videoMode: true, motionWriter: true } }) : null;
     const mode = videoMode ?? project?.videoMode ?? (await this.prisma.workspace.findUniqueOrThrow({ where: { id: ws }, select: { defaultVideoMode: true } })).defaultVideoMode;
     let total = 0;
-    const lines: { node: NodeId; providerId: string | null; costUsd: number }[] = [];
+    // A line with providerId null means the step cannot run right now; `reason` says why (shown in the mode picker
+    // instead of a misleading $0.00).
+    const lines: { node: NodeId; providerId: string | null; costUsd: number; reason?: string }[] = [];
     for (const node of nodes) {
       // Visual steps depend on the video mode (FR-VID-04): Cheap = image + local Ken Burns, Motion = HTML writer
       // (no image), Premium = image + AI video.
@@ -342,18 +344,25 @@ export class AiGatewayService {
       if (!cap) continue;
       const route = routes.find((r) => r.capability === cap)!;
       let chosen: ProviderDef | undefined;
+      const skipped: string[] = [];
       const prefer = cap === 'motion_html' ? project?.motionWriter : null;
       const order = prefer ? [prefer, ...route.order.filter((id) => id !== prefer)] : route.order;
       for (const id of order) {
         const catalogDef = providerDef(id);
         const def = catalogDef && catalogDef.capabilities.includes(cap) ? OverridesService.apply(catalogDef, overrides.get(id)) : undefined;
-        if (!def || !tierAllowed(def.tier, route.mode) || (project?.noFreeTiers && def.tier === 'cloud_free')) continue;
-        if ((await this.availability(ws, def, undefined, 'none')).ok) { chosen = def; break; }
+        if (!def) continue;
+        if (!tierAllowed(def.tier, route.mode)) { skipped.push(`${def.label}: tier not allowed by the route`); continue; }
+        if (project?.noFreeTiers && def.tier === 'cloud_free') { skipped.push(`${def.label}: free tiers are off for this project`); continue; }
+        const av = await this.availability(ws, def, undefined, 'none');
+        if (av.ok) { chosen = def; break; }
+        skipped.push(`${def.label}: ${av.reason ?? av.status}`);
       }
       const per = chosen ? costOf(chosen.price, units) : 0;
       const cost = per * (nodeDef(node)?.fanOut ? 8 : 1);
       total += cost;
-      lines.push({ node, providerId: chosen?.id ?? null, costUsd: round6(cost) });
+      lines.push(chosen
+        ? { node, providerId: chosen.id, costUsd: round6(cost) }
+        : { node, providerId: null, costUsd: 0, reason: skipped.length ? skipped.join('; ') : 'no provider supports this step' });
     }
     return { costUsd: Number(total.toFixed(2)), lines, simulated: aiSimulation };
   }

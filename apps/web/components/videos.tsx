@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { ApiError, type Project } from '../lib/api';
 import { fmtUsd } from '../lib/content';
-import { useCancelVideo, useCreateVideo, useUpdateVideo, useVideos, VIDEO_STATUS } from '../lib/videos';
+import { useCreateVideo, useUpdateVideo, useVideos, useWithdrawVideo, VIDEO_STATUS } from '../lib/videos';
 import { confirmDialog } from './confirm';
 import { Dialog } from './dialog';
 import { Icon } from './icons';
@@ -176,7 +176,7 @@ const ownOf = (v: VideoDetail): Own => {
  */
 export function VideoSettingsCard({ v, project, etag, onReload }: { v: VideoDetail; project: Project; etag: string | null; onReload: () => void }) {
   const update = useUpdateVideo(v.id, project.id);
-  const cancel = useCancelVideo(v.id, project.id);
+  const cancel = useWithdrawVideo(v.id, project.id);
   const [f, setF] = useState<Own>(() => ownOf(v));
   useEffect(() => setF(ownOf(v)), [v]);
   const base = ownOf(v);
@@ -254,10 +254,10 @@ export function VideoSettingsCard({ v, project, etag, onReload }: { v: VideoDeta
         <div className="border-t border-line px-5 py-3.5">
           <ErrorBanner error={cancel.error} />
           <button type="button" className="text-sm text-bad underline-offset-2 hover:underline disabled:opacity-50" disabled={cancel.isPending}
-            onClick={async () => { if (await confirmDialog({ title: `Cancel video #${v.seq}?`, body: 'It will not be made or posted. Its script and renders stay in the project.', confirmLabel: 'Cancel video', cancelLabel: 'Keep it', tone: 'danger' })) cancel.mutate(); }}>
+            onClick={async () => { if (await confirmDialog({ title: `Cancel video #${v.seq}?`, body: 'Its run stops, any client review link stops working, and its scheduled posts are cancelled. It will not be made or posted. Its script and renders stay in the project.', confirmLabel: 'Cancel video', cancelLabel: 'Keep it', tone: 'danger' })) cancel.mutate(); }}>
             Cancel this video
           </button>
-          <p className="mt-1 text-xs text-fg-3">Stop its run and cancel its scheduled posts first. Updated {fmtAgo(v.updatedAt)} · AI spend {fmtUsd(v.costActual)}</p>
+          <p className="mt-1 text-xs text-fg-3">Not possible once a post has started going out. Updated {fmtAgo(v.updatedAt)} · AI spend {fmtUsd(v.costActual)}</p>
         </div>
       )}
     </Card>

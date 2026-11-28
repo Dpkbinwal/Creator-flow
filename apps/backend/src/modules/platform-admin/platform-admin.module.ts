@@ -5,6 +5,7 @@ import { BillingModule, EntitlementsModule } from '../billing/public';
 import { MediaModule } from '../media/public';
 import { NotificationsModule } from '../notifications/public';
 import { OpsModule } from '../ops/public';
+import { EmailTemplatesAdminService } from './internal/email-templates-admin.service';
 import { PlatformAdminService } from './internal/platform-admin.service';
 import { ImpersonationController, PlatformController } from './internal/platform.controller';
 import { PlatformReadService } from './internal/platform-read.service';
@@ -17,7 +18,7 @@ import { PurgeService } from './internal/purge.service';
 @Module({
   imports: [AuditModule, AuthModule, BillingModule, EntitlementsModule, OpsModule, NotificationsModule, MediaModule],
   controllers: [PlatformController, ImpersonationController],
-  providers: [PlatformReadService, PlatformAdminService, PurgeService],
+  providers: [PlatformReadService, PlatformAdminService, PurgeService, EmailTemplatesAdminService],
   exports: [PurgeService],
 })
 export class PlatformAdminModule {}

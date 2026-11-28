@@ -136,6 +136,7 @@ export class RunsService implements OnModuleInit {
     const run = await this.findRun(a, runId);
     await this.prisma.runCommand.create({ data: { runId, workspaceId: a.workspaceId, command, actorId: a.userId, handledAt: new Date() } });
 
+    let withdrawn: Awaited<ReturnType<ApprovalService['withdrawForVideo']>> = [];
     await this.engine.tx(runId, a.workspaceId, async (tx, emit) => {
       await this.engine.lockRun(tx, runId);
       if (command === 'pause') {
@@ -159,10 +160,13 @@ export class RunsService implements OnModuleInit {
         await tx.workflowStep.updateMany({ where: { runId, status: { notIn: terminal as never } }, data: { status: 'cancelled', finishedAt: new Date(), version: { increment: 1 } } });
         await tx.stepTask.updateMany({ where: { runId, status: { notIn: ['succeeded', 'failed', 'cancelled'] } }, data: { status: 'cancelled', version: { increment: 1 } } });
         await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, type: 'run.stopped', message: 'Run stopped' });
+        // A stopped video is no longer up for review: close its open approvals and revoke the client's links.
+        withdrawn = await this.approvals.withdrawForVideo(tx, run.videoId);
       }
     });
     if (command === 'stop') this.realtime.command(runId, 'stop'); // workers abort in-flight work now (TC-ORC-06)
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: `run.${command}`, targetType: 'run', targetId: runId, ip: a.ip });
+    if (withdrawn.length) this.approvals.announceWithdrawn(withdrawn);
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: `run.${command}`, targetType: 'run', targetId: runId, ...(withdrawn.length ? { after: { withdrawnApprovals: withdrawn.map((x) => x.id) } } : {}), ip: a.ip });
     return this.get(a, runId);
   }
 

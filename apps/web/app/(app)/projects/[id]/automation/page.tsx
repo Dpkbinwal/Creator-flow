@@ -11,7 +11,7 @@ import { PHASES } from '../../../../../components/pipeline-canvas';
 import { PlatformMark } from '../../../../../components/publishing';
 import { RunStatusBadge } from '../../../../../components/run';
 import { Breadcrumbs, Button, Card, ErrorBanner, Field, Input, PLATFORM_LABEL, Skeleton, Textarea } from '../../../../../components/ui';
-import { ModePicker } from '../../../../../components/video';
+import { ModePicker, unavailableByMode } from '../../../../../components/video';
 import { api, type Project, type RunSummary, type Template, type VideoMode } from '../../../../../lib/api';
 import { fmtUsd, useModeEstimates, useSetVideoMode } from '../../../../../lib/content';
 import { useScope } from '../../../../../lib/video-scope';
@@ -253,7 +253,7 @@ export default function StartRun() {
             {/* Video mode */}
             {visual && (
               <Section n={++n} title="Video mode" hint="Saved to the project. Individual scenes can override it in the Video Studio.">
-                <ModePicker value={mode} onChange={(m) => { if (m === mode) return; setPicked(m); setMode.mutate(m, { onError: () => setPicked(null) }); }} estimates={{ cheap: est.data.cheap?.costUsd, motion: est.data.motion?.costUsd, premium: est.data.premium?.costUsd }} legend="Video mode for this project" />
+                <ModePicker value={mode} onChange={(m) => { if (m === mode) return; setPicked(m); setMode.mutate(m, { onError: () => setPicked(null) }); }} estimates={{ cheap: est.data.cheap?.costUsd, motion: est.data.motion?.costUsd, premium: est.data.premium?.costUsd }} unavailable={unavailableByMode(est.data)} legend="Video mode for this project" />
                 <ErrorBanner error={setMode.error} />
               </Section>
             )}
