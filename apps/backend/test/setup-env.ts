@@ -36,4 +36,28 @@ Object.assign(process.env, {
   PUBLISH_BACKOFF_MS: '200',
   SCHEDULE_TICK_MS: '3600000', // docs/23: the planner runs only when a test calls tick(now) with its own clock
   LOCAL_VOICE: 'sim', // instant voice engines (the real Kokoro/Whisper path is covered by scripts/voice-smoke.mjs)
+  // Tests never use real paid services: everything simulated, every real credential from .env blanked
+  // (one jest run with live SMTP creds sent ~80 real emails). Tests that need a vendor set fake keys + a local fake.
+  EMAIL_PROVIDER: 'simulated',
+  PUBLISH_SIMULATE: 'true',
+  BILLING_SIMULATE: 'true',
 });
+for (const k of [
+  'SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'RESEND_API_KEY', 'TELEGRAM_BOT_TOKEN',
+  'ANTHROPIC_API_KEY', 'ASSISTANT_ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY',
+  'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'REPLICATE_API_TOKEN', 'ELEVENLABS_API_KEY', 'PEXELS_API_KEY', 'PIXABAY_API_KEY',
+  'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET',
+  'YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET', 'YOUTUBE_API_KEY', 'META_APP_ID', 'META_APP_SECRET', 'THREADS_APP_ID', 'THREADS_APP_SECRET',
+  'SENTRY_DSN',
+]) delete process.env[k];
+
+// Hard stop: no test may reach the internet through fetch. Local fakes (127.0.0.1 / localhost) and injected
+// fake fetches still work; a real vendor URL (api.anthropic.com, api.resend.com…) fails loudly instead of billing.
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+  const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname)) {
+    throw new Error(`Blocked real network call in tests: ${url.origin} (use a local fake)`);
+  }
+  return realFetch(input, init);
+}) as typeof fetch;
