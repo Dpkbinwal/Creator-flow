@@ -63,6 +63,12 @@ describe('FR-REN-01: logo intro and outro', () => {
     expect(Math.abs(p.durationMs - 1200)).toBeLessThanOrEqual(40);
   });
 
+  it('a logo that is not a readable image fails at once, clearly', async () => {
+    const t0 = Date.now();
+    await expect(app.get(RenderService).logoCard(Buffer.from('PNG broken'), { durationMs: 1200, width: 108, height: 192, fps: 30, background: '#000000' }, new AbortController().signal)).rejects.toThrow(/not a readable image/);
+    expect(Date.now() - t0).toBeLessThan(15_000);
+  });
+
   it('the logo must be an image of this workspace', async () => {
     const text = await media.put({ workspaceId: ws, kind: 'upload', body: Buffer.from('not an image'), mime: 'text/plain', idempotencyKey: `intro-txt-${ws}` });
     const r1 = await kit({}).send({ logoAssetId: text.id });

@@ -16,6 +16,8 @@ export interface AssembleInput {
   captionsAss?: string | null;
   /** FR-REN-02: a library bed ('ambient' = 'calm', kept for old callers); null = voice only. */
   music?: BedStyle | 'ambient' | null;
+  /** FR-WS-02: font files the captions use (written to fontsdir; nothing is fetched). */
+  fonts?: { name: string; data: Buffer }[];
   /** Logo intro / outro clips (no audio) and their exact lengths. */
   intro?: { clip: Buffer; ms: number } | null;
   /** FR-REN-02 trim: per clip, the part to keep (seconds, clip time); null = all of it. */
@@ -68,6 +70,11 @@ export async function assemble(input: AssembleInput, workRoot: string, scope: Jo
     if (input.outro) await fsp.writeFile(path.join(tmp.dir, 'outro.mp4'), input.outro.clip);
     const hasCaptions = !!input.captionsAss?.trim();
     if (hasCaptions) await fsp.writeFile(path.join(tmp.dir, 'captions.ass'), input.captionsAss!, 'utf8');
+    const hasFonts = hasCaptions && !!input.fonts?.length;
+    if (hasFonts) {
+      await fsp.mkdir(path.join(tmp.dir, 'fonts'), { recursive: true });
+      for (const f of input.fonts!) await fsp.writeFile(path.join(tmp.dir, 'fonts', f.name.replace(/[^w.-]/g, '_')), f.data);
+    }
     const hasMusic = !!input.music;
     if (hasMusic) await fsp.writeFile(path.join(tmp.dir, 'music.wav'), await musicBed(input.music === 'ambient' ? 'calm' : input.music!, Number(D) + 0.1, scope.signal));
 
@@ -118,7 +125,7 @@ export async function assemble(input: AssembleInput, workRoot: string, scope: Jo
       ...(O >= 0 ? [`[${O}:v:0]${norm}[vo]`] : []),
       `${I >= 0 ? '[vi]' : ''}[vs]${O >= 0 ? '[vo]' : ''}concat=n=${1 + (I >= 0 ? 1 : 0) + (O >= 0 ? 1 : 0)}:v=1:a=0[vall]`,
     ];
-    const vout = `[vall]trim=duration=${D},setpts=PTS-STARTPTS${hasCaptions ? ',subtitles=filename=captions.ass' : ''},format=yuv420p[vout]`;
+    const vout = `[vall]trim=duration=${D},setpts=PTS-STARTPTS${hasCaptions ? `,subtitles=filename=captions.ass${hasFonts ? ':fontsdir=fonts' : ''}` : ''},format=yuv420p[vout]`;
     const graph = [...vparts, concat, fitted, ...bookends, vout, audioGraph(V, M), `${chain(gain)},aresample=48000[aout]`].join(';');
 
     const args = [

@@ -5,6 +5,7 @@ import { deflateSync } from 'zlib';
 import { BadOutputError, effectiveMode, musicTrackFor, nodeDef, PermanentError, TransientError, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
+import { brandFont, withBrandFont } from '../../../platform/fonts';
 import { runVideo } from '../../../platform/videos';
 import { AiGateway, GateRequired, stockQuery, type CallScope, type NodeRequest, type NodeResult, type StockClip, type UsageCall } from '../../ai-gateway/public';
 import { logger } from '../../../platform/logger';
@@ -29,7 +30,7 @@ const size = () => ({ width: config.RENDER_WIDTH, height: config.RENDER_HEIGHT, 
 interface SceneCtx {
   req: NodeRequest; scope: CallScope; sourceKey: string; projectId: string; videoId: string; workspaceId: string; videoMode: VideoMode;
   storyboard: { id: string; style: string; character: { description: string } | null }; scene: Scene; sceneStartMs: number;
-  palette: Palette; brandName: string; voiceWords: WordTiming[]; guidance: string | null;
+  palette: Palette; brandName: string; voiceWords: WordTiming[]; guidance: string | null; font: { family: string; data: Buffer } | null;
   /** FR-MOT-02: the project's preferred Motion HTML writer (null = the workspace route). */
   motionWriter: string | null;
   /** FR-VID-02: Cheap scenes try a stock clip before the Ken Burns still. */
@@ -77,7 +78,9 @@ export class ProductionProcessor {
     // FR-REN-01: logo intro/outro on the brand background.
     const musicStyle = p.client.brandKit?.musicStyle ?? null;
     const logo = p.client.brandKit?.introOutro && p.client.brandKit.logoAssetId ? { assetId: p.client.brandKit.logoAssetId, background: colors.background ?? colors.bg ?? '#111111' } : null;
-    return { project: p, palette, caption, logo, musicStyle, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
+    // FR-WS-02: the brand font (bundled files only).
+    const font = brandFont((p.client.brandKit?.fonts as { heading?: string } | null)?.heading);
+    return { project: p, palette, caption: { ...caption, ...(font ? { font: font.family } : {}) }, logo, musicStyle, font, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
   }
 
   private async voiceFor(videoId: string) {
@@ -106,7 +109,7 @@ export class ProductionProcessor {
     // A per-scene mode set after this run's storyboard (it saves a newer storyboard version) applies to regenerations here too.
     const override = await this.latestOverride(run.videoId, found.sceneNo, sb.id);
     const scene = override === undefined ? found : { ...found, videoModeOverride: override.videoModeOverride, assetId: override.assetId };
-    const { project, palette, brandName } = await this.brand(run.projectId);
+    const { project, palette, brandName, font } = await this.brand(run.projectId);
     const { settings } = await runVideo(this.prisma, run);
     const voice = await this.voiceFor(run.videoId);
     const sceneStartMs = sb.scenes.filter((s) => s.sceneNo < scene.sceneNo).reduce((n, s) => n + s.durationMs, 0);
@@ -115,7 +118,7 @@ export class ProductionProcessor {
       req, scope: { runId: req.runId, stepId: req.stepId, taskId: req.taskId, node: req.node, sceneNo: req.sceneNo, attempt: req.attempt, simulate: req.simulate },
       sourceKey: `${req.taskId}:r${task.step.regen}.${task.regen}`, projectId: run.projectId, videoId: run.videoId, workspaceId: run.workspaceId,
       videoMode: settings.videoMode as VideoMode, storyboard: { id: sb.id, style: sb.style, character: sb.character as SceneCtx['storyboard']['character'] },
-      scene, sceneStartMs, palette, brandName, voiceWords: voice?.words ?? [], guidance: task.step.guidance,
+      scene, sceneStartMs, palette, brandName, font, voiceWords: voice?.words ?? [], guidance: task.step.guidance,
       motionWriter: project.motionWriter,
       stockFootage: project.stockFootage,
     };
@@ -323,7 +326,7 @@ export class ProductionProcessor {
     const words = c.voiceWords.filter((w) => w.s >= startS - 0.05 && w.s < endS).map((w) => ({ w: w.w, s: Math.max(0, w.s - startS), e: Math.max(0, w.e - startS) }));
     const input: MotionInput = {
       sceneNo: c.scene.sceneNo, caption: c.scene.caption, narration: c.scene.narration, durationS: c.scene.durationMs / 1000, width, height,
-      palette: c.palette, style: c.storyboard.style, brandName: c.brandName, words, instructions: c.guidance, seed: c.sourceKey,
+      palette: c.palette, style: c.storyboard.style, brandName: c.brandName, words, instructions: c.guidance, seed: c.sourceKey, font: c.font?.family ?? null,
     };
     const fault = c.req.simulate?.motionFault as MotionFault | undefined;
     const user = motionUser(input);
@@ -337,8 +340,9 @@ export class ProductionProcessor {
       calls.push(usage);
       let parsed: MotionOutput;
       try { parsed = MotionOutput.parse(JSON.parse(data)); } catch { return { html: '', check: { ok: false, problems: ['The writer did not return {html, duration} JSON'], networkAttempts: [], duration: null, fps: null, probeFrames: [] }, writer: call.providerId }; }
-      const check = await this.render.validateMotion(parsed.html, { width, height }, signal);
-      return { html: parsed.html, check, writer: call.providerId };
+      const html = withBrandFont(parsed.html, c.font); // FR-WS-02
+      const check = await this.render.validateMotion(html, { width, height }, signal);
+      return { html, check, writer: call.providerId };
     };
 
     let attempt = await write(user, !!fault, `Motion HTML, scene ${c.scene.sceneNo}`);
@@ -406,7 +410,7 @@ export class ProductionProcessor {
     if (fault === 'silence') voiceWav = muteStart(voiceWav, 3500);
     if (fault === 'black') clips[0] = await this.render.kenBurns(blackPng(), { durationMs: sb?.scenes[0]?.durationMs ?? 3000, width, height, fps, movement: 'static', seed: 'black' }, signal);
 
-    const { caption, logo, musicStyle } = await this.brand(run.projectId);
+    const { caption, logo, musicStyle, font } = await this.brand(run.projectId);
     // FR-REN-02: the video's own track, else the brand kit's music style; 'none' = voice only.
     const videoRow = run.videoId ? await this.prisma.video.findUnique({ where: { id: run.videoId }, select: { music: true, sceneTrims: true } }) : null;
     // FR-REN-02 trim: keep [start, duration - end] of each trimmed scene's clip, never less than 0.5 s.
@@ -430,7 +434,7 @@ export class ProductionProcessor {
     const introS = (intro?.ms ?? 0) / 1000;
     const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
     const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + (intro?.ms ?? 0), ...caption }) : null;
-    const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' || track === 'none' ? null : track, intro, outro, clipTrims: clipTrims.length === clips.length ? clipTrims : undefined, width, height, fps }, signal);
+    const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' || track === 'none' ? null : track, fonts: font ? [{ name: font.file, data: font.data }] : [], intro, outro, clipTrims: clipTrims.length === clips.length ? clipTrims : undefined, width, height, fps }, signal);
     const probe = await this.render.probe(mp4);
     const digest = sha256(mp4);
     const asset = await this.media.put({ ...meta, kind: 'render', body: mp4, mime: 'video/mp4', durationMs, providerId: 'ffmpeg-assembly', idempotencyKey: `${sourceKey}:render` });

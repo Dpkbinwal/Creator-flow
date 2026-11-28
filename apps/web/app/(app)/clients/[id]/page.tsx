@@ -16,11 +16,11 @@ import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Pro
 import { useNicheLock } from '../../../../lib/niche-lock';
 import { useMe } from '../../../../lib/session';
 import { fmtUsd, useUnsavedGuard } from '../../../../lib/content';
-import { SCRIPT_LANGUAGES } from '@cf/shared';
+import { BRAND_FONTS, SCRIPT_LANGUAGES } from '@cf/shared';
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const LIVE = ['running', 'paused', 'waiting'];
-type KitForm = { primary: string; accent: string; background: string; tone: string; bannedWords: string; defaultVoice: string; musicStyle: string; logoAssetId: string; introOutro: boolean };
+type KitForm = { primary: string; accent: string; background: string; tone: string; bannedWords: string; defaultVoice: string; musicStyle: string; logoAssetId: string; introOutro: boolean; font: string };
 type DetailsForm = { name: string; contactEmail: string; language: string; timezone: string; defaultPlatforms: string[] };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -42,14 +42,14 @@ export default function ClientDetail() {
   const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>('/runs')).data.items });
 
   const [form, setForm] = useState<DetailsForm>({ name: '', contactEmail: '', language: 'en', timezone: 'UTC', defaultPlatforms: [] });
-  const [kitForm, setKitForm] = useState<KitForm>({ primary: '', accent: '', background: '', tone: '', bannedWords: '', defaultVoice: '', musicStyle: '', logoAssetId: '', introOutro: false });
+  const [kitForm, setKitForm] = useState<KitForm>({ primary: '', accent: '', background: '', tone: '', bannedWords: '', defaultVoice: '', musicStyle: '', logoAssetId: '', introOutro: false, font: '' });
   const [newOpen, setNewOpen] = useState(false);
   const [np, setNp] = useState({ title: '', videoMode: '' });
 
   const c0 = client.data?.data;
   const baseForm: DetailsForm | null = c0 ? { name: c0.name, contactEmail: c0.contactEmail ?? '', language: c0.language, timezone: c0.timezone, defaultPlatforms: c0.defaultPlatforms } : null;
   const k0 = kit.data?.data;
-  const baseKit: KitForm = { primary: k0?.colors.primary ?? '', accent: k0?.colors.accent ?? '', background: k0?.colors.background ?? '', tone: k0?.tone ?? '', bannedWords: k0?.bannedWords.join(', ') ?? '', defaultVoice: k0?.defaultVoice ?? '', musicStyle: k0?.musicStyle ?? '', logoAssetId: k0?.logoAssetId ?? '', introOutro: k0?.introOutro ?? false };
+  const baseKit: KitForm = { primary: k0?.colors.primary ?? '', accent: k0?.colors.accent ?? '', background: k0?.colors.background ?? '', tone: k0?.tone ?? '', bannedWords: k0?.bannedWords.join(', ') ?? '', defaultVoice: k0?.defaultVoice ?? '', musicStyle: k0?.musicStyle ?? '', logoAssetId: k0?.logoAssetId ?? '', introOutro: k0?.introOutro ?? false, font: k0?.fonts.heading ?? '' };
   useEffect(() => { if (baseForm) setForm(baseForm); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [client.data]);
   useEffect(() => { if (kit.data !== undefined) setKitForm(baseKit); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [kit.data]);
 
@@ -71,7 +71,9 @@ export default function ClientDetail() {
       return api<BrandKit>(`/clients/${id}/brand-kit`, {
         method: 'PUT',
         ifMatch: kit.data?.etag,
-        body: { colors, tone: kitForm.tone || null, bannedWords: kitForm.bannedWords.split(',').map((w) => w.trim()).filter(Boolean), defaultVoice: kitForm.defaultVoice || null, musicStyle: kitForm.musicStyle || null, logoAssetId: kitForm.logoAssetId || null, introOutro: !!kitForm.logoAssetId && kitForm.introOutro },
+        body: { colors, tone: kitForm.tone || null, bannedWords: kitForm.bannedWords.split(',').map((w) => w.trim()).filter(Boolean), defaultVoice: kitForm.defaultVoice || null, musicStyle: kitForm.musicStyle || null, logoAssetId: kitForm.logoAssetId || null, introOutro: !!kitForm.logoAssetId && kitForm.introOutro,
+          // FR-WS-02: the brand font is fonts.heading; any other font fields are kept as they were.
+          fonts: Object.fromEntries(Object.entries({ ...(k0?.fonts ?? {}), heading: kitForm.font || undefined }).filter(([, v]) => v)) },
       });
     },
     onSuccess: (r) => qc.setQueryData(['brand-kit', id], r),
@@ -207,6 +209,12 @@ export default function ClientDetail() {
                     <BrandLogoField assetId={kitForm.logoAssetId} onChange={(logoAssetId) => setKitForm({ ...kitForm, logoAssetId })} introOutro={kitForm.introOutro}
                       onIntroOutro={(introOutro) => setKitForm((k) => ({ ...k, introOutro }))} background={kitForm.background} error={kfe.logoAssetId} />
                   </Field>
+                  <Field label="Brand font" hint="Used for burned-in captions and Motion scenes. Bundled with CreatorFlow, so renders never fetch fonts." error={kfe['fonts.heading']}>
+                    <Select value={kitForm.font} onChange={(e) => setKitForm({ ...kitForm, font: e.target.value })}>
+                      <option value="">Default (Arial)</option>
+                      {BRAND_FONTS.map((x) => <option key={x.family} value={x.family}>{x.label} · {x.kind}</option>)}
+                    </Select>
+                  </Field>
                   <Field label="Tone of voice" error={kfe.tone}><Textarea rows={2} value={kitForm.tone} onChange={(e) => setKitForm({ ...kitForm, tone: e.target.value })} placeholder="Friendly, confident, no jargon" /></Field>
                   <Field label="Banned words" hint="Comma-separated. Quality control flags any script that uses them." error={kfe.bannedWords}><Input value={kitForm.bannedWords} onChange={(e) => setKitForm({ ...kitForm, bannedWords: e.target.value })} placeholder="cheap, guaranteed, best ever" /></Field>
                   {kitForm.bannedWords.trim() && (
@@ -289,8 +297,10 @@ function BrandPreview({ kit, name }: { kit: KitForm; name: string }) {
   const bg = HEX.test(kit.background) ? kit.background : '#111114';
   const primary = HEX.test(kit.primary) ? kit.primary : '#ffffff';
   const accent = HEX.test(kit.accent) ? kit.accent : '#7c6cf2';
+  const font = BRAND_FONTS.find((x) => x.family === kit.font);
   return (
     <figure className="mx-auto w-full max-w-[200px]">
+      {font && <style>{`@font-face{font-family:"cf-brand-${font.file}";src:url(/api/v1/brand-fonts/${font.file}) format("truetype");font-display:swap}`}</style>}
       <div className="relative aspect-[9/16] overflow-hidden rounded-[18px] border-[5px] border-[#1d1d21] shadow-xl" style={{ background: bg }}>
         <div className="absolute inset-x-0 top-0 h-1/2 opacity-40" style={{ background: `radial-gradient(circle at 30% 30%, ${accent}, transparent 70%)` }} />
         <div className="absolute left-3 top-3 flex items-center gap-1.5">
@@ -301,7 +311,7 @@ function BrandPreview({ kit, name }: { kit: KitForm; name: string }) {
           <span className="text-[9px] font-semibold" style={{ color: primary }}>{name}</span>
         </div>
         <div className="absolute inset-x-3 bottom-14 space-y-1.5">
-          <p className="text-[13px] font-bold leading-tight" style={{ color: primary }}>3 ways to save 10 hours a week</p>
+          <p className="text-[13px] font-bold leading-tight" style={{ color: primary, ...(font ? { fontFamily: `"cf-brand-${font.file}", Arial, sans-serif`, fontWeight: 400 } : {}) }}>3 ways to save 10 hours a week</p>
           <p className="line-clamp-3 text-[8.5px] leading-snug opacity-80" style={{ color: primary }}>{kit.tone.trim() || 'Your tone of voice shows up in every script.'}</p>
         </div>
         <span className="absolute bottom-5 left-3 rounded-full px-2.5 py-1 text-[9px] font-semibold" style={{ background: accent, color: bg }}>Follow for more</span>

@@ -90,11 +90,14 @@ try {
     await logo.getByRole('img', { name: 'Brand logo' }).waitFor({ timeout: 30_000 });
     await sw.click();
     must((await sw.getAttribute('aria-checked')) === 'true', 'switch did not turn on');
+    await page.getByLabel('Brand font').selectOption('Bebas Neue'); // FR-WS-02
     await page.getByRole('button', { name: 'Create brand kit' }).click();
     await page.getByRole('status').filter({ hasText: 'Saved' }).first().waitFor({ timeout: 15_000 });
     await page.reload();
     await logo.getByRole('img', { name: 'Brand logo' }).waitFor({ timeout: 30_000 });
     must((await logo.getByRole('switch', { name: /Logo intro/ }).getAttribute('aria-checked')) === 'true', 'switch not on after reload');
+    must((await page.getByLabel('Brand font').inputValue()) === 'Bebas Neue', 'brand font not kept after reload');
+    await page.waitForFunction(() => document.fonts.check('16px "cf-brand-BebasNeue-Regular.ttf"'), null, { timeout: 15_000 }); // the preview loaded it
     await page.screenshot({ path: path.join(shots, 'g3-1-brand-logo.png'), fullPage: true });
   });
 

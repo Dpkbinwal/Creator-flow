@@ -145,6 +145,9 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
    */
   async logoCard(logo: Buffer, opts: { durationMs: number; width: number; height: number; fps: number; background: string; fadeOut?: boolean }, signal: AbortSignal): Promise<Buffer> {
     assertDims(opts.width, opts.height, opts.fps);
+    // A logo FFmpeg cannot decode would make the looped input stall until the timeout: check it first, fail clearly.
+    const img = await this.probe(logo).catch(() => null);
+    if (!img?.width) throw PermanentError('The brand logo is not a readable image. Upload a PNG, JPEG or WebP logo.');
     const frames = this.clipFrames(opts.durationMs, opts.fps);
     const D = (frames / opts.fps).toFixed(3);
     const bg = /^#?[0-9a-f]{6}$/i.test(opts.background) ? `0x${opts.background.replace('#', '')}` : '0x111111';
@@ -297,7 +300,7 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
 
   /** Final assembly (docs/07 §9). Output duration = voice duration. */
   async assemble(
-    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; music?: 'calm' | 'upbeat' | 'cinematic' | 'lofi' | 'ambient' | null; intro?: { clip: Buffer; ms: number } | null; outro?: { clip: Buffer; ms: number } | null; clipTrims?: ({ startS: number; endS: number } | null)[]; width: number; height: number; fps: number },
+    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; fonts?: { name: string; data: Buffer }[]; music?: 'calm' | 'upbeat' | 'cinematic' | 'lofi' | 'ambient' | null; intro?: { clip: Buffer; ms: number } | null; outro?: { clip: Buffer; ms: number } | null; clipTrims?: ({ startS: number; endS: number } | null)[]; width: number; height: number; fps: number },
     signal: AbortSignal,
   ): Promise<{ mp4: Buffer; durationMs: number }> {
     assertDims(input.width, input.height, input.fps);

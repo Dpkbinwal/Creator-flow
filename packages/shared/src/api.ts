@@ -76,13 +76,29 @@ export const UpdateClientBody = CreateClientBody.partial()
   .extend({ archived: z.boolean().optional(), lockedNiche: LockedNiche.nullable().optional() })
   .strict();
 
+/**
+ * FR-WS-02 brand fonts: bundled with the backend (apps/backend/assets/fonts, SIL OFL 1.1) because renders fetch
+ * nothing from the network. The brand kit stores the family in fonts.heading; captions and Motion scenes use it.
+ */
+export const BRAND_FONTS = [
+  { family: 'Poppins', file: 'Poppins-Bold.ttf', label: 'Poppins', kind: 'Geometric sans' },
+  { family: 'Archivo Black', file: 'ArchivoBlack-Regular.ttf', label: 'Archivo Black', kind: 'Heavy sans' },
+  { family: 'Anton', file: 'Anton-Regular.ttf', label: 'Anton', kind: 'Condensed display' },
+  { family: 'Bebas Neue', file: 'BebasNeue-Regular.ttf', label: 'Bebas Neue', kind: 'All-caps display' },
+  { family: 'DM Serif Display', file: 'DMSerifDisplay-Regular.ttf', label: 'DM Serif Display', kind: 'Serif display' },
+] as const;
+export type BrandFont = (typeof BRAND_FONTS)[number];
+export const brandFontOf = (family: string | null | undefined): BrandFont | null =>
+  BRAND_FONTS.find((f) => f.family.toLowerCase() === (family ?? '').trim().toLowerCase()) ?? null;
+
 export const BrandKitBody = z
   .object({
     colors: z
       .object({ primary: hex.optional(), secondary: hex.optional(), accent: hex.optional(), background: hex.optional(), text: hex.optional() })
       .strict()
       .default({}),
-    fonts: z.object({ heading: z.string().max(100).optional(), body: z.string().max(100).optional() }).strict().default({}),
+    // heading = the brand font (one of BRAND_FONTS) for captions and Motion; body is kept for reference.
+    fonts: z.object({ heading: z.string().max(100).refine((f) => !!brandFontOf(f), 'Pick one of the bundled brand fonts').optional(), body: z.string().max(100).optional() }).strict().default({}),
     tone: z.string().max(500).nullish(),
     bannedWords: z.array(z.string().trim().min(1).max(60)).max(200).default([]),
     defaultVoice: z.string().max(100).nullish(),

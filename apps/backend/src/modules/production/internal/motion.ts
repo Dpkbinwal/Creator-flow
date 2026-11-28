@@ -16,6 +16,8 @@ export interface MotionInput {
   palette: { bg: string; fg: string; accent: string }; style: string; brandName: string;
   words: { w: string; s: number; e: number }[]; // timings relative to the scene start (seconds)
   instructions: string | null; seed: string;
+  /** FR-WS-02: the brand font family; the page gets it inlined, the writer only names it. */
+  font?: string | null;
 }
 export type MotionFault = 'network' | 'no_cf' | 'loop' | 'blank';
 
@@ -35,6 +37,7 @@ export function motionUser(i: MotionInput) {
   return [
     `Scene ${i.sceneNo}, ${i.durationS.toFixed(2)} s, ${i.width}×${i.height} @ 30 fps.`,
     `Brand: ${i.brandName}. Colours: background ${i.palette.bg}, text ${i.palette.fg}, accent ${i.palette.accent}. Style: ${i.style}.`,
+    ...(i.font ? [`Brand font: "${i.font}". It is added to the page for you: set font-family "${i.font}" on all text and do not load any font.`] : []),
     `On-screen caption: ${i.caption}`,
     `Narration (spoken during this scene, word timings in seconds from the scene start):`,
     i.words.map((w) => `${w.w}@${w.s.toFixed(2)}`).join(' ') || i.narration,

@@ -25,6 +25,8 @@ interface CfInfo {
 }
 
 const INSPECT_SOURCE = `(async () => {
+  // FR-WS-02: an inlined brand font must be ready before the first frame (it is a data: URL, so this is quick).
+  if (document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 3000))]);
   const cf = window.__cf;
   if (!cf || typeof cf !== 'object') return { missing: true };
   let ready = true, readyError;
