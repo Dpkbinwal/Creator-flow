@@ -9,7 +9,11 @@ FROM base AS build
 ARG BACKEND_URL=http://backend:4000
 # Live updates: the browser opens its WebSocket here (the tunnel routes /ws to the backend). Empty = <host>:4000 (dev).
 ARG NEXT_PUBLIC_WS_URL=
-ENV BACKEND_URL=$BACKEND_URL NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL NEXT_TELEMETRY_DISABLED=1
+# Public pages: the contact address (Google/Meta reviewers write to it) and the optional "Docs" link. Baked in at build time.
+ARG NEXT_PUBLIC_CONTACT_EMAIL=
+ARG NEXT_PUBLIC_DOCS_URL=
+ENV BACKEND_URL=$BACKEND_URL NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL NEXT_PUBLIC_CONTACT_EMAIL=$NEXT_PUBLIC_CONTACT_EMAIL \
+    NEXT_PUBLIC_DOCS_URL=$NEXT_PUBLIC_DOCS_URL NEXT_TELEMETRY_DISABLED=1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/web/package.json apps/web/

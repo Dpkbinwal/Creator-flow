@@ -85,7 +85,11 @@ services:
     build:
       context: .
       dockerfile: apps/web/Dockerfile
-      args: { BACKEND_URL: "http://backend:4000", NEXT_PUBLIC_WS_URL: "${WEB_PUBLIC_URL:?set WEB_PUBLIC_URL}" }
+      args:
+        BACKEND_URL: "http://backend:4000"
+        NEXT_PUBLIC_WS_URL: "${WEB_PUBLIC_URL:?set WEB_PUBLIC_URL}"
+        NEXT_PUBLIC_CONTACT_EMAIL: "${NEXT_PUBLIC_CONTACT_EMAIL:-}"
+        NEXT_PUBLIC_DOCS_URL: "${NEXT_PUBLIC_DOCS_URL:-}"
     image: creatorflow-web:${RELEASE:-latest}
     depends_on:
       backend: { condition: service_healthy }

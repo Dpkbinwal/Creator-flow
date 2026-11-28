@@ -47,7 +47,57 @@ export const fenceUntrusted = (s: string) => s.replace(/<\/?(untrusted_data|brie
 
 // ───────────────────────── niche discovery ─────────────────────────
 
-export interface NicheInput { client: string; tone: string | null; project: string; language: string; guidance: string | null; seed: string; /** docs/23: the project brief; every niche must serve it. */ brief?: string | null }
+export interface NicheInput {
+  client: string; tone: string | null; project: string; language: string; guidance: string | null; seed: string;
+  /** docs/23: the project brief; every niche must serve it. */ brief?: string | null;
+  /** The run's or project's topic, when set. Niches must stay on it. */ topic?: string | null;
+}
+
+/** Words that describe the goal of a project, not its subject ("Cafe's Sales and Branding" → "Cafe"). */
+const SUBJECT_NOISE = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'for', 'to', 'in', 'on', 'at', 'with', 'by', 'about', 'from', 'our', 'my', 'your', 'their', 'its', 'this', 'that',
+  'we', 'i', 'us', 'are', 'is', 'am', 'be', 'want', 'need', 'help', 'helping', 'make', 'making', 'get', 'more', 'new', 'best', 'local',
+  'video', 'videos', 'content', 'project', 'campaign', 'series', 'reel', 'reels', 'short', 'shorts', 'post', 'posts',
+  'sales', 'sale', 'sell', 'selling', 'branding', 'brand', 'marketing', 'promotion', 'promo', 'launch', 'growth', 'grow', 'strategy',
+  'social', 'media', 'ads', 'ad', 'awareness', 'plan', 'engagement', 'reach', 'followers', 'business',
+]);
+
+/** The project's subject in a few words, from the most specific source that has one; null when none does. */
+export function nicheSubject(...sources: (string | null | undefined)[]): string | null {
+  for (const src of sources) {
+    if (!src) continue;
+    const firstSentence = src.split(/[.!?\n]/)[0];
+    const words = firstSentence.replace(/['’]s\b/gi, '').replace(/[^\p{L}\p{N}\s&-]/gu, ' ').split(/\s+/).filter(Boolean);
+    const kept = words.filter((w) => !SUBJECT_NOISE.has(w.toLowerCase()) && !/\d/.test(w)); // drops "Q3", "2026"
+    if (kept.length) {
+      const s = kept.slice(0, 3).join(' ');
+      // One common word reads naturally in lower case mid-sentence; several words are likely a name, so keep them as typed.
+      return kept.length === 1 && !/^[A-Z]{2,}$/.test(s) ? s.toLowerCase() : s;
+    }
+  }
+  return null;
+}
+
+const cap = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`;
+
+/** Niche angles built around the project's subject, so simulated runs stay on the client's content. */
+const NICHE_TEMPLATES: ((s: string) => Omit<NicheItem, 'score' | 'competition'>)[] = [
+  (s) => ({ title: `Behind the scenes at the ${s}`, audience: `Local customers and ${s} regulars`, monetisation: 'Footfall, direct sales, loyalty sign-ups', formats: ['day-in-the-life', 'story'], why: 'Authentic behind-the-scenes clips build trust and bring people in.' }),
+  (s) => ({ title: `${cap(s)} best-sellers ranked`, audience: `People deciding what to try at a ${s}`, monetisation: 'Upsells on top items, bundles', formats: ['listicle', 'quick tip'], why: 'Ranking videos drive comments and nudge first orders.' }),
+  (s) => ({ title: `${cap(s)} myths and facts`, audience: `Curious ${s} fans 18–40`, monetisation: 'Brand authority, repeat visits', formats: ['myth-busting', 'explainer'], why: 'Curiosity hooks hold attention and position the brand as the expert.' }),
+  (s) => ({ title: `Meet the team behind the ${s}`, audience: 'Community and returning customers', monetisation: 'Loyalty, word of mouth', formats: ['talking head', 'story'], why: 'Faces behind a brand lift recall and follower trust.' }),
+  (s) => ({ title: `${cap(s)} offers worth knowing`, audience: `Deal-seekers near the ${s}`, monetisation: 'Promo redemptions, limited-time offers', formats: ['quick tip', 'listicle'], why: 'Offer content converts directly into measurable sales.' }),
+  (s) => ({ title: `First visit to the ${s}: what to order`, audience: 'New customers and tourists', monetisation: 'First-time purchases', formats: ['how-to', 'story'], why: 'First-timer guides answer the exact question new customers search for.' }),
+  (s) => ({ title: `How our ${s} signature items are made`, audience: 'Food, craft and process lovers', monetisation: 'Premium items, brand story', formats: ['how-to', 'before-after'], why: 'Process videos are highly watchable and justify premium pricing.' }),
+  (s) => ({ title: `Customer reactions at the ${s}`, audience: 'Social-proof-driven buyers', monetisation: 'Reviews, conversions', formats: ['story', 'talking head'], why: 'Real reactions are the strongest social proof for new buyers.' }),
+  (s) => ({ title: `${cap(s)} trends this season`, audience: `Trend-aware ${s} customers`, monetisation: 'Seasonal menus and launches', formats: ['explainer', 'listicle'], why: 'Seasonal hooks ride rising search interest.' }),
+  (s) => ({ title: `Day in the life of a ${s} owner`, audience: 'Aspiring owners and small-business fans', monetisation: 'Brand story, partnerships', formats: ['day-in-the-life', 'story'], why: 'Founder stories make a brand memorable and shareable.' }),
+  (s) => ({ title: `${cap(s)} mistakes customers make`, audience: `Everyday ${s} customers`, monetisation: 'Better experience, repeat visits', formats: ['myth-busting', 'quick tip'], why: '"Mistakes" hooks get high retention and saves.' }),
+  (s) => ({ title: `The story of our ${s} brand`, audience: 'New followers discovering the brand', monetisation: 'Brand awareness, loyalty', formats: ['story', 'talking head'], why: 'A clear origin story gives every later video context.' }),
+  (s) => ({ title: `${cap(s)} on a budget`, audience: 'Students and value-seekers', monetisation: 'Value items, combos', formats: ['listicle', 'how-to'], why: 'Value content reaches a wide, price-sensitive audience.' }),
+  (s) => ({ title: `${cap(s)} before and after makeovers`, audience: 'Design and transformation fans', monetisation: 'Brand image, new launches', formats: ['before-after', 'story'], why: 'Transformations drive saves and shares.' }),
+];
+const COMPETITION: NicheItem['competition'][] = ['low', 'medium', 'high'];
 
 const NICHE_POOL: Omit<NicheItem, 'score'>[] = [
   { title: 'Morning routines that stick', audience: 'Busy professionals 25–40', competition: 'medium', monetisation: 'Habit apps, sleep and coffee brands', formats: ['how-to', 'day-in-the-life'], why: 'Steady search interest; few creators back routines with evidence.' },
@@ -67,18 +117,25 @@ const NICHE_POOL: Omit<NicheItem, 'score'>[] = [
 ];
 
 export const nichePrompt: Prompt<NicheInput, z.infer<typeof NicheSet>> = {
-  id: 'niche', version: 'niche@1', schema: NicheSet, maxOutTokens: 2500,
-  system: `You are a short-form video strategist. Suggest content niches with real audience demand.\n${RULES}`,
+  id: 'niche', version: 'niche@2', schema: NicheSet, maxOutTokens: 2500,
+  system: `You are a short-form video strategist. Suggest content niches with real audience demand that fit the client's own business and project.\n${RULES}`,
   render: (i) => [
-    `Client: ${i.client}`, `Project: ${i.project}`, `Brand tone: ${i.tone ?? 'not set'}`, `Language: ${i.language}`,
+    `Client: ${i.client}`, `Project: ${i.project}`, i.topic ? `Topic: ${i.topic}` : '', `Brand tone: ${i.tone ?? 'not set'}`, `Language: ${i.language}`,
     i.brief ? `Project brief (every niche must serve it):\n<brief>${fenceUntrusted(i.brief)}</brief>` : '',
     i.guidance ? `Guidance from the team: ${i.guidance}` : '',
+    'Every niche must be about this client\'s subject, products or audience as described by the project title, topic and brief. Do not suggest unrelated generic niches.',
     'Return {"niches":[10 items]}. Each item: title, score (0-100 opportunity), audience, competition (low|medium|high), monetisation, formats (1-4), why.',
     'Order by score, highest first.',
   ].filter(Boolean).join('\n'),
   simulate: (i) => {
-    const r = rng(`niche|${i.seed}|${i.client}|${i.guidance ?? ''}`);
-    const pool = shuffle(r, NICHE_POOL).slice(0, 10);
+    const r = rng(`niche|${i.seed}|${i.client}|${i.project}|${i.topic ?? ''}|${i.guidance ?? ''}`);
+    const subject = nicheSubject(i.topic, i.project, i.brief, i.client);
+    const pool: Omit<NicheItem, 'score'>[] = subject
+      ? shuffle(r, NICHE_TEMPLATES).slice(0, 10).map((t) => {
+        const n = t(subject);
+        return { ...n, title: clip(n.title, 80), audience: clip(n.audience, 160), competition: pick(r, COMPETITION), why: clip(`Fits "${i.project}": ${n.why}`, 240) };
+      })
+      : shuffle(r, NICHE_POOL).slice(0, 10);
     if (i.guidance) {
       const g = clip(i.guidance.replace(/\s+/g, ' ').trim(), 50);
       pool[0] = { ...pool[0], title: clip(`${g[0].toUpperCase()}${g.slice(1)}`, 80), why: clip(`Matches your guidance: ${g}.`, 240) };

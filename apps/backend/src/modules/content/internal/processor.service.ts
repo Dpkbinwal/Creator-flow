@@ -127,6 +127,7 @@ export class ContentProcessor {
   private async niche(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const { value, calls } = await this.structured(ctx, nichePrompt, {
       client: ctx.client.name, tone: ctx.brand.tone, project: ctx.project.title, language: ctx.project.language, guidance: ctx.guidance, seed: ctx.sourceKey, brief: ctx.project.brief,
+      topic: ctx.runOptions.topic ?? ctx.project.topic ?? null,
     }, signal);
     const items = NicheSet.parse(value).niches;
     const id = randomUUID();

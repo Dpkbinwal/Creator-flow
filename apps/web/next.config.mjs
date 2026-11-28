@@ -1,3 +1,17 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'dotenv';
+
+// One .env for the whole repo: take ONLY the web keys from the root .env (never the backend's secrets). A value already
+// in the environment, or in apps/web/.env.local (Next loads it itself), wins. Absent in Docker builds: build args apply.
+const WEB_KEYS = ['BACKEND_URL', 'NEXT_PUBLIC_WS_URL', 'NEXT_PUBLIC_CONTACT_EMAIL', 'NEXT_PUBLIC_DOCS_URL', 'NEXT_DIST_DIR'];
+const rootEnv = resolve(dirname(fileURLToPath(import.meta.url)), '../../.env');
+if (existsSync(rootEnv)) {
+  const vars = parse(readFileSync(rootEnv));
+  for (const k of WEB_KEYS) if (process.env[k] === undefined && vars[k]) process.env[k] = vars[k];
+}
+
 /** @type {import('next').NextConfig} */
 const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
 
