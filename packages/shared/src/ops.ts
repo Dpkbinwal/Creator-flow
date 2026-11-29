@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 export const ALERT_KINDS = [
   'run_failed', 'budget_80', 'budget_100', 'provider_circuit_open', 'queue_backlog', 'account_needs_reconnect',
-  'publish_failed', 'disk_low', 'backup_failed', 'approval_due', 'payment_failed', 'plan_limit', 'test',
+  'publish_failed', 'disk_low', 'backup_failed', 'approval_due', 'payment_failed', 'refund_failed', 'plan_limit', 'test',
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 export const ALERT_SEVERITIES = ['info', 'medium', 'high', 'critical'] as const;
@@ -22,6 +22,7 @@ export const ALERT_RULES: Record<AlertKind, { label: string; severity: AlertSeve
   backup_failed: { label: 'Backup failed', severity: 'high', runbook: '§4 Backups and restore' },
   approval_due: { label: 'Client approval due', severity: 'info', runbook: 'FR-APR-07 reminders' },
   payment_failed: { label: 'Payment failed', severity: 'high', runbook: '§6.10 Billing: payment failed' },
+  refund_failed: { label: 'Refund failed', severity: 'high', runbook: '§6.10 Billing: refund failed' },
   plan_limit: { label: 'Plan videos used', severity: 'info', runbook: '§6.10 Billing: plan limit' },
   test: { label: 'Test alert', severity: 'info', runbook: '§8 Go-live: alert channel tested' },
 };

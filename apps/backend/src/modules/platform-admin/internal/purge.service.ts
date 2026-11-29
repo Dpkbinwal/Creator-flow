@@ -8,10 +8,10 @@ import { MediaService } from '../../media/public';
 
 const DAY = 86_400_000;
 /**
- * Kept after a purge: the workspace row itself (a tombstone), its subscription and invoices (financial records) and the
+ * Kept after a purge: the workspace row itself (a tombstone), its subscription, invoices and credit notes (financial records) and the
  * append-only audit log. Every other table with a workspace_id is erased for that workspace.
  */
-const KEEP = new Set(['workspaces', 'subscriptions', 'invoices', 'audit_logs', '_prisma_migrations']);
+const KEEP = new Set(['workspaces', 'subscriptions', 'invoices', 'credit_notes', 'audit_logs', '_prisma_migrations']);
 
 export interface PurgeResult { workspaceId: string; rows: Record<string, number>; files: number }
 

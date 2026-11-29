@@ -65,7 +65,7 @@ When a requirement changes, update the following in the same change:
 | PR-20 | Team and clients | FR-AUTH-01, FR-AUTH-02, FR-AUTH-03, FR-AUTH-05, FR-WS-01 … FR-WS-04 |
 | PR-21 | Settings and appearance | FR-SET-01, FR-SET-02, FR-SET-03 |
 | PR-22 | Ops and alerts | FR-NOT-01, FR-NOT-02, FR-OPS-01, FR-OPS-02, FR-OPS-03, FR-AUD-01 |
-| PR-23 | Billing and plans | FR-BIL-01 … FR-BIL-08 |
+| PR-23 | Billing and plans | FR-BIL-01 … FR-BIL-14 |
 | PR-24 | Competitor tracking | Later: no v1 FR |
 | PR-25 | Sign-up and workspaces | FR-TEN-01 … FR-TEN-09, FR-AUTH-02, FR-AUTH-03 |
 | PR-26 | Plan enforcement | FR-ENT-01 … FR-ENT-05 |
@@ -192,6 +192,13 @@ When a requirement changes, update the following in the same change:
 | FR-BIL-06 | `billing.spec.ts` (invoice view, isolation); `e2e/billing.mjs` (invoice page) |
 | FR-BIL-07 | `billing.spec.ts` "per-client AI cost reconciles with ai_usage, with markup and CSV" |
 | FR-BIL-08 | `razorpay.spec.ts` (5): signature test vector, payment link in INR, tampered vs valid return applied once, webhook once with bad signature and wrong amount refused, renewal paid by link |
+| FR-BIL-09 | `plans-pricing.spec.ts` (7): tenants 403; Free/$0/hidden-trial-plan refused; new price at renewal + audit; grandfathered keeps price; negotiated price wins, survives renewal, shown on Billing; hidden plan refused at checkout; trial settings + reset to defaults |
+| FR-BIL-10 | `billing-phase2.spec.ts`: profile checks (state, GSTIN format and state, no GSTIN abroad); IGST vs CGST + SGST, none in USD; tax invoice parties; currency locked while paying. `razorpay.spec.ts`: INR link with GST, no FX |
+| FR-BIL-11 | `billing-phase2.spec.ts`: yearly checkout (12 months, yearly price), other period at checkout refused, switch to monthly at renewal |
+| FR-BIL-12 | `billing-phase2.spec.ts`: staff-only CRUD, validation, unique codes; 20% for 2 charges then full price; once per workspace; no codes on upgrades; expired / off / used-up refused; staff-given fixed INR code; 100% off without payment |
+| FR-BIL-13 | `billing-phase3.spec.ts`: mark paid clears past due (tenant 403, reference required), void ends past due, refunds with GST share / cap / full refund, credit note → account credit used by the renewal, goodwill credit never below zero, resend to billing e-mail or owners |
+| FR-BIL-14 | `billing-phase3.spec.ts`: revenue by month per currency, new paying; profit per customer, INR converted only with the reporting rate |
+| FR-PLAT-07 | `billing-phase3.spec.ts`: support writes and pins notes, others cannot delete, tags super admin only and validated, list filter by tag, tenant 403 |
 | FR-ENT-01 | `phase11-entitlements.spec.ts`: videos, clients, social accounts, seats; "work already running is never stopped when the limit is reached" |
 | FR-ENT-02 | `phase11-entitlements.spec.ts` "videos: the 4th project on Free is refused; re-running a counted project is fine; overrides lift it"; `phase12-platform.spec.ts` "changes plan and limit overrides (validated)…" |
 | FR-ENT-03 | `phase11-entitlements.spec.ts` "past due: new runs keep working during the 7-day grace, then are refused (resource past_due)" |

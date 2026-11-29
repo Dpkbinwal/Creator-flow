@@ -50,8 +50,10 @@ const schema = z.object({
   RAZORPAY_KEY_ID: z.preprocess(emptyToUndefined, z.string().optional()),
   RAZORPAY_KEY_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
   RAZORPAY_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
-  RAZORPAY_CURRENCY: z.enum(['INR', 'USD']).default('INR'), // USD needs Razorpay international payments enabled
-  RAZORPAY_FX_INR_PER_USD: z.coerce.number().positive().optional(), // required for INR: plans are priced in USD
+  // No longer used (Plans & pricing Phase 2): each customer is billed in its own currency (INR for India, USD
+  // otherwise) at prices set in Admin → Plans & pricing, so nothing is converted. Kept so existing .env files still load.
+  RAZORPAY_CURRENCY: z.enum(['INR', 'USD']).default('INR'),
+  RAZORPAY_FX_INR_PER_USD: z.coerce.number().positive().optional(),
   RAZORPAY_API_URL: z.string().url().default('https://api.razorpay.com'),
   BILLING_TICK_MS: z.coerce.number().int().positive().default(60_000), // renewals + plan-limit checks
   PUBLISH_TICK_MS: z.coerce.number().int().positive().default(2000), // publish scheduler / claim loop

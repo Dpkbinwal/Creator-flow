@@ -102,7 +102,7 @@ export class EntitlementsService {
     for (const id of SELF_SERVE_PLANS) {
       const p = PLANS[id];
       const l = p[k];
-      if ((p.priceUsd ?? 0) > cur && (l === null || l > limit)) return p.name;
+      if (!p.hidden && (p.priceUsd ?? 0) > cur && (l === null || l > limit)) return p.name;
     }
     return PLANS.enterprise.name;
   }

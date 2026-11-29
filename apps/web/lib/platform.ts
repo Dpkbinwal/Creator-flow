@@ -28,7 +28,7 @@ export function usePlatform<T>(path: string | null, opts: { refetchInterval?: nu
 }
 
 /** A platform change; refreshes every Admin Panel query afterwards. */
-export function usePlatformAction<B = unknown, R = unknown>(method: 'POST' | 'PATCH' | 'DELETE', path: string | ((v: B) => string), body?: (v: B) => unknown) {
+export function usePlatformAction<B = unknown, R = unknown>(method: 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string | ((v: B) => string), body?: (v: B) => unknown) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (v: B) => (await api<R>(typeof path === 'function' ? path(v) : path, { method, body: body ? body(v) : (v as unknown) ?? undefined })).data,

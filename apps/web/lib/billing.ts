@@ -2,7 +2,7 @@
 // Data layer for Billing & usage (Phase 9). The workspace's `billing.updated` event (checkout, plan change, renewal,
 // card update) invalidates every billing query, so a renewal or a payment in another tab shows up at once.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type BillingSummary, type LimitsView, type CheckoutResult, type ClientStatementsView, type InvoiceView, type PlanId } from './api';
+import { api, type BillingInterval, type BillingProfileBody, type BillingSummary, type LimitsView, type CheckoutResult, type ClientStatementsView, type InvoiceView, type PlanId, type QuoteView } from './api';
 import { useLive } from './live';
 
 export const bk = {
@@ -30,7 +30,7 @@ export const useBillingLive = () => useLive('workspace', [[...bk.all], ['budgets
 /** Starts a checkout and sends the browser to the payment provider's page (simulated: test cards). */
 export function useCheckout() {
   return useMutation({
-    mutationFn: async (body: { mode: 'plan'; planId: PlanId } | { mode: 'card' }) => (await api<CheckoutResult>('/billing/checkout', { method: 'POST', body })).data,
+    mutationFn: async (body: { mode: 'plan'; planId: PlanId; interval?: BillingInterval; coupon?: string } | { mode: 'card' }) => (await api<CheckoutResult>('/billing/checkout', { method: 'POST', body })).data,
     onSuccess: (r) => { window.location.assign(r.url); },
   });
 }
@@ -42,7 +42,25 @@ function useBillingAction<B>(path: string) {
     onSuccess: (d) => { qc.setQueryData(bk.summary, d); void qc.invalidateQueries({ queryKey: bk.invoices }); },
   });
 }
-export const useChangePlan = () => useBillingAction<{ planId: PlanId }>('/billing/plan');
+export const useChangePlan = () => useBillingAction<{ planId: PlanId; interval?: BillingInterval }>('/billing/plan');
+
+/** POST /billing/quote: what a checkout would charge now (plan, discount code, GST). */
+export const useQuote = (q: { planId: PlanId; interval: BillingInterval; coupon?: string } | null) =>
+  useQuery({
+    queryKey: ['billing', 'quote', q?.planId, q?.interval, q?.coupon ?? ''] as const,
+    enabled: !!q,
+    queryFn: async () => (await api<QuoteView>('/billing/quote', { method: 'POST', body: q! })).data,
+    retry: false,
+  });
+
+/** PUT /billing/profile: who invoices are made out to (India → INR with GST). */
+export function useSaveProfile() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: BillingProfileBody) => (await api<BillingSummary>('/billing/profile', { method: 'PUT', body })).data,
+    onSuccess: (d) => { qc.setQueryData(bk.summary, d); void qc.invalidateQueries({ queryKey: ['billing', 'quote'] }); },
+  });
+}
 export const useCancel = () => useBillingAction('/billing/cancel');
 export const useResume = () => useBillingAction('/billing/resume');
 

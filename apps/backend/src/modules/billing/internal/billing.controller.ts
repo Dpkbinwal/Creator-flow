@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Headers, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Query, Req, Res, type RawBodyRequest } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Req, Res, type RawBodyRequest } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { ChangePlanBody, CheckoutBody, StatementsQuery } from '@cf/shared';
+import { BillingProfileBody, ChangePlanBody, CheckoutBody, QuoteBody, StatementsQuery } from '@cf/shared';
 import { billingSimulation } from '../../../platform/config';
 import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth, Public, Roles } from '../../auth/public';
@@ -23,6 +23,27 @@ export class BillingController {
   @Roles('admin')
   summary(@CurrentAuth() a: AuthContext) {
     return this.billing.summary(a);
+  }
+
+  /** Who invoices are made out to: India → INR with GST; elsewhere USD. */
+  @Get('profile')
+  @Roles('admin')
+  profile(@CurrentAuth() a: AuthContext) {
+    return this.billing.profile(a);
+  }
+
+  @Put('profile')
+  @Roles('admin')
+  saveProfile(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
+    return this.billing.saveProfile(a, parse(BillingProfileBody, body));
+  }
+
+  /** What a checkout would charge now (price, discount code, GST), before paying. */
+  @Post('quote')
+  @Roles('admin')
+  @HttpCode(200)
+  quote(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
+    return this.billing.quotePreview(a, parse(QuoteBody, body));
   }
 
   @Post('checkout')

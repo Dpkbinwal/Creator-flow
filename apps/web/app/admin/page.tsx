@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import { fmtMoney } from '../../lib/api';
 import { IconLink, Legend, Section } from '../../components/admin';
 import { LineChart } from '../../components/analytics';
 import { Icon, type IconName } from '../../components/icons';
@@ -30,7 +31,7 @@ export default function AdminOverview() {
         {!d ? Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-[76px] rounded-card" />) : <>
           <StatTile icon="building" label="Active workspaces" value={fmtNum(d.workspaces.active)} hint={`+${d.workspaces.newLast7d} this week · ${d.workspaces.suspended} suspended`} />
           <StatTile icon="users" label="Users" value={fmtNum(d.users.total)} hint={`${d.users.activeLast7d} active in 7 days · ${d.users.unverified} unverified`} />
-          <StatTile icon="card" label="MRR (paid plans)" value={fmtUsd(d.money.mrrUsd)} hint={`${d.money.pastDue} past due · ${d.money.trialsEndingIn7d} trials end ≤7 d`} tone={d.money.pastDue ? 'bad' : 'ok'} />
+          <StatTile icon="card" label="MRR (paid plans)" value={fmtUsd(d.money.mrrUsd)} hint={`${d.money.mrrInr ? `+ ${fmtMoney(d.money.mrrInr, 'INR')} · ` : ''}${d.money.pastDue} past due · ${d.money.trialsEndingIn7d} trials end ≤7 d`} tone={d.money.pastDue ? 'bad' : 'ok'} />
           <StatTile icon="wallet" label="AI spend this month" value={fmtUsd(d.money.aiSpendMonthUsd)} hint={`Last month ${fmtUsd(d.money.aiSpendLastMonthUsd)}`} />
           <StatTile icon="flow" label="Runs (7 days)" value={fmtNum(d.runs.last7d)} hint={`${d.runs.today} today · ${d.runs.active} active now`} />
           <StatTile icon="alert" label="Failed runs (7 days)" value={fmtNum(d.runs.failedLast7d)} hint={`${failRate}% of runs · ${d.runs.stuck} stuck`} tone={failRate >= 10 || d.runs.stuck ? 'bad' : 'ok'} />

@@ -1,7 +1,7 @@
 // Admin Panel (platform / SaaS operator console, ADR-010): request bodies and views shared by backend and web.
 import { z } from 'zod';
 import { PLATFORM_ROLES, WORKSPACE_STATUSES, type MemberRole, type PlatformRole, type WorkspaceStatus } from './api';
-import { LimitOverrides, PLAN_IDS, SUBSCRIPTION_STATUSES, type PlanId, type SubscriptionStatus } from './billing';
+import { LimitOverrides, PLAN_IDS, SUBSCRIPTION_STATUSES, type BillingInterval, type BillingProfileView, type CreditNoteView, type Currency, type PlanId, type SubscriptionStatus } from './billing';
 
 const page = z.coerce.number().int().min(1).max(10_000).default(1);
 const pageSize = z.coerce.number().int().min(1).max(100).default(25);
@@ -9,7 +9,7 @@ const q = z.string().trim().max(200).optional();
 
 // ───────────────────────── queries ─────────────────────────
 export const PlatformWorkspacesQuery = z
-  .object({ q, status: z.enum(WORKSPACE_STATUSES).optional(), plan: z.enum(PLAN_IDS).optional(), sort: z.enum(['created', 'name', 'activity', 'spend']).default('created'), page, pageSize })
+  .object({ q, status: z.enum(WORKSPACE_STATUSES).optional(), plan: z.enum(PLAN_IDS).optional(), tag: z.string().trim().toLowerCase().max(24).optional(), sort: z.enum(['created', 'name', 'activity', 'spend']).default('created'), page, pageSize })
   .strict();
 export const PlatformUsersQuery = z.object({ q, platformRole: z.enum(PLATFORM_ROLES).optional(), banned: z.enum(['true', 'false']).optional(), page, pageSize }).strict();
 export const PlatformRunsQuery = z
@@ -52,8 +52,17 @@ export const UpdateTenantBody = z
     limitOverrides: LimitOverrides.nullable().optional(),
     aiMonthlyCap: z.number().min(0).max(1_000_000).optional(),
     aiRunCap: z.number().min(0).max(100_000).optional(),
+    /** A negotiated price per period for this workspace's plan, in its billing currency; null = back to the catalog price. Applies from the next charge. */
+    customPrice: z.number().min(0).max(100_000_000).nullable().optional(),
   })
   .strict();
+/** Staff-only tags on a workspace: lowercase words, e.g. "pilot", "vip", "at-risk". */
+const staffTag = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9 _-]{0,23}$/, 'Use up to 24 letters, digits, spaces, - or _.');
+export const StaffTagsBody = z.object({ tags: z.array(staffTag).max(10) }).strict();
+export const WorkspaceNoteBody = z.object({ body: z.string().trim().min(1).max(4000), pinned: z.boolean().optional() }).strict();
+export const UpdateNoteBody = z.object({ pinned: z.boolean() }).strict();
+export const RevenueQuery = z.object({ months: z.coerce.number().int().min(3).max(24).default(12) }).strict();
+export const ProfitQuery = z.object({ days: z.coerce.number().int().min(7).max(366).default(30) }).strict();
 export const SuspendBody = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
 export const ImpersonateBody = z.object({ reason: z.string().trim().min(5, 'Say why (at least 5 characters); it is shown to the customer.').max(300) }).strict();
 export const UpdatePlatformUserBody = z.object({ platformRole: z.enum(PLATFORM_ROLES) }).strict();
@@ -66,7 +75,8 @@ export interface PlatformOverview {
   plans: { planId: PlanId; status: SubscriptionStatus; count: number }[];
   users: { total: number; activeLast7d: number; platformAdmins: number; unverified: number };
   runs: { today: number; last7d: number; failedLast7d: number; active: number; stuck: number };
-  money: { mrrUsd: number; aiSpendMonthUsd: number; aiSpendLastMonthUsd: number; pastDue: number; trialsEndingIn7d: number };
+  /** mrrUsd: USD subscriptions only; mrrInr: INR subscriptions (yearly plans count 1/12 per month). */
+  money: { mrrUsd: number; mrrInr: number; aiSpendMonthUsd: number; aiSpendLastMonthUsd: number; pastDue: number; trialsEndingIn7d: number };
   queues: { name: string; waiting: number; active: number; failed: number; delayed: number }[];
   openSystemAlerts: number;
   series: PlatformSeriesPoint[];
@@ -80,6 +90,7 @@ export interface PlatformWorkspaceRow {
   planId: PlanId | null; subscriptionStatus: SubscriptionStatus | null; trialEndsAt: string | null;
   videosThisPeriod: number; videoLimit: number | null;
   aiSpendMonthUsd: number; lastActiveAt: string | null; runsLast30d: number;
+  staffTags: string[];
 }
 export interface PlatformPage<T> { items: T[]; total: number; page: number; pageSize: number }
 export interface PlatformMemberView { userId: string; name: string; email: string; role: MemberRole; deactivated: boolean; lastActiveAt: string | null; lastLoginAt: string | null; joinedAt: string }
@@ -98,7 +109,18 @@ export interface PlatformWorkspaceDetail {
     /** Deleted workspaces: when the data is (or was) erased for good. */
     purgeAt: string | null; purgedAt: string | null;
   };
-  subscription: { planId: PlanId; status: SubscriptionStatus; periodStart: string; periodEnd: string; trialEndsAt: string | null; cancelAtPeriodEnd: boolean; paymentMethod: string | null } | null;
+  subscription: {
+    planId: PlanId; status: SubscriptionStatus; periodStart: string; periodEnd: string; trialEndsAt: string | null; cancelAtPeriodEnd: boolean; paymentMethod: string | null;
+    /** What it pays per period now, the negotiated price and the catalog price, all in `currency` per `interval`. */
+    price: number | null; customPrice: number | null; catalogPrice: number | null;
+    currency: Currency; interval: BillingInterval; scheduledInterval: BillingInterval | null;
+    coupon: { code: string; summary: string; periodsLeft: number | null } | null;
+    creditBalance: number;
+  } | null;
+  billingProfile: BillingProfileView | null;
+  staffTags: string[];
+  notes: { id: string; body: string; pinned: boolean; authorId: string | null; authorName: string | null; createdAt: string }[];
+  creditNotes: CreditNoteView[];
   usage: { videos: number; clients: number; socialAccounts: number; seats: number };
   limits: { videos: number | null; clients: number | null; socialAccounts: number | null; seats: number | null; maxConcurrentRuns: number | null };
   counts: { clients: number; projects: number; runs: number; publishedPosts: number; mediaVersions: number };
@@ -107,7 +129,10 @@ export interface PlatformWorkspaceDetail {
   runs: PlatformRunView[];
   aiByProvider: { providerId: string; costUsd: number; calls: number }[];
   aiDaily: { day: string; costUsd: number }[];
-  invoices: { id: string; number: string; status: string; planId: string; totalUsd: number; issuedAt: string; paidAt: string | null }[];
+  /** totalUsd is in the invoice's currency (legacy name). */
+  invoices: { id: string; number: string; status: string; planId: string; totalUsd: number; currency: Currency; issuedAt: string; paidAt: string | null; refundedTotal: number; creditApplied: number; staffNote: string | null; failureReason: string | null;
+    /** Paid through the payment provider: a refund can go back through it. */
+    providerRefundable: boolean }[];
   alerts: { id: string; kind: string; severity: string; title: string; lastAt: string; resolvedAt: string | null }[];
   audit: PlatformAuditEntry[];
 }
@@ -122,12 +147,35 @@ export interface PlatformUserDetail {
   activity: PlatformAuditEntry[];
 }
 export interface PlatformUsageRow { key: string; label: string; costUsd: number; calls: number }
+/** Money per currency: USD and INR are never added together. Yearly subscriptions count 1/12 of their price per month. */
 export interface PlatformBillingView {
-  mrrUsd: number; arrUsd: number;
-  byPlan: { planId: PlanId; active: number; trialing: number; pastDue: number; canceled: number; mrrUsd: number }[];
-  pastDue: { workspaceId: string; name: string; planId: PlanId; since: string; openUsd: number }[];
+  mrrUsd: number; arrUsd: number; mrrInr: number; arrInr: number;
+  byPlan: { planId: PlanId; active: number; trialing: number; pastDue: number; canceled: number; mrrUsd: number; mrrInr: number; yearly: number }[];
+  /** openUsd is in `currency` (legacy name). */
+  pastDue: { workspaceId: string; name: string; planId: PlanId; since: string; openUsd: number; currency: Currency }[];
   trialsEnding: { workspaceId: string; name: string; planId: PlanId; trialEndsAt: string }[];
-  invoices: { id: string; number: string; workspaceId: string; workspaceName: string; status: string; planId: string; totalUsd: number; issuedAt: string }[];
+  invoices: { id: string; number: string; workspaceId: string; workspaceName: string; status: string; planId: string; totalUsd: number; currency: Currency; issuedAt: string }[];
+  coupons: { active: number; inUse: number };
+}
+/** Revenue by month, per currency (never added together). Cash basis: paid invoices by the month they were issued, credit notes by the month they were made. */
+export interface PlatformRevenueView {
+  fx: number | null;
+  mrr: { usd: number; inr: number };
+  months: {
+    month: string;
+    usd: { invoiced: number; refunded: number; credited: number; net: number };
+    inr: { invoiced: number; refunded: number; credited: number; net: number };
+    /** Workspaces whose first paid invoice is in this month. */
+    newPaying: number;
+    /** Workspaces that stopped paying: on Free or canceled now, their last paid period ended in this month. */
+    lapsed: number;
+  }[];
+}
+/** Profit per customer over the last `days`: revenue (net of refunds) against AI cost. INR revenue is converted with the reporting rate when set. */
+export interface PlatformProfitView {
+  days: number; from: string; to: string; fx: number | null;
+  rows: { workspaceId: string; name: string; planId: PlanId | null; currency: Currency; revenue: number; revenueUsd: number | null; aiCostUsd: number; profitUsd: number | null; marginPct: number | null; videos: number }[];
+  totals: { revenueUsd: number; revenueInr: number; aiCostUsd: number; profitUsd: number | null };
 }
 export interface PlatformMfaStatus { required: boolean; enabled: boolean; verified: boolean; verifiedUntil: string | null }
 export interface PlatformMfaSetup { secret: string; otpauthUri: string }

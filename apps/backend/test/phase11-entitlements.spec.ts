@@ -129,7 +129,7 @@ describe('soft block at 100% (402 PLAN_LIMIT)', () => {
   it('past due: new runs keep working during the 7-day grace, then are refused (resource past_due)', async () => {
     const s = await tenant('pastdue', 'agency');
     await prisma.subscription.update({ where: { workspaceId: s.workspaceId }, data: { status: 'past_due' } });
-    const inv = await prisma.invoice.create({ data: { workspaceId: s.workspaceId, number: `T-${randomUUID().slice(0, 8)}`, kind: 'renewal', status: 'failed', planId: 'agency', periodStart: new Date(), periodEnd: new Date(Date.now() + 30 * DAY), total: 249, idempotencyKey: randomUUID(), issuedAt: new Date(Date.now() - 3 * DAY) } });
+    const inv = await prisma.invoice.create({ data: { workspaceId: s.workspaceId, number: `T-${randomUUID().slice(0, 8)}`, kind: 'renewal', status: 'failed', planId: 'agency', periodStart: new Date(), periodEnd: new Date(Date.now() + 30 * DAY), subtotal: 249, total: 249, idempotencyKey: randomUUID(), issuedAt: new Date(Date.now() - 3 * DAY) } });
     const p = await project(s.workspaceId);
     const inGrace = await run(s, p.projectId);
     expect(inGrace.status).toBe(201);

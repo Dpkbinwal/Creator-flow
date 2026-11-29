@@ -19,6 +19,9 @@ const NOT_PER_WORKSPACE: Record<string, string> = {
   email_templates: 'platform-wide email templates edited in Admin → Email templates (docs/25)',
   email_template_versions: 'published history of the platform-wide email templates (docs/25)',
   email_layout: 'one platform-wide brand layout around every email (docs/25)',
+  plan_catalog: 'the platform-wide plan catalog edited in Admin → Plans & pricing',
+  billing_settings: 'platform-wide trial, GST and seller settings (Admin → Plans & pricing)',
+  coupons: 'platform-wide discount codes created by CreatorFlow staff (Admin → Coupons); redemptions are per workspace',
   _prisma_migrations: 'Prisma\'s own bookkeeping (test database only)',
 };
 

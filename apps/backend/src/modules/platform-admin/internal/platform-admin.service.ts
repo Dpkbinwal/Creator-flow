@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { CreateTenantBody, PlatformMfaSetup, PlatformMfaStatus, PlatformRole, UpdateTenantBody } from '@cf/shared';
+import { fmtMoney, type CreateTenantBody, type Currency, type PlatformMfaSetup, type PlatformMfaStatus, type PlatformRole, type UpdateTenantBody } from '@cf/shared';
 import { z } from 'zod';
-import { config, platformTotpRequired } from '../../../platform/config';
+import { config, platformTotpRequired, webPublicUrl } from '../../../platform/config';
 import { decryptSecret, encryptSecret } from '../../../platform/crypto';
 import { Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
@@ -10,6 +10,7 @@ import { newTotpSecret, otpauthUri, verifyTotp } from '../../../platform/totp';
 import { AuditService } from '../../audit/public';
 import { AuthService, InvitesService, SessionsService, type AuthContext } from '../../auth/public';
 import { BillingService } from '../../billing/public';
+import { MessagesService } from '../../notifications/public';
 
 const DAY = 86_400_000;
 const SUPPORT_TTL_MS = 30 * 60 * 1000; // support view sessions end after 30 min and never slide
@@ -29,7 +30,63 @@ export class PlatformAdminService {
     private readonly invites: InvitesService,
     private readonly sessions: SessionsService,
     private readonly auth: AuthService,
+    private readonly messages: MessagesService,
   ) {}
+
+  // ───────────────────────── staff notes and tags (Phase 3) ─────────────────────────
+
+  async addNote(a: AuthContext, workspaceId: string, body: string, pinned = false) {
+    await this.ws(workspaceId);
+    const n = await this.prisma.workspaceNote.create({ data: { workspaceId, authorId: a.userId, body, pinned } });
+    await this.record(a, null, 'platform.note_add', { type: 'workspace', id: workspaceId }, undefined, { noteId: n.id, pinned });
+    return n;
+  }
+
+  /** Pin or unpin. Anyone on the staff may pin; only the author or a super admin may delete. */
+  async pinNote(a: AuthContext, workspaceId: string, noteId: string, pinned: boolean) {
+    const r = await this.prisma.workspaceNote.updateMany({ where: { id: noteId, workspaceId }, data: { pinned } });
+    if (!r.count) throw Errors.notFound('Note');
+  }
+
+  async deleteNote(a: AuthContext, workspaceId: string, noteId: string) {
+    const n = await this.prisma.workspaceNote.findFirst({ where: { id: noteId, workspaceId } });
+    if (!n) throw Errors.notFound('Note');
+    if (n.authorId !== a.userId && a.platformRole !== 'superadmin') throw Errors.forbidden('Only the author or a super admin can delete a note.');
+    await this.prisma.workspaceNote.delete({ where: { id: noteId } });
+    await this.record(a, null, 'platform.note_delete', { type: 'workspace', id: workspaceId }, { noteId, body: n.body.slice(0, 200) });
+  }
+
+  async setTags(a: AuthContext, workspaceId: string, tags: string[]) {
+    const w = await this.ws(workspaceId);
+    const next = [...new Set(tags)];
+    await this.prisma.workspace.update({ where: { id: workspaceId }, data: { staffTags: next } });
+    await this.record(a, null, 'platform.tags_set', { type: 'workspace', id: workspaceId }, { tags: w.staffTags }, { tags: next });
+    return next;
+  }
+
+  /** E-mails the invoice link to the billing e-mail, or else to the workspace's owners and admins. */
+  async resendInvoice(a: AuthContext, invoiceId: string) {
+    const inv = await this.prisma.invoice.findUnique({ where: { id: invoiceId }, include: { workspace: { select: { name: true, billingProfile: { select: { email: true } } } } } });
+    if (!inv) throw Errors.notFound('Invoice');
+    const owners = await this.prisma.workspaceMember.findMany({ where: { workspaceId: inv.workspaceId, deactivatedAt: null, role: { in: ['owner', 'admin'] } }, include: { user: { select: { email: true } } } });
+    const to = inv.workspace.billingProfile?.email ? [inv.workspace.billingProfile.email] : owners.map((o) => o.user.email);
+    if (!to.length) throw Errors.conflict('This workspace has no billing e-mail and no owner or admin to send to.');
+    const amount = fmtMoney(Number(inv.total), inv.currency as Currency);
+    const link = `${webPublicUrl}/billing/invoices/${inv.id}`;
+    const due = inv.status === 'open' || inv.status === 'failed';
+    const results = await Promise.all(to.map((email) => this.messages.send({
+      workspaceId: inv.workspaceId, channel: 'email', to: email, kind: 'billing.invoice_resend',
+      subject: `CreatorFlow invoice ${inv.number} (${amount})${due ? ': payment due' : ''}`,
+      body: `Hello,\n\nHere is invoice ${inv.number} for "${inv.workspace.name}": ${amount}, ${inv.status}.\n\nOpen it, print it or save it as a PDF: ${link}${due ? '\nYou can pay it from Billing in the app.' : ''}\n\nCreatorFlow`,
+    })));
+    await this.record(a, inv.workspaceId, 'platform.invoice_resend', { type: 'invoice', id: inv.id }, undefined, { to, statuses: results.map((r) => r.status) });
+    return { sentTo: to, status: results.every((r) => r.status === 'sent') ? 'sent' : results.some((r) => r.status === 'failed') ? 'failed' : 'simulated' };
+  }
+
+  /** Platform-wide changes (no workspace), e.g. the plan catalog. */
+  recordPlatform(a: AuthContext, action: string, target: { type: string; id: string }, before?: unknown, after?: unknown) {
+    return this.record(a, null, action, target, before, after);
+  }
 
   private record(a: AuthContext, workspaceId: string | null, action: string, target: { type: string; id: string }, before?: unknown, after?: unknown) {
     return this.audit.record({ workspaceId, actorKind: 'platform', actorId: a.userId, action, targetType: target.type, targetId: target.id, before, after, ip: a.ip });
@@ -72,6 +129,8 @@ export class PlatformAdminService {
     if (body.planId !== undefined || body.subscriptionStatus !== undefined || body.trialEndsAt !== undefined) {
       await this.billing.adminSetPlan(id, { planId: body.planId, status: body.subscriptionStatus, trialEndsAt: body.trialEndsAt }, { userId: a.userId, ip: a.ip });
     }
+    // After a plan change, so the negotiated price belongs to the new plan.
+    if (body.customPrice !== undefined) await this.billing.adminSetCustomPrice(id, body.customPrice, { userId: a.userId, ip: a.ip });
     return { ok: true };
   }
 

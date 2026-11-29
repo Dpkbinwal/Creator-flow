@@ -33,7 +33,7 @@ async function tenant(deletedDaysAgo: number | null) {
   await prisma.outboundMessage.create({ data: { workspaceId: ws.id, channel: 'email', to: 'a@b.c', subject: 's', body: 'b', kind: 'test', status: 'simulated' } });
   await prisma.alert.create({ data: { workspaceId: ws.id, kind: 'test', message: 'm', dedupeKey: `purge-${uniq()}` } });
   await prisma.subscription.create({ data: { workspaceId: ws.id, planId: 'starter', status: 'canceled', periodStart: new Date(), periodEnd: new Date(Date.now() + DAY) } });
-  await prisma.invoice.create({ data: { workspaceId: ws.id, number: `T-${uniq()}`, kind: 'subscription', status: 'paid', planId: 'starter', periodStart: new Date(), periodEnd: new Date(), total: 29, idempotencyKey: `inv-${uniq()}` } });
+  await prisma.invoice.create({ data: { workspaceId: ws.id, number: `T-${uniq()}`, kind: 'subscription', status: 'paid', planId: 'starter', periodStart: new Date(), periodEnd: new Date(), subtotal: 29, total: 29, idempotencyKey: `inv-${uniq()}` } });
   await prisma.auditLog.create({ data: { workspaceId: ws.id, actorKind: 'system', action: 'test.before_purge' } });
   const file = await media.put({ workspaceId: ws.id, kind: 'image', body: Buffer.from(`png-${uniq()}`), mime: 'image/png', idempotencyKey: `purge-file-${uniq()}` } as Parameters<MediaService['put']>[0]);
   if (deletedDaysAgo !== null) {

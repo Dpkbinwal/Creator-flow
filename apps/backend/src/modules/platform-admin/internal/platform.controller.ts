@@ -1,7 +1,22 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
+  AccountCreditBody,
+  ApplyCouponBody,
+  CreditNoteBody,
+  MarkPaidBody,
+  ProfitQuery,
+  RevenueQuery,
+  StaffTagsBody,
+  UpdateNoteBody,
+  VoidInvoiceBody,
+  WorkspaceNoteBody,
+  BillingSettingsBody,
+  CreateCouponBody,
+  UpdateCouponBody,
   CreateTenantBody,
+  PLAN_IDS,
+  UpdatePlanBody,
   EmailEnabledBody,
   EmailLayout,
   PreviewEmailBody,
@@ -34,6 +49,7 @@ import {
   SessionsService,
   type AuthContext,
 } from '../../auth/public';
+import { BillingService, CouponsService, PlanCatalogService } from '../../billing/public';
 import { MessagesService } from '../../notifications/public';
 import { EmailTemplatesAdminService } from './email-templates-admin.service';
 import { PlatformAdminService } from './platform-admin.service';
@@ -52,6 +68,9 @@ export class PlatformController {
     private readonly messages: MessagesService,
     private readonly prisma: PrismaService,
     private readonly emails: EmailTemplatesAdminService,
+    private readonly catalog: PlanCatalogService,
+    private readonly coupons: CouponsService,
+    private readonly billingSvc: BillingService,
   ) {}
 
   // ── two-factor (reachable before the TOTP check) ──
@@ -168,6 +187,146 @@ export class PlatformController {
   setEmailEnabled(@CurrentAuth() a: AuthContext, @Param('key') key: string, @Body() body: unknown) { return this.emails.setEnabled(a, key, parse(EmailEnabledBody, body).enabled); }
 
   // ── tenant changes (superadmin) ──
+  // ── plans & pricing (Phase 1): reads for support + superadmin, changes for superadmin ──
+  @Get('plans')
+  plans() { return this.catalog.view(); }
+
+  @Put('plans/:id')
+  @PlatformAdmin('superadmin')
+  async updatePlan(@CurrentAuth() a: AuthContext, @Param('id') id: string, @Body() body: unknown) {
+    const planId = this.planId(id);
+    const r = await this.catalog.update(planId, parse(UpdatePlanBody, body), a.userId);
+    await this.admin.recordPlatform(a, 'platform.plan_update', { type: 'plan', id: planId }, r.before, r.after);
+    return this.catalog.view();
+  }
+
+  @Delete('plans/:id')
+  @PlatformAdmin('superadmin')
+  async resetPlan(@CurrentAuth() a: AuthContext, @Param('id') id: string) {
+    const planId = this.planId(id);
+    const r = await this.catalog.reset(planId);
+    await this.admin.recordPlatform(a, 'platform.plan_reset', { type: 'plan', id: planId }, r.before, r.after);
+    return this.catalog.view();
+  }
+
+  @Put('billing-settings')
+  @PlatformAdmin('superadmin')
+  async billingSettings(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
+    const r = await this.catalog.updateSettings(parse(BillingSettingsBody, body), a.userId);
+    await this.admin.recordPlatform(a, 'platform.billing_settings', { type: 'billing_settings', id: 'default' }, r.before, r.after);
+    return this.catalog.view();
+  }
+
+  // ── revenue and profit (Phase 3) ──
+  @Get('revenue')
+  revenue(@Query() q: unknown) { return this.read.revenue(parse(RevenueQuery, q).months); }
+
+  @Get('profit')
+  profit(@Query() q: unknown) { return this.read.profit(parse(ProfitQuery, q).days); }
+
+  // ── invoice actions (super admin) ──
+  @Post('invoices/:id/mark-paid')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  async markPaid(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    await this.billingSvc.adminMarkPaid(id, parse(MarkPaidBody, body).reference, { userId: a.userId, ip: a.ip });
+    return { ok: true };
+  }
+
+  @Post('invoices/:id/void')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  async voidInvoice(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    await this.billingSvc.adminVoid(id, parse(VoidInvoiceBody, body).reason, { userId: a.userId, ip: a.ip });
+    return { ok: true };
+  }
+
+  @Post('invoices/:id/credit-note')
+  @PlatformAdmin('superadmin')
+  creditNote(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.billingSvc.adminCreditNote(id, parse(CreditNoteBody, body), { userId: a.userId, ip: a.ip });
+  }
+
+  @Post('invoices/:id/resend')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  resendInvoice(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.admin.resendInvoice(a, id);
+  }
+
+  @Post('workspaces/:id/credit')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  accountCredit(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const b = parse(AccountCreditBody, body);
+    return this.billingSvc.adminAccountCredit(id, b.amount, b.reason, { userId: a.userId, ip: a.ip });
+  }
+
+  // ── staff notes and tags: any platform admin may write notes; tags are super admin ──
+  @Post('workspaces/:id/notes')
+  addNote(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const b = parse(WorkspaceNoteBody, body);
+    return this.admin.addNote(a, id, b.body, b.pinned);
+  }
+
+  @Patch('workspaces/:id/notes/:noteId')
+  async pinNote(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Param('noteId', ParseUUIDPipe) noteId: string, @Body() body: unknown) {
+    await this.admin.pinNote(a, id, noteId, parse(UpdateNoteBody, body).pinned);
+    return { ok: true };
+  }
+
+  @Delete('workspaces/:id/notes/:noteId')
+  async deleteNote(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Param('noteId', ParseUUIDPipe) noteId: string) {
+    await this.admin.deleteNote(a, id, noteId);
+    return { ok: true };
+  }
+
+  @Put('workspaces/:id/tags')
+  @PlatformAdmin('superadmin')
+  async setTags(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return { tags: await this.admin.setTags(a, id, parse(StaffTagsBody, body).tags) };
+  }
+
+  // ── coupons (Phase 2) ──
+  @Get('coupons')
+  listCoupons() { return this.coupons.list(); }
+
+  @Post('coupons')
+  @PlatformAdmin('superadmin')
+  async createCoupon(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
+    const c = await this.coupons.create(parse(CreateCouponBody, body), a.userId);
+    await this.admin.recordPlatform(a, 'platform.coupon_create', { type: 'coupon', id: c.id }, undefined, c);
+    return c;
+  }
+
+  @Patch('coupons/:id')
+  @PlatformAdmin('superadmin')
+  async updateCoupon(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const r = await this.coupons.update(id, parse(UpdateCouponBody, body));
+    await this.admin.recordPlatform(a, 'platform.coupon_update', { type: 'coupon', id }, r.before, r.after);
+    return r.after;
+  }
+
+  @Post('workspaces/:id/coupon')
+  @PlatformAdmin('superadmin')
+  @HttpCode(200)
+  async applyCoupon(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    await this.billingSvc.adminApplyCoupon(id, parse(ApplyCouponBody, body).code, { userId: a.userId, ip: a.ip });
+    return { ok: true };
+  }
+
+  @Delete('workspaces/:id/coupon')
+  @PlatformAdmin('superadmin')
+  async removeCoupon(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    await this.billingSvc.adminRemoveCoupon(id, { userId: a.userId, ip: a.ip });
+    return { ok: true };
+  }
+
+  private planId(id: string) {
+    if (!(PLAN_IDS as readonly string[]).includes(id)) throw Errors.notFound('Plan');
+    return id as (typeof PLAN_IDS)[number];
+  }
+
   @Post('workspaces')
   @PlatformAdmin('superadmin')
   createTenant(@CurrentAuth() a: AuthContext, @Body() body: unknown) { return this.admin.createTenant(a, parse(CreateTenantBody, body)); }

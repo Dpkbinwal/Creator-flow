@@ -146,7 +146,7 @@ describe('Part 1: the built-in troubleshooter (no platform key)', () => {
 
   it('billing: admins see past due with "Pay now"; editors are told to ask an admin', async () => {
     const sub = await prisma.subscription.findUniqueOrThrow({ where: { workspaceId: ws } });
-    await prisma.invoice.create({ data: { workspaceId: ws, number: `CF-T-${randomUUID().slice(0, 8)}`, kind: 'renewal', status: 'failed', planId: 'starter', periodStart: sub.periodStart, periodEnd: sub.periodEnd, total: 29, lines: [], idempotencyKey: `t-${randomUUID()}`, failureReason: 'Card declined' } });
+    await prisma.invoice.create({ data: { workspaceId: ws, number: `CF-T-${randomUUID().slice(0, 8)}`, kind: 'renewal', status: 'failed', planId: 'starter', periodStart: sub.periodStart, periodEnd: sub.periodEnd, subtotal: 29, total: 29, lines: [], idempotencyKey: `t-${randomUUID()}`, failureReason: 'Card declined' } });
     const o = await ask(owner, 'Why is my payment overdue?');
     expect(o.body.message.text).toContain('**past due**');
     expect(o.body.message.text).toContain('US$29.00');

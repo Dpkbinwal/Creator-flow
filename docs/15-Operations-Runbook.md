@@ -265,6 +265,13 @@ Payments are simulated until a payment provider is configured: checkout uses tes
 
 **Plan videos used** (`plan_limit`, info). The workspace has used 80% (or all) of its plan's videos this period. Nothing is blocked: extra videos are billed at the plan's overage price on the next invoice. Suggest an upgrade if the trend continues.
 
+**Refund failed** (`refund_failed`, high; platform staff only). A refund sent through Razorpay from Admin → Workspace → Billing → Refund was refused later (webhook `refund.failed`, e.g. the customer's bank account is closed). The credit note is marked **failed** with Razorpay's reason, and the invoice shows that amount as not refunded again.
+1. Open the workspace from the alert and read the reason on the credit note.
+2. Return the money another way (bank transfer), then record it with **Refund → I already returned it by bank**.
+3. Resolve the alert.
+
+A refund Razorpay refuses at once (amount too high, payment already refunded) is never recorded as done: the dialog shows Razorpay's message, and the credit note is kept as **failed** so its number is not reused. Refunds normally reach the customer in 5–7 working days; until the `refund.processed` webhook arrives they show **Pending**. The Razorpay dashboard must send `refund.processed` and `refund.failed` (as well as `payment_link.paid`) to `/api/v1/billing/webhooks/razorpay`.
+
 **Checks:** each period renews once, because the renewal invoice's idempotency key is the period's end. A duplicate charge would show as two `renewal` invoices for the same period in `invoices`. That must never happen; investigate it if it does.
 
 ## 7. Routine operations calendar

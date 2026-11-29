@@ -1,6 +1,6 @@
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import {
-  FIRST_RUN_NUDGE_DAYS, NotificationSettingsBody, PAYMENT_REMINDER_DAYS, PAST_DUE_GRACE_DAYS, PLANS, TRIAL_DAYS, TRIAL_ENDING_DAYS,
+  FIRST_RUN_NUDGE_DAYS, NotificationSettingsBody, PAYMENT_REMINDER_DAYS, PAST_DUE_GRACE_DAYS, PLANS, billingSettings, fmtMoney, TRIAL_ENDING_DAYS, type Currency,
   type DigestView, type LifecycleKind, type OnboardingStepView, type OnboardingView, type PlanId,
 } from '@cf/shared';
 import { config, runsWorker, webPublicUrl } from '../../../platform/config';
@@ -141,7 +141,7 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
     const fresh = await this.prisma.workspace.findMany({ where: { status: 'active', createdVia: { not: 'seed' }, createdAt: { gte: new Date(now.getTime() - 7 * DAY) } }, select: { id: true, name: true } });
     for (const w of fresh) {
       for (const r of await this.recipients(w.id, ['owner'])) {
-        const ok = await this.send(w.id, r, 'welcome', `welcome:${w.id}:${r.userId}`, { workspaceName: w.name, trialDays: TRIAL_DAYS });
+        const ok = await this.send(w.id, r, 'welcome', `welcome:${w.id}:${r.userId}`, { workspaceName: w.name, trialDays: billingSettings.trialDays });
         if (ok) n++;
       }
     }
@@ -202,8 +202,8 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
         ? (byLink ? 'Your CreatorFlow invoice is due' : noCard ? 'Your trial ended: add a card to continue' : 'Payment failed for your CreatorFlow plan')
         : `Reminder: payment needed (${left} day${left === 1 ? '' : 's'} left)`;
       const why = byLink
-        ? `Invoice ${inv.number} for "${s.workspace.name}" (${usd(Number(inv.total))}) is due. Pay it by card, UPI or netbanking`
-        : `${noCard ? `The trial for "${s.workspace.name}" ended and there is no card on file` : `We could not charge the card for "${s.workspace.name}" (${inv.failureReason ?? 'declined'})`}. Invoice ${inv.number} for ${usd(Number(inv.total))} is unpaid`;
+        ? `Invoice ${inv.number} for "${s.workspace.name}" (${fmtMoney(Number(inv.total), inv.currency as Currency)}) is due. Pay it by card, UPI or netbanking`
+        : `${noCard ? `The trial for "${s.workspace.name}" ended and there is no card on file` : `We could not charge the card for "${s.workspace.name}" (${inv.failureReason ?? 'declined'})`}. Invoice ${inv.number} for ${fmtMoney(Number(inv.total), inv.currency as Currency)} is unpaid`;
       for (const r of await this.recipients(s.workspaceId, ['owner', 'admin'])) {
         const ok = await this.send(s.workspaceId, r, 'payment_reminder', `payment_reminder:${inv.id}:d${step}:${r.userId}`,
           { workspaceName: s.workspace.name, headline: subject, reason: why, daysLeft: left, actionLabel: byLink ? 'Pay now' : 'Update the card' });

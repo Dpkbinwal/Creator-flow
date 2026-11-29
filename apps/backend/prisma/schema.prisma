@@ -133,6 +133,12 @@ model Workspace {
   clients               Client[]
   projects              Project[]
   subscription          Subscription?
+  billingProfile        BillingProfile?
+  /// Staff-only labels (Admin Panel), e.g. "pilot", "vip".
+  staffTags             String[]          @default([]) @map("staff_tags")
+  staffNotes            WorkspaceNote[]
+  creditNotes           CreditNote[]
+  couponRedemptions     CouponRedemption[]
   invoices              Invoice[]
   invites               Invite[]
 
@@ -1314,6 +1320,22 @@ model Subscription {
   provider          String    @default("simulated")
   providerCustomer  String?   @map("provider_customer")
   planAlertedAt     DateTime? @map("plan_alerted_at") @db.Timestamptz(3)
+  /// The plan price locked for the current period, in the subscription currency (null = catalog price).
+  price             Decimal?  @db.Decimal(10, 2)
+  /// A negotiated price per period set by platform staff, in the subscription currency; wins over price and the catalog.
+  customPrice       Decimal?  @map("custom_price") @db.Decimal(10, 2)
+  /// USD | INR: fixed while a paid plan runs (from the billing profile country).
+  currency          String    @default("USD")
+  /// month | year
+  interval          String    @default("month") @map("billing_interval")
+  /// A switch of billing period waiting for the end of the period.
+  scheduledInterval String?   @map("scheduled_interval")
+  couponId          String?   @map("coupon_id") @db.Uuid
+  /// Charges the coupon still discounts; null = every charge (forever).
+  couponPeriodsLeft Int?      @map("coupon_periods_left")
+  /// Account credit in this subscription's currency; used up by the next charges.
+  creditBalance     Decimal   @default(0) @map("credit_balance") @db.Decimal(12, 2)
+  coupon            Coupon?   @relation(fields: [couponId], references: [id], onDelete: SetNull)
   version           Int       @default(1)
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -1332,7 +1354,21 @@ model Invoice {
   planId         String    @map("plan_id")
   periodStart    DateTime  @map("period_start") @db.Timestamptz(3)
   periodEnd      DateTime  @map("period_end") @db.Timestamptz(3)
+  /// Amounts (total, subtotal, tax, lines) are in this currency: USD | INR.
+  currency       String    @default("USD")
+  subtotal       Decimal   @db.Decimal(12, 2)
+  taxTotal       Decimal   @default(0) @map("tax_total") @db.Decimal(12, 2)
+  taxLines       Json      @default("[]") @map("tax_lines")
+  /// The buyer and seller as they were when the invoice was issued (tax invoice details).
+  buyer          Json?
+  seller         Json?
+  /// What was due: subtotal + tax − creditApplied.
   total          Decimal   @db.Decimal(12, 2)
+  creditApplied  Decimal   @default(0) @map("credit_applied") @db.Decimal(12, 2)
+  refundedTotal  Decimal   @default(0) @map("refunded_total") @db.Decimal(12, 2)
+  /// Staff note, e.g. a bank-transfer reference for a payment marked by hand.
+  staffNote      String?   @map("staff_note")
+  creditNotes    CreditNote[]
   lines          Json      @default("[]")
   pmBrand        String?   @map("pm_brand")
   pmLast4        String?   @map("pm_last4")
@@ -1498,4 +1534,138 @@ model ClientOffboarding {
   @@index([workspaceId])
   @@index([status])
   @@map("client_offboardings")
+}
+
+/// Admin → Plans & pricing: a super admin's edits of one plan, overlaid on the code defaults (PLAN_DEFAULTS).
+model PlanCatalog {
+  planId    String   @id @map("plan_id")
+  data      Json
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("plan_catalog")
+}
+
+/// Platform-wide trial settings (one row, id "default").
+model BillingSettings {
+  id        String   @id @default("default")
+  trialDays Int      @default(14) @map("trial_days")
+  trialPlan String   @default("agency") @map("trial_plan")
+  gstRatePct      Decimal @default(18) @map("gst_rate_pct") @db.Decimal(5, 2)
+  sellerLegalName String? @map("seller_legal_name")
+  sellerGstin     String? @map("seller_gstin")
+  /// GST state code (e.g. "29" Karnataka): same state as the buyer → CGST + SGST, else IGST.
+  sellerState     String? @map("seller_state")
+  sellerAddress   String? @map("seller_address")
+  /// Reports only: rupees per dollar, to compare INR revenue with USD AI cost. Null = not set.
+  reportingInrPerUsd Decimal? @map("reporting_inr_per_usd") @db.Decimal(10, 4)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("billing_settings")
+}
+
+/// Discount codes created by CreatorFlow staff (platform-wide). Applied to plan charges, never to overage.
+model Coupon {
+  id              String             @id @default(uuid(7)) @db.Uuid
+  code            String             @unique
+  description     String?
+  /// percent | amount
+  kind            String
+  percentOff      Decimal?           @map("percent_off") @db.Decimal(5, 2)
+  amountOffUsd    Decimal?           @map("amount_off_usd") @db.Decimal(12, 2)
+  amountOffInr    Decimal?           @map("amount_off_inr") @db.Decimal(12, 2)
+  /// Charges it discounts per workspace; null = forever.
+  durationPeriods Int?               @map("duration_periods")
+  maxRedemptions  Int?               @map("max_redemptions")
+  redemptions     Int                @default(0)
+  expiresAt       DateTime?          @map("expires_at") @db.Timestamptz(3)
+  /// Empty = every paid plan / both billing periods.
+  planIds         String[]           @default([]) @map("plan_ids")
+  intervals       String[]           @default([])
+  active          Boolean            @default(true)
+  createdBy       String?            @map("created_by") @db.Uuid
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  uses            CouponRedemption[]
+  subscriptions   Subscription[]
+
+  @@map("coupons")
+}
+
+/// A workspace used a coupon (once per coupon per workspace).
+model CouponRedemption {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  couponId    String    @map("coupon_id") @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  redeemedAt  DateTime  @default(now()) @map("redeemed_at") @db.Timestamptz(3)
+  coupon      Coupon    @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([couponId, workspaceId])
+  @@index([workspaceId])
+  @@map("coupon_redemptions")
+}
+
+/// Who a workspace bills to. country IN → billed in INR with GST; anything else → USD, no GST.
+model BillingProfile {
+  workspaceId String    @id @map("workspace_id") @db.Uuid
+  legalName   String    @map("legal_name")
+  /// ISO 3166-1 alpha-2
+  country     String
+  /// GST state code (India only), e.g. "27" Maharashtra
+  state       String?
+  gstin       String?
+  address     String?
+  postalCode  String?   @map("postal_code")
+  email       String?
+  updatedBy   String?   @map("updated_by") @db.Uuid
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@map("billing_profiles")
+}
+
+/// A refund (money returned) or account credit against an invoice, with its share of the GST. Numbered CN-YYYY-NNNNN.
+model CreditNote {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  invoiceId   String    @map("invoice_id") @db.Uuid
+  number      String    @unique
+  /// refund | credit
+  kind        String
+  currency    String
+  subtotal    Decimal   @db.Decimal(12, 2)
+  taxTotal    Decimal   @default(0) @map("tax_total") @db.Decimal(12, 2)
+  taxLines    Json      @default("[]") @map("tax_lines")
+  total       Decimal   @db.Decimal(12, 2)
+  reason      String
+  /// Refunds only: provider (through Razorpay) | manual (returned by bank, recorded only)
+  refundMethod     String?   @map("refund_method")
+  /// requested | pending | processed | failed
+  refundStatus     String?   @map("refund_status")
+  providerRefundId String?   @unique @map("provider_refund_id")
+  refundError      String?   @map("refund_error")
+  refundedAt       DateTime? @map("refunded_at") @db.Timestamptz(3)
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoice     Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([invoiceId])
+  @@map("credit_notes")
+}
+
+/// A note about a customer, visible to CreatorFlow staff only.
+model WorkspaceNote {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  authorId    String?   @map("author_id") @db.Uuid
+  body        String
+  pinned      Boolean   @default(false)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@map("workspace_notes")
 }

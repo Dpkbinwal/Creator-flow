@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
-  PLANS,
+  couponSummary, planPrice, PLANS, type PlatformProfitView, type PlatformRevenueView, type TaxLine, type BillingInterval, type CouponKind, type Currency,
   type PlanId,
   type PlatformAuditEntry,
   type PlatformAuditQuery,
@@ -25,7 +25,7 @@ import { z } from 'zod';
 import { config } from '../../../platform/config';
 import { Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
-import { EntitlementsService } from '../../billing/public';
+import { BillingService, EntitlementsService, PlanCatalogService } from '../../billing/public';
 import { AlertsService } from '../../ops/public';
 
 const DAY = 86_400_000;
@@ -41,12 +41,27 @@ type WsQuery = z.output<typeof PlatformWorkspacesQuery>;
  * Read side of the Admin Panel: cross-tenant views for the platform operator (ADR-010). This is the ONE place that
  * queries across workspaces on purpose; every route is @PlatformAdmin and nothing here is reachable from a tenant.
  */
+/** What an active subscription pays per period: a negotiated price, the locked price, or the catalog price. */
+type PricedSub = { planId: string; price: unknown; customPrice: unknown; currency: string; interval: string };
+const paidPrice = (s: PricedSub) =>
+  s.customPrice != null ? Number(s.customPrice) : s.price != null ? Number(s.price) : (planPrice(PLANS[s.planId as PlanId], s.currency as Currency, s.interval as BillingInterval) ?? 0);
+/** Monthly recurring revenue of one subscription in its own currency: a yearly price counts 1/12 per month. */
+const monthly = (s: PricedSub) => paidPrice(s) / (s.interval === 'year' ? 12 : 1);
+const num0 = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+/** MRR per currency (USD and INR are never added together). */
+const mrrOf = (subs: PricedSub[]) => ({
+  usd: round2(subs.filter((x) => x.currency !== 'INR').reduce((t, x) => t + monthly(x), 0)),
+  inr: round2(subs.filter((x) => x.currency === 'INR').reduce((t, x) => t + monthly(x), 0)),
+});
+
 @Injectable()
 export class PlatformReadService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly entitlements: EntitlementsService,
     private readonly alerts: AlertsService,
+    private readonly catalog: PlanCatalogService,
+    private readonly billingSvc: BillingService,
   ) {}
 
   // ───────────────────────── overview ─────────────────────────
@@ -95,7 +110,9 @@ export class PlatformReadService {
     const names = await this.names([...failing.map((f) => f.workspaceId), ...top.map((t) => t.workspaceId)]);
 
     const status = (s: WorkspaceStatus) => wsByStatus.find((r) => r.status === s)?._count._all ?? 0;
-    const mrr = plans.filter((p) => p.status === 'active').reduce((s, p) => s + (PLANS[p.planId as PlanId]?.priceUsd ?? 0) * p._count._all, 0);
+    void plans;
+    const paying = await this.prisma.subscription.findMany({ where: { status: 'active', workspace: { status: { not: 'deleted' } } }, select: { planId: true, price: true, customPrice: true, currency: true, interval: true } });
+    const mrr = mrrOf(paying);
     const attention: PlatformOverview['attention'] = [
       ...pastDue.map((p) => ({ kind: 'past_due' as const, workspaceId: p.workspaceId, workspaceName: p.workspace.name, detail: `${PLANS[p.planId as PlanId]?.name ?? p.planId} payment is past due`, at: p.updatedAt.toISOString() })),
       ...trialsEnding.filter((t) => t.trialEndsAt && t.trialEndsAt.getTime() - now.getTime() < 3 * DAY).map((t) => ({ kind: 'trial_ending' as const, workspaceId: t.workspaceId, workspaceName: t.workspace.name, detail: `Trial ends ${t.trialEndsAt!.toISOString().slice(0, 10)}`, at: t.trialEndsAt!.toISOString() })),
@@ -109,7 +126,7 @@ export class PlatformReadService {
       plans: plans.map((p) => ({ planId: p.planId as PlanId, status: p.status as SubscriptionStatus, count: p._count._all })),
       users: { total: usersTotal, activeLast7d: active7, platformAdmins: admins, unverified },
       runs: { today: runsToday, last7d: runs7, failedLast7d: failed7, active: activeRuns, stuck },
-      money: { mrrUsd: round2(mrr), aiSpendMonthUsd: round2(num(spendMonth._sum.cost)), aiSpendLastMonthUsd: round2(num(spendPrev._sum.cost)), pastDue: pastDue.length, trialsEndingIn7d: trialsEnding.length },
+      money: { mrrUsd: mrr.usd, mrrInr: mrr.inr, aiSpendMonthUsd: round2(num(spendMonth._sum.cost)), aiSpendLastMonthUsd: round2(num(spendPrev._sum.cost)), pastDue: pastDue.length, trialsEndingIn7d: trialsEnding.length },
       queues: queues.map((q) => ({ name: q.name, waiting: q.waiting, active: q.active, failed: q.failed, delayed: q.delayed })),
       openSystemAlerts: sysAlerts.length,
       series: series.map((r) => ({ day: r.day.toISOString().slice(0, 10), signups: r.signups, runs: r.runs, failedRuns: r.failed, aiCostUsd: round2(num(r.cost)) })),
@@ -131,6 +148,7 @@ export class PlatformReadService {
     const where: Prisma.WorkspaceWhereInput = {
       status: q.status ?? { not: 'deleted' },
       ...(q.plan ? { subscription: { planId: q.plan } } : {}),
+      ...(q.tag ? { staffTags: { has: q.tag } } : {}),
       ...(q.q
         ? { OR: [{ name: { contains: q.q, mode: 'insensitive' } }, { members: { some: { user: { email: { contains: q.q, mode: 'insensitive' } } } } }, ...(/^[0-9a-f-]{36}$/i.test(q.q) ? [{ id: q.q }] : [])] }
         : {}),
@@ -182,7 +200,7 @@ export class PlatformReadService {
           members: w.members.length, clients: w._count.clients, projects: w._count.projects,
           planId: (w.subscription?.planId as PlanId) ?? null, subscriptionStatus: (w.subscription?.status as SubscriptionStatus) ?? null,
           trialEndsAt: iso(w.subscription?.trialEndsAt),
-          videosThisPeriod: videos.find((v) => v.workspace_id === w.id)?.n ?? 0, videoLimit: limits.get(w.id) ?? null,
+          videosThisPeriod: videos.find((v) => v.workspace_id === w.id)?.n ?? 0, videoLimit: limits.get(w.id) ?? null, staffTags: w.staffTags,
           aiSpendMonthUsd: round2(num(spend.find((s) => s.workspaceId === w.id)?._sum.cost)),
           lastActiveAt: iso(active.find((a) => a.workspaceId === w.id)?._max.lastActiveAt),
           runsLast30d: runs.find((r) => r.workspaceId === w.id)?._count._all ?? 0,
@@ -191,7 +209,7 @@ export class PlatformReadService {
   }
 
   async workspace(id: string): Promise<PlatformWorkspaceDetail> {
-    const w = await this.prisma.workspace.findUnique({ where: { id }, include: { subscription: true } });
+    const w = await this.prisma.workspace.findUnique({ where: { id }, include: { subscription: { include: { coupon: true } }, billingProfile: true } });
     if (!w) throw Errors.notFound('Workspace');
     const m0 = monthStart();
     const d30 = new Date(Date.now() - 30 * DAY);
@@ -208,7 +226,7 @@ export class PlatformReadService {
       this.prisma.$queryRaw<{ day: Date; cost: Prisma.Decimal | null }[]>`
         SELECT d.day, (SELECT sum(cost) FROM ai_usage u WHERE u.workspace_id = ${id}::uuid AND u.at >= d.day AND u.at < d.day + interval '1 day') AS cost
         FROM generate_series(date_trunc('day', ${d30}::timestamptz AT TIME ZONE 'UTC'), date_trunc('day', now() AT TIME ZONE 'UTC'), interval '1 day') AS d(day) ORDER BY d.day`,
-      this.prisma.invoice.findMany({ where: { workspaceId: id }, orderBy: { issuedAt: 'desc' }, take: 12 }),
+      this.prisma.invoice.findMany({ where: { workspaceId: id }, orderBy: { issuedAt: 'desc' }, take: 24, include: { creditNotes: { orderBy: { createdAt: 'asc' } } } }),
       this.prisma.alert.findMany({ where: { workspaceId: id }, orderBy: { lastAt: 'desc' }, take: 20 }),
       this.auditRows({ workspaceId: id }, 50),
       this.entitlements.limits(id).catch(() => null),
@@ -226,7 +244,15 @@ export class PlatformReadService {
             planId: w.subscription.planId as PlanId, status: w.subscription.status as SubscriptionStatus,
             periodStart: w.subscription.periodStart.toISOString(), periodEnd: w.subscription.periodEnd.toISOString(), trialEndsAt: iso(w.subscription.trialEndsAt),
             cancelAtPeriodEnd: w.subscription.cancelAtPeriodEnd, paymentMethod: w.subscription.pmLast4 ? `${w.subscription.pmBrand ?? 'Card'} •••• ${w.subscription.pmLast4}` : null,
+            price: paidPrice(w.subscription), customPrice: w.subscription.customPrice === null ? null : Number(w.subscription.customPrice),
+            catalogPrice: planPrice(PLANS[w.subscription.planId as PlanId], w.subscription.currency as Currency, w.subscription.interval as BillingInterval),
+            currency: w.subscription.currency as Currency, interval: w.subscription.interval as BillingInterval, scheduledInterval: (w.subscription.scheduledInterval as BillingInterval | null) ?? null,
+            coupon: w.subscription.coupon ? { code: w.subscription.coupon.code, summary: couponSummary({ kind: w.subscription.coupon.kind as CouponKind, percentOff: num0(w.subscription.coupon.percentOff), amountOffUsd: num0(w.subscription.coupon.amountOffUsd), amountOffInr: num0(w.subscription.coupon.amountOffInr), durationPeriods: w.subscription.coupon.durationPeriods }), periodsLeft: w.subscription.couponPeriodsLeft } : null,
+            creditBalance: num(w.subscription.creditBalance),
           }
+        : null,
+      billingProfile: w.billingProfile
+        ? { legalName: w.billingProfile.legalName, country: w.billingProfile.country, state: w.billingProfile.state, gstin: w.billingProfile.gstin, address: w.billingProfile.address, postalCode: w.billingProfile.postalCode, email: w.billingProfile.email, currency: w.billingProfile.country === 'IN' ? 'INR' : 'USD' }
         : null,
       usage,
       limits: limits
@@ -241,7 +267,15 @@ export class PlatformReadService {
       runs: runs.items,
       aiByProvider: byProvider.map((p) => ({ providerId: p.providerId, costUsd: round2(num(p._sum.cost)), calls: p._count._all })),
       aiDaily: daily.map((d) => ({ day: d.day.toISOString().slice(0, 10), costUsd: round2(num(d.cost)) })),
-      invoices: invoices.map((i) => ({ id: i.id, number: i.number, status: i.status, planId: i.planId, totalUsd: num(i.total), issuedAt: i.issuedAt.toISOString(), paidAt: iso(i.paidAt) })),
+      invoices: invoices.map((i) => ({ id: i.id, number: i.number, status: i.status, planId: i.planId, totalUsd: num(i.total), currency: i.currency as Currency, issuedAt: i.issuedAt.toISOString(), paidAt: iso(i.paidAt), refundedTotal: num(i.refundedTotal), creditApplied: num(i.creditApplied), staffNote: i.staffNote, failureReason: i.failureReason, providerRefundable: this.billingSvc.providerRefundable(i) })),
+      creditNotes: invoices.flatMap((i) => i.creditNotes.map((c) => ({
+        id: c.id, number: c.number, kind: c.kind as 'refund' | 'credit', currency: c.currency as Currency, invoiceId: i.id, invoiceNumber: i.number,
+        subtotal: num(c.subtotal), taxTotal: num(c.taxTotal), taxLines: c.taxLines as unknown as TaxLine[], total: num(c.total), reason: c.reason, createdAt: c.createdAt.toISOString(),
+        refundMethod: (c.refundMethod as 'provider' | 'manual' | null) ?? null, refundStatus: (c.refundStatus as 'requested' | 'pending' | 'processed' | 'failed' | null) ?? null,
+        providerRefundId: c.providerRefundId, refundError: c.refundError, refundedAt: iso(c.refundedAt),
+      }))).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      staffTags: w.staffTags,
+      notes: await this.notes(id),
       alerts: alerts.map((a) => ({ id: a.id, kind: a.kind, severity: a.severity, title: a.title || a.message, lastAt: a.lastAt.toISOString(), resolvedAt: iso(a.resolvedAt) })),
       audit,
     };
@@ -354,27 +388,124 @@ export class PlatformReadService {
 
   async billing(): Promise<PlatformBillingView> {
     const now = new Date();
-    const [subs, invoices, open] = await Promise.all([
+    const [subs, invoices, open, coupons] = await Promise.all([
       this.prisma.subscription.findMany({ include: { workspace: { select: { name: true, status: true } } } }),
       this.prisma.invoice.findMany({ orderBy: { issuedAt: 'desc' }, take: 50, include: { workspace: { select: { name: true } } } }),
       this.prisma.invoice.groupBy({ by: ['workspaceId'], where: { status: { in: ['open', 'failed'] } }, _sum: { total: true } }),
+      this.prisma.coupon.count({ where: { active: true } }),
     ]);
     const live = subs.filter((s) => s.workspace.status !== 'deleted');
     const byPlan = (Object.keys(PLANS) as PlanId[]).map((planId) => {
       const mine = live.filter((s) => s.planId === planId);
       const count = (st: string) => mine.filter((s) => s.status === st).length;
-      return { planId, active: count('active'), trialing: count('trialing'), pastDue: count('past_due'), canceled: count('canceled'), mrrUsd: round2(count('active') * (PLANS[planId].priceUsd ?? 0)) };
+      return { planId, active: count('active'), trialing: count('trialing'), pastDue: count('past_due'), canceled: count('canceled'), ...(({ usd, inr }) => ({ mrrUsd: usd, mrrInr: inr }))(mrrOf(mine.filter((s) => s.status === 'active'))), yearly: mine.filter((s) => s.status === 'active' && s.interval === 'year').length };
     });
-    const mrr = byPlan.reduce((s, p) => s + p.mrrUsd, 0);
+    const mrr = mrrOf(live.filter((s) => s.status === 'active'));
     return {
-      mrrUsd: round2(mrr), arrUsd: round2(mrr * 12), byPlan,
-      pastDue: live.filter((s) => s.status === 'past_due').map((s) => ({ workspaceId: s.workspaceId, name: s.workspace.name, planId: s.planId as PlanId, since: s.updatedAt.toISOString(), openUsd: round2(num(open.find((o) => o.workspaceId === s.workspaceId)?._sum.total)) })),
+      mrrUsd: mrr.usd, arrUsd: round2(mrr.usd * 12), mrrInr: mrr.inr, arrInr: round2(mrr.inr * 12), byPlan,
+      coupons: { active: coupons, inUse: live.filter((s) => s.couponId).length },
+      pastDue: live.filter((s) => s.status === 'past_due').map((s) => ({ workspaceId: s.workspaceId, name: s.workspace.name, planId: s.planId as PlanId, since: s.updatedAt.toISOString(), openUsd: round2(num(open.find((o) => o.workspaceId === s.workspaceId)?._sum.total)), currency: s.currency as Currency })),
       trialsEnding: live
         .filter((s) => s.status === 'trialing' && s.trialEndsAt && s.trialEndsAt.getTime() < now.getTime() + 14 * DAY)
         .sort((a, b) => a.trialEndsAt!.getTime() - b.trialEndsAt!.getTime())
         .map((s) => ({ workspaceId: s.workspaceId, name: s.workspace.name, planId: s.planId as PlanId, trialEndsAt: s.trialEndsAt!.toISOString() })),
-      invoices: invoices.map((i) => ({ id: i.id, number: i.number, workspaceId: i.workspaceId, workspaceName: i.workspace.name, status: i.status, planId: i.planId, totalUsd: num(i.total), issuedAt: i.issuedAt.toISOString() })),
+      invoices: invoices.map((i) => ({ id: i.id, number: i.number, workspaceId: i.workspaceId, workspaceName: i.workspace.name, status: i.status, planId: i.planId, totalUsd: num(i.total), currency: i.currency as Currency, issuedAt: i.issuedAt.toISOString() })),
     };
+  }
+
+  // ───────────────────────── staff notes ─────────────────────────
+
+  async notes(workspaceId: string) {
+    const rows = await this.prisma.workspaceNote.findMany({ where: { workspaceId }, orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }], take: 100 });
+    const names = await this.prisma.user.findMany({ where: { id: { in: rows.map((r) => r.authorId).filter((x): x is string => !!x) } }, select: { id: true, name: true, email: true } });
+    return rows.map((r) => {
+      const a = names.find((u) => u.id === r.authorId);
+      return { id: r.id, body: r.body, pinned: r.pinned, authorId: r.authorId, authorName: a ? a.name || a.email : null, createdAt: r.createdAt.toISOString() };
+    });
+  }
+
+  // ───────────────────────── revenue and profit (Phase 3) ─────────────────────────
+
+  /**
+   * Revenue by month and currency. Cash basis: paid (or later refunded) invoices count in the month they were issued;
+   * credit notes subtract in the month they were made. "New paying" = first paid invoice; "lapsed" = on Free or
+   * canceled now, counted in the month their last paid period ended.
+   */
+  async revenue(months: number): Promise<PlatformRevenueView> {
+    const start = monthStart(new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - (months - 1), 1)));
+    const [inv, notes, firsts, lapsed, subs] = await Promise.all([
+      this.prisma.$queryRaw<{ month: string; currency: string; total: Prisma.Decimal }[]>`
+        SELECT to_char(issued_at AT TIME ZONE 'UTC', 'YYYY-MM') AS month, currency, sum(total) AS total FROM invoices
+        WHERE status IN ('paid', 'refunded') AND issued_at >= ${start} GROUP BY 1, 2`,
+      this.prisma.$queryRaw<{ month: string; currency: string; kind: string; total: Prisma.Decimal }[]>`
+        SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM') AS month, currency, kind, sum(total) AS total FROM credit_notes
+        WHERE created_at >= ${start} GROUP BY 1, 2, 3`,
+      this.prisma.$queryRaw<{ month: string; n: number }[]>`
+        SELECT to_char(first AT TIME ZONE 'UTC', 'YYYY-MM') AS month, count(*)::int AS n FROM (
+          SELECT workspace_id, min(issued_at) AS first FROM invoices WHERE status IN ('paid', 'refunded') AND total > 0 GROUP BY 1) f
+        WHERE first >= ${start} GROUP BY 1`,
+      this.prisma.$queryRaw<{ month: string; n: number }[]>`
+        SELECT to_char(last_end AT TIME ZONE 'UTC', 'YYYY-MM') AS month, count(*)::int AS n FROM (
+          SELECT i.workspace_id, max(i.period_end) AS last_end FROM invoices i JOIN subscriptions s ON s.workspace_id = i.workspace_id
+          WHERE i.status IN ('paid', 'refunded') AND i.total > 0 AND (s.plan_id = 'free' OR s.status = 'canceled') GROUP BY 1) l
+        WHERE last_end >= ${start} AND last_end <= now() GROUP BY 1`,
+      this.prisma.subscription.findMany({ where: { status: 'active', workspace: { status: { not: 'deleted' } } }, select: { planId: true, price: true, customPrice: true, currency: true, interval: true } }),
+    ]);
+    const list = Array.from({ length: months }, (_, i) => new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + i, 1)).toISOString().slice(0, 7));
+    const sum = (rows: { month: string; currency: string; total: Prisma.Decimal; kind?: string }[], m: string, c: string, kind?: string) =>
+      round2(rows.filter((r) => r.month === m && r.currency === c && (!kind || r.kind === kind)).reduce((t, r) => t + num(r.total), 0));
+    const money = (m: string, c: string) => {
+      const invoiced = sum(inv, m, c);
+      const refunded = sum(notes, m, c, 'refund');
+      const credited = sum(notes, m, c, 'credit');
+      return { invoiced, refunded, credited, net: round2(invoiced - refunded - credited) };
+    };
+    const mrr = mrrOf(subs);
+    return {
+      fx: this.catalog.tax.reportingInrPerUsd, mrr: { usd: mrr.usd, inr: mrr.inr },
+      months: list.map((m) => ({ month: m, usd: money(m, 'USD'), inr: money(m, 'INR'), newPaying: firsts.find((f) => f.month === m)?.n ?? 0, lapsed: lapsed.find((l) => l.month === m)?.n ?? 0 })),
+    };
+  }
+
+  /**
+   * Profit per customer over the last `days`: paid invoices issued in the window minus credit notes made in it, against
+   * AI cost (USD) in the window. INR revenue is converted with the reporting rate when one is set; otherwise profit is
+   * only shown for USD customers. Sorted least profitable first.
+   */
+  async profit(days: number): Promise<PlatformProfitView> {
+    const to = new Date();
+    const from = new Date(to.getTime() - days * DAY);
+    const fx = this.catalog.tax.reportingInrPerUsd;
+    const [inv, notes, cost, videos] = await Promise.all([
+      this.prisma.invoice.groupBy({ by: ['workspaceId', 'currency'], where: { status: { in: ['paid', 'refunded'] }, issuedAt: { gte: from, lt: to } }, _sum: { total: true } }),
+      this.prisma.creditNote.groupBy({ by: ['workspaceId', 'currency'], where: { createdAt: { gte: from, lt: to } }, _sum: { total: true } }),
+      this.prisma.aiUsage.groupBy({ by: ['workspaceId'], where: { at: { gte: from, lt: to } }, _sum: { cost: true } }),
+      this.prisma.$queryRaw<{ workspace_id: string; n: number }[]>`
+        SELECT workspace_id, count(DISTINCT video_id)::int AS n FROM media_versions WHERE created_at >= ${from} AND created_at < ${to} GROUP BY 1`,
+    ]);
+    const ids = [...new Set([...inv.map((r) => r.workspaceId), ...cost.map((r) => r.workspaceId)])];
+    const ws = await this.prisma.workspace.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, subscription: { select: { planId: true, currency: true } } } });
+    const toUsd = (amount: number, currency: string) => (currency === 'USD' ? amount : fx ? amount / fx : null);
+    const rows = ws.map((w) => {
+      const currency = (inv.find((r) => r.workspaceId === w.id)?.currency ?? w.subscription?.currency ?? 'USD') as Currency;
+      const gross = inv.filter((r) => r.workspaceId === w.id && r.currency === currency).reduce((t, r) => t + num(r._sum.total), 0);
+      const back = notes.filter((r) => r.workspaceId === w.id && r.currency === currency).reduce((t, r) => t + num(r._sum.total), 0);
+      const revenue = round2(gross - back);
+      const revenueUsd = toUsd(revenue, currency);
+      const aiCostUsd = round2(num(cost.find((c) => c.workspaceId === w.id)?._sum.cost));
+      const profitUsd = revenueUsd === null ? null : round2(revenueUsd - aiCostUsd);
+      return {
+        workspaceId: w.id, name: w.name, planId: (w.subscription?.planId as PlanId | undefined) ?? null, currency, revenue,
+        revenueUsd: revenueUsd === null ? null : round2(revenueUsd), aiCostUsd, profitUsd,
+        marginPct: profitUsd === null || !revenueUsd ? null : Math.round((profitUsd / revenueUsd) * 1000) / 10,
+        videos: videos.find((v) => v.workspace_id === w.id)?.n ?? 0,
+      };
+    }).sort((a, b) => (a.profitUsd ?? Infinity) - (b.profitUsd ?? Infinity));
+    const revenueUsd = round2(rows.filter((r) => r.currency === 'USD').reduce((t, r) => t + r.revenue, 0));
+    const revenueInr = round2(rows.filter((r) => r.currency === 'INR').reduce((t, r) => t + r.revenue, 0));
+    const aiCostUsd = round2(rows.reduce((t, r) => t + r.aiCostUsd, 0));
+    const allUsd = revenueUsd + (revenueInr ? (fx ? revenueInr / fx : NaN) : 0);
+    return { days, from: from.toISOString(), to: to.toISOString(), fx, rows, totals: { revenueUsd, revenueInr, aiCostUsd, profitUsd: Number.isNaN(allUsd) ? null : round2(allUsd - aiCostUsd) } };
   }
 
   // ───────────────────────── audit, system alerts ─────────────────────────

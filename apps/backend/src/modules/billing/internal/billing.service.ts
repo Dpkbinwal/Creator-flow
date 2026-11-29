@@ -1,10 +1,10 @@
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
-import { Prisma, type Invoice, type Subscription } from '@prisma/client';
+import { Prisma, type BillingProfile, type Coupon, type Invoice, type Subscription } from '@prisma/client';
 import {
-  PLANS, SIM_CARDS, TRIAL_DAYS, TRIAL_PLAN,
-  type BillingSummary, type ChangePlanBody, type CheckoutBody, type CheckoutResult, type ClientStatementsView, type InvoiceKind,
-  type InvoiceLine, type InvoiceStatus, type InvoiceView, type PlanId, type SimCard, type StatementsQuery, type SubscriptionStatus,
-  type SubscriptionView,
+  billingSettings, fmtMoney, intervalMonths, PLAN_IDS, planOverage, planPrice, PLANS, SIM_CARDS,
+  type BillingInterval, type BillingProfileBody, type BillingProfileView, type BillingSummary, type ChangePlanBody, type CheckoutBody, type CheckoutResult,
+  type ClientStatementsView, type Currency, type InvoiceKind, type InvoiceLine, type InvoiceParty, type InvoiceStatus, type InvoiceView, type PlanId,
+  type CreditNoteBody, type CreditNoteView, type QuoteBody, type QuoteView, type SimCard, type StatementsQuery, type SubscriptionStatus, type SubscriptionView, type TaxLine,
 } from '@cf/shared';
 import { billingSimulation, config, runsWorker, webPublicUrl } from '../../../platform/config';
 import { randomToken } from '../../../platform/crypto';
@@ -17,14 +17,17 @@ import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
 import { AlertsService } from '../../ops/public';
 import { SimulatedPayments, type Card, type PaymentsProvider } from './payments';
+import { PlanCatalogService } from './plan-catalog.service';
+import { couponDiscount, couponMismatch, couponRefusal, couponText, creditSplit, discountLine, gstLines, sellerParty } from './pricing';
+import type { CreditNote } from '@prisma/client';
 import { razorpayFromConfig } from './razorpay';
 
 const DAY = 86_400_000;
 const CHECKOUT_TTL_S = 30 * 60;
 const round2 = (n: number) => Math.round(n * 100) / 100;
-const usd = (n: number) => `$${n.toFixed(2)}`;
 const monthOf = (d: Date) => d.toISOString().slice(0, 7);
 const shortDate = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const periodWord = (i: BillingInterval) => (i === 'year' ? 'yearly' : 'monthly');
 
 /** Same day next month, clamped to the month's last day (Jan 31 → Feb 28). */
 export function addMonths(d: Date, n: number): Date {
@@ -34,11 +37,33 @@ export function addMonths(d: Date, n: number): Date {
   return new Date(Date.UTC(y, m, Math.min(d.getUTCDate(), last), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()));
 }
 
+/** Subtotal, GST (Indian buyers only) and total of a set of invoice lines, with the parties a tax invoice prints. */
+/** total = what is due: subtotal + GST − account credit (credit comes off after tax, so the taxable value is unchanged). */
+interface Bill { subtotal: number; taxLines: TaxLine[]; taxTotal: number; creditApplied: number; total: number; buyer: InvoiceParty | null; seller: InvoiceParty | null }
+/** What a checkout charges, worked out once when it starts. */
+interface Quote {
+  kind: InvoiceKind | null;
+  currency: Currency;
+  interval: BillingInterval;
+  lines: InvoiceLine[];
+  bill: Bill;
+  /** The plan price per period this purchase locks in. */
+  price: number;
+  periodStart: Date;
+  periodEnd: Date;
+  /** The coupon discounting this charge: a code entered now (new) or one the workspace already has. */
+  coupon: Coupon | null;
+  couponNew: boolean;
+  /** Charges the coupon covers from this one on; null = forever. */
+  couponPeriods: number | null;
+  couponRefusal: string | null;
+}
+type StoredQuote = Omit<Quote, 'periodStart' | 'periodEnd' | 'coupon'> & { periodStart: string; periodEnd: string; couponId: string | null };
 /**
- * A checkout in progress (Redis). With a hosted provider (Razorpay) the amount and the time it was quoted are fixed at
- * checkout, because the customer pays exactly that on the provider's page, possibly hours later.
+ * A checkout in progress (Redis). The quote is fixed when the checkout starts: the customer pays exactly that, on our
+ * simulated page within 30 minutes or on the provider's page possibly hours later, and the invoice records it.
  */
-interface CheckoutSession { workspaceId: string; userId: string; mode: 'plan' | 'card'; planId?: PlanId; amountUsd?: number; quotedAt?: string; linkId?: string }
+interface CheckoutSession { workspaceId: string; userId: string; mode: 'plan' | 'card'; planId?: PlanId; interval?: BillingInterval; quote?: StoredQuote; amount?: number; currency?: Currency; quotedAt?: string; linkId?: string }
 /** Pay-by-link sessions live as long as the link (24 h) plus a margin for the webhook. */
 const LINK_TTL_MS = 24 * 3_600_000;
 type Tx = Prisma.TransactionClient;
@@ -64,6 +89,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly audit: AuditService,
     private readonly alerts: AlertsService,
     private readonly budget: AiBudget,
+    private readonly catalog: PlanCatalogService,
   ) {}
 
   onApplicationBootstrap() {
@@ -93,8 +119,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const found = await db.subscription.findUnique({ where: { workspaceId } });
     if (found) return found;
     const now = new Date();
-    const end = new Date(now.getTime() + TRIAL_DAYS * DAY);
-    await db.subscription.createMany({ data: [{ workspaceId, planId: TRIAL_PLAN, status: 'trialing', periodStart: now, periodEnd: end, trialEndsAt: end, provider: this.payments.id }], skipDuplicates: true });
+    const end = new Date(now.getTime() + billingSettings.trialDays * DAY);
+    await db.subscription.createMany({ data: [{ workspaceId, planId: billingSettings.trialPlan, status: 'trialing', periodStart: now, periodEnd: end, trialEndsAt: end, provider: this.payments.id }], skipDuplicates: true });
     return db.subscription.findUniqueOrThrow({ where: { workspaceId } });
   }
 
@@ -105,13 +131,66 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     return tx.subscription.findUniqueOrThrow({ where: { workspaceId } });
   }
 
-  private subView(s: Subscription): SubscriptionView {
+  private subView(s: Subscription, coupon: Coupon | null): SubscriptionView {
     return {
       planId: s.planId as PlanId, status: s.status as SubscriptionStatus,
       periodStart: s.periodStart.toISOString(), periodEnd: s.periodEnd.toISOString(), trialEndsAt: s.trialEndsAt?.toISOString() ?? null,
       cancelAtPeriodEnd: s.cancelAtPeriodEnd, scheduledPlanId: (s.scheduledPlanId as PlanId | null) ?? null,
       paymentMethod: s.pmLast4 ? { brand: s.pmBrand ?? 'Card', last4: s.pmLast4 } : null,
+      price: this.currentPrice(s), customPrice: s.customPrice !== null,
+      currency: s.currency as Currency, interval: s.interval as BillingInterval, scheduledInterval: (s.scheduledInterval as BillingInterval | null) ?? null,
+      coupon: coupon ? { code: coupon.code, summary: couponText(coupon), periodsLeft: s.couponPeriodsLeft } : null,
+      creditBalance: Number(s.creditBalance),
     };
+  }
+  private couponOf(s: Subscription, db: Tx | PrismaService = this.prisma) {
+    return s.couponId ? db.coupon.findUnique({ where: { id: s.couponId } }) : Promise.resolve(null);
+  }
+  private catalogPrice(planId: PlanId, currency: Currency, interval: BillingInterval): number | null {
+    return planPrice(PLANS[planId], currency, interval);
+  }
+  /** What the subscription pays per period for its plan now: a negotiated price, the price locked for this period, or the catalog. */
+  private currentPrice(s: Subscription): number | null {
+    if (s.customPrice !== null) return Number(s.customPrice);
+    if (s.price !== null) return Number(s.price);
+    return this.catalogPrice(s.planId as PlanId, s.currency as Currency, s.interval as BillingInterval);
+  }
+  /**
+   * The plan price for the next period. Staying on the same plan and period keeps a negotiated price, and on a
+   * grandfathered plan the price locked now; otherwise the catalog price applies (catalog changes land here, at renewal).
+   */
+  private renewalPrice(s: Subscription, next: PlanId, interval: BillingInterval): number {
+    const catalog = this.catalogPrice(next, s.currency as Currency, interval) ?? 0;
+    if (next !== s.planId || interval !== s.interval) return catalog;
+    if (s.customPrice !== null) return Number(s.customPrice);
+    if (PLANS[next].grandfather && s.price !== null) return Number(s.price);
+    return catalog;
+  }
+  /** A paid plan is running: its currency stays fixed until it ends. */
+  private paying(s: Subscription) {
+    return (s.status === 'active' || s.status === 'past_due') && s.planId !== 'free' && (this.currentPrice(s) ?? 0) > 0;
+  }
+  private currencyFor(p: Pick<BillingProfile, 'country'> | null): Currency {
+    return p?.country === 'IN' ? 'INR' : 'USD';
+  }
+  private profileOf(workspaceId: string, db: Tx | PrismaService = this.prisma) {
+    return db.billingProfile.findUnique({ where: { workspaceId } });
+  }
+  private profileView(p: BillingProfile | null): BillingProfileView | null {
+    return p ? { legalName: p.legalName, country: p.country, state: p.state, gstin: p.gstin, address: p.address, postalCode: p.postalCode, email: p.email, currency: this.currencyFor(p) } : null;
+  }
+  private party(p: BillingProfile | null): InvoiceParty | null {
+    return p ? { legalName: p.legalName, country: p.country, state: p.state, gstin: p.gstin, address: p.address, postalCode: p.postalCode, email: p.email } : null;
+  }
+  /** Subtotal, GST for Indian buyers (CGST + SGST in the seller's state, IGST elsewhere) and the total due. */
+  private async bill(db: Tx | PrismaService, workspaceId: string, lines: InvoiceLine[], credit = 0): Promise<Bill> {
+    const buyer = this.party(await this.profileOf(workspaceId, db));
+    const subtotal = round2(lines.reduce((t, l) => t + l.amountUsd, 0));
+    const taxLines = gstLines(subtotal, buyer, this.catalog.tax);
+    const taxTotal = round2(taxLines.reduce((t, l) => t + l.amount, 0));
+    const gross = round2(subtotal + taxTotal);
+    const creditApplied = round2(Math.max(0, Math.min(credit, gross)));
+    return { subtotal, taxLines, taxTotal, creditApplied, total: round2(gross - creditApplied), buyer, seller: taxLines.length ? sellerParty(this.catalog.tax) : null };
   }
   private card(s: Pick<Subscription, 'pmBrand' | 'pmLast4'>): Card | null {
     return s.pmLast4 ? { brand: s.pmBrand ?? 'Card', last4: s.pmLast4 } : null;
@@ -128,20 +207,53 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     return r[0]?.n ?? 0;
   }
 
-  private overage(planId: PlanId, videos: number) {
+  private overage(planId: PlanId, currency: Currency, videos: number) {
     const p = PLANS[planId];
+    const unit = planOverage(p, currency);
     const extra = p.videos === null ? 0 : Math.max(0, videos - p.videos);
-    return { videos: extra, usd: p.overageUsd === null ? 0 : round2(extra * p.overageUsd) };
+    return { videos: extra, unit: unit ?? 0, amount: unit === null ? 0 : round2(extra * unit) };
   }
 
-  private planLine(planId: PlanId, from: Date, to: Date, amount?: number, label?: string): InvoiceLine {
+  private planLine(planId: PlanId, from: Date, to: Date, amount: number, interval: BillingInterval = 'month', label?: string): InvoiceLine {
     const p = PLANS[planId];
-    const unit = amount ?? p.priceUsd ?? 0;
-    return { description: label ?? `${p.name} plan, ${shortDate(from)} – ${shortDate(to)}`, quantity: 1, unitUsd: unit, amountUsd: round2(unit) };
+    return { description: label ?? `${p.name} plan${interval === 'year' ? ' (yearly)' : ''}, ${shortDate(from)} – ${shortDate(to)}`, quantity: 1, unitUsd: amount, amountUsd: round2(amount) };
   }
-  private overageLine(planId: PlanId, extra: number): InvoiceLine {
+  private overageLine(planId: PlanId, extra: number, unit: number): InvoiceLine {
     const p = PLANS[planId];
-    return { description: `Overage: ${extra} video${extra === 1 ? '' : 's'} above the ${p.name} plan's ${p.videos}`, quantity: extra, unitUsd: p.overageUsd ?? 0, amountUsd: round2(extra * (p.overageUsd ?? 0)) };
+    return { description: `Overage: ${extra} video${extra === 1 ? '' : 's'} above the ${p.name} plan's ${p.videos}`, quantity: extra, unitUsd: unit, amountUsd: round2(extra * unit) };
+  }
+
+  /**
+   * What the next renewal charges: the next period's plan (a scheduled plan or period, or Free after a cancel), the
+   * coupon's discount while it still covers that plan and period, and the ending period's overage.
+   */
+  private async renewalLines(db: Tx | PrismaService, sub: Subscription, videos: number) {
+    const ending = sub.planId as PlanId;
+    const currency = sub.currency as Currency;
+    const nextPlan = (sub.cancelAtPeriodEnd ? 'free' : (sub.scheduledPlanId ?? sub.planId)) as PlanId;
+    const nextInterval: BillingInterval = nextPlan === 'free' ? 'month' : ((sub.scheduledInterval ?? sub.interval) as BillingInterval);
+    const start = sub.periodEnd;
+    const end = addMonths(start, intervalMonths(nextInterval));
+    const price = this.renewalPrice(sub, nextPlan, nextInterval);
+    const lines: InvoiceLine[] = [];
+    let couponUsed = false;
+    if (price > 0) {
+      lines.push(this.planLine(nextPlan, start, end, price, nextInterval));
+      const c = await this.couponOf(sub, db);
+      if (c && !couponMismatch(c, nextPlan, nextInterval)) {
+        const d = couponDiscount(c, price, currency);
+        if (d > 0) { lines.push(discountLine(c, d, currency)); couponUsed = true; }
+      }
+    }
+    const over = sub.status === 'active' ? this.overage(ending, currency, videos) : { videos: 0, unit: 0, amount: 0 };
+    if (over.amount > 0) lines.push(this.overageLine(ending, over.videos, over.unit));
+    return { nextPlan, nextInterval, start, end, price, lines, couponUsed, over };
+  }
+  /** After a discounted charge: one charge fewer left on the coupon; none left → the coupon comes off. */
+  private couponAfterUse(left: number | null, couponId: string | null) {
+    if (!couponId) return { couponId: null, couponPeriodsLeft: null };
+    if (left === null) return { couponId, couponPeriodsLeft: null };
+    return left - 1 > 0 ? { couponId, couponPeriodsLeft: left - 1 } : { couponId: null, couponPeriodsLeft: null };
   }
 
   // ───────────────────────── summary ─────────────────────────
@@ -150,6 +262,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const ws = a.workspaceId;
     const sub = await this.ensure(ws);
     const plan = PLANS[sub.planId as PlanId];
+    const [profile, coupon] = await Promise.all([this.profileOf(ws), this.couponOf(sub)]);
     const now = new Date();
     const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
     const nextMonth = addMonths(monthStart, 1);
@@ -182,26 +295,27 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const prev = months[4]!;
     const elapsed = Math.max((now.getTime() - monthStart.getTime()) / (nextMonth.getTime() - monthStart.getTime()), 1 / 31);
 
-    const over = sub.status === 'active' ? this.overage(plan.id, c.videos) : { videos: 0, usd: 0 };
+    const next = sub.status === 'trialing' || sub.status === 'active' ? await this.renewalLines(this.prisma, sub, c.videos) : null;
     let nextInvoice: BillingSummary['nextInvoice'] = null;
-    if (sub.status === 'trialing' || sub.status === 'active') {
-      const nextPlan = (sub.cancelAtPeriodEnd ? 'free' : (sub.scheduledPlanId ?? sub.planId)) as PlanId;
-      const lines: InvoiceLine[] = [];
-      if ((PLANS[nextPlan].priceUsd ?? 0) > 0) lines.push(this.planLine(nextPlan, sub.periodEnd, addMonths(sub.periodEnd, 1)));
-      if (over.videos > 0 && over.usd > 0) lines.push(this.overageLine(plan.id, over.videos));
-      nextInvoice = { at: sub.periodEnd.toISOString(), totalUsd: round2(lines.reduce((s, l) => s + l.amountUsd, 0)), lines };
+    if (next) {
+      const b = await this.bill(this.prisma, ws, next.lines, Number(sub.creditBalance));
+      nextInvoice = { at: sub.periodEnd.toISOString(), totalUsd: b.total, lines: next.lines, taxLines: b.taxLines, creditApplied: b.creditApplied };
     }
+    const over = next?.over ?? { videos: 0, amount: 0 };
     void lastMonthStart;
     return {
+      currency: this.paying(sub) ? (sub.currency as Currency) : this.currencyFor(profile),
+      profile: this.profileView(profile),
       payments: this.payments.id === 'simulated' ? 'simulated' : 'live',
       provider: this.payments.id,
-      subscription: this.subView(sub),
+      subscription: this.subView(sub, coupon),
       plan,
+      plans: PLAN_IDS.map((id) => ({ ...PLANS[id] })),
       usage: {
         videos: { used: c.videos, limit: plan.videos },
         socialAccounts: { used: c.accounts, limit: plan.socialAccounts },
         clients: { used: c.clients, limit: plan.clients },
-        overageVideos: over.videos, overageUsd: over.usd,
+        overageVideos: over.videos, overageUsd: over.amount,
       },
       nextInvoice,
       spend: {
@@ -225,69 +339,189 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     if (this.payments.id === 'simulated' && !billingSimulation) throw Errors.conflict('Payments are not connected yet. Configure a payment provider to change plans.');
   }
 
-  /** Step 1: remember what is being bought (one-time, 30 min), send the browser to the provider's checkout page. */
+  /**
+   * Step 1: work out what is due now (plan, discount, GST), remember it (one-time, 30 min) and send the browser to the
+   * provider's checkout page. A purchase that costs nothing (a 100% coupon) is applied at once.
+   */
   async checkout(a: AuthContext, body: CheckoutBody): Promise<CheckoutResult> {
     this.paymentsOn();
     const sub = await this.ensure(a.workspaceId);
+    const s: CheckoutSession = { workspaceId: a.workspaceId, userId: a.userId, mode: body.mode };
     if (body.mode === 'plan') {
-      const target = PLANS[body.planId];
-      const current = PLANS[sub.planId as PlanId];
-      if (sub.status === 'active' && sub.planId === body.planId) throw Errors.conflict(`You are already on the ${target.name} plan.`);
-      if (sub.status === 'active' && (target.priceUsd ?? 0) < (current.priceUsd ?? 0)) throw Errors.conflict('Downgrades take effect at the end of the period: use "Switch at renewal" instead of checkout.');
+      this.checkPlanChoice(sub, body.planId, body.interval, body.coupon);
+      const q = await this.quote(this.prisma, sub, body.planId, body.interval, body.coupon);
+      if (q.couponRefusal) throw Errors.conflict(q.couponRefusal);
+      Object.assign(s, { planId: body.planId, interval: body.interval, quote: this.storeQuote(q) });
+      if (q.bill.total <= 0) return { url: await this.applyFree(a, s) };
     }
     const token = randomToken(24);
-    const s: CheckoutSession = { workspaceId: a.workspaceId, userId: a.userId, mode: body.mode, ...(body.mode === 'plan' ? { planId: body.planId } : {}) };
-    if (this.payments.createLink) return this.hostedCheckout(a, sub, s, token);
+    if (this.payments.createLink) return this.hostedCheckout(a, s, token);
     await this.redis.set(`cf:checkout:${token}`, JSON.stringify(s), 'EX', CHECKOUT_TTL_S);
     return { url: `/api/v1/billing/sim-checkout/${token}` };
   }
 
+  /** The rules a new plan or an upgrade must meet (checkout and the price preview). */
+  private checkPlanChoice(sub: Subscription, planId: PlanId, interval: BillingInterval, coupon?: string) {
+    const target = PLANS[planId];
+    const curPrice = this.currentPrice(sub) ?? 0;
+    const paying = sub.status === 'active' && curPrice > 0;
+    if (target.hidden && sub.planId !== planId) throw Errors.conflict(`The ${target.name} plan is no longer offered.`);
+    if (sub.status === 'active' && sub.planId === planId && sub.interval === interval) throw Errors.conflict(`You are already on the ${target.name} plan.`);
+    if (paying) {
+      if (interval !== sub.interval) throw Errors.conflict(`You are billed ${periodWord(sub.interval as BillingInterval)}. Switch the billing period at renewal from the plan list.`);
+      if ((this.catalogPrice(planId, sub.currency as Currency, interval) ?? 0) < curPrice) throw Errors.conflict('Downgrades take effect at the end of the period: use "Switch at renewal" instead of checkout.');
+      if (coupon) throw Errors.conflict('Discount codes apply to new subscriptions, not to upgrades.');
+    }
+    if (this.catalogPrice(planId, 'USD', interval) === null) throw Errors.conflict(`${target.name} is not offered with ${periodWord(interval)} billing.`);
+  }
+
+  /** POST /billing/quote: what a checkout would charge now; a refused code is explained, not an error. */
+  async quotePreview(a: AuthContext, body: QuoteBody): Promise<QuoteView> {
+    const sub = await this.ensure(a.workspaceId);
+    this.checkPlanChoice(sub, body.planId, body.interval);
+    const q = await this.quote(this.prisma, sub, body.planId, body.interval, body.coupon);
+    return {
+      currency: q.currency, lines: q.lines, subtotal: q.bill.subtotal, taxLines: q.bill.taxLines, total: q.bill.total, periodEnd: q.periodEnd.toISOString(),
+      coupon: body.coupon ? { code: body.coupon, applied: !!q.coupon && q.couponNew, reason: q.couponRefusal, summary: q.coupon && q.couponNew ? couponText(q.coupon) : null } : null,
+    };
+  }
+
   /**
-   * Razorpay: a Payment Link for exactly what is due now. "plan" = the plan (or the prorated upgrade); "card" = every
-   * unpaid invoice (pay-by-link has no stored card). The link returns to /billing/checkout/return?session=…
+   * Razorpay: a Payment Link for exactly what is due now, in the customer's currency. "plan" = the quote; "card" =
+   * every unpaid invoice (pay-by-link has no stored card). The link returns to /billing/checkout/return?session=…
    */
-  private async hostedCheckout(a: AuthContext, sub: Subscription, s: CheckoutSession, token: string): Promise<CheckoutResult> {
+  private async hostedCheckout(a: AuthContext, s: CheckoutSession, token: string): Promise<CheckoutResult> {
     const now = new Date();
     let amount: number;
+    let currency: Currency;
     let description: string;
     if (s.mode === 'plan') {
-      const q = this.quote(sub, s, now);
-      amount = q.amount;
-      description = `CreatorFlow: ${q.lines[0]?.description ?? PLANS[s.planId!].name}`;
+      amount = s.quote!.bill.total;
+      currency = s.quote!.currency;
+      description = `CreatorFlow: ${s.quote!.lines[0]?.description ?? PLANS[s.planId!].name}`;
     } else {
       const unpaid = await this.prisma.invoice.findMany({ where: { workspaceId: a.workspaceId, status: { in: ['open', 'failed'] } }, orderBy: { issuedAt: 'asc' } });
       amount = round2(unpaid.reduce((t, i) => t + Number(i.total), 0));
+      currency = (unpaid[0]?.currency as Currency | undefined) ?? 'USD';
       if (amount <= 0) throw Errors.conflict('There is nothing to pay right now.');
       description = `CreatorFlow invoice${unpaid.length === 1 ? '' : 's'} ${unpaid.map((i) => i.number).join(', ')}`;
     }
     if (amount <= 0) throw Errors.conflict('Nothing is due for this change.');
     const user = await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true, email: true } });
     const link = await this.payments.createLink!({
-      amountUsd: amount, description, reference: token,
+      amount, currency, description, reference: token,
       callbackUrl: `${webPublicUrl}/api/v1/billing/checkout/return?session=${encodeURIComponent(token)}`,
       customer: user ? { name: user.name, email: user.email } : null,
       expiresAt: new Date(now.getTime() + LINK_TTL_MS),
     });
-    const stored: CheckoutSession = { ...s, amountUsd: amount, quotedAt: now.toISOString(), linkId: link.id };
+    const stored: CheckoutSession = { ...s, amount, currency, quotedAt: now.toISOString(), linkId: link.id };
     await this.redis.set(`cf:checkout:${token}`, JSON.stringify(stored), 'PX', LINK_TTL_MS + 3_600_000);
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'billing.payment_link', targetType: 'workspace', targetId: a.workspaceId, after: { mode: s.mode, planId: s.planId ?? null, amountUsd: amount, linkId: link.id }, ip: a.ip });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'billing.payment_link', targetType: 'workspace', targetId: a.workspaceId, after: { mode: s.mode, planId: s.planId ?? null, amount, currency, linkId: link.id }, ip: a.ip });
     return { url: link.url };
   }
 
-  /** What the checkout would charge now. */
-  private quote(sub: Subscription, s: CheckoutSession, now = new Date()) {
-    if (s.mode === 'card') return { kind: null, amount: 0, lines: [] as InvoiceLine[], periodStart: sub.periodStart, periodEnd: sub.periodEnd };
-    const planId = s.planId!;
+  /**
+   * What buying `planId` costs now. A new subscription: the catalog price for the period in the buyer's currency
+   * (INR for India), minus a coupon (one entered now, or one the workspace was given). An upgrade: the price difference
+   * for the rest of the period, in the subscription's currency. GST is added for Indian buyers.
+   */
+  private async quote(db: Tx | PrismaService, sub: Subscription, planId: PlanId, interval: BillingInterval, couponCode?: string, now = new Date()): Promise<Quote> {
     const target = PLANS[planId];
-    if (sub.status === 'active' && (PLANS[sub.planId as PlanId].priceUsd ?? 0) > 0) {
+    const curPrice = this.currentPrice(sub) ?? 0;
+    let q: Omit<Quote, 'bill'>;
+    if (sub.status === 'active' && curPrice > 0) {
+      const currency = sub.currency as Currency;
+      const iv = sub.interval as BillingInterval;
+      const price = this.catalogPrice(planId, currency, iv) ?? 0;
       const cur = PLANS[sub.planId as PlanId];
       const left = Math.max(0, sub.periodEnd.getTime() - now.getTime()) / (sub.periodEnd.getTime() - sub.periodStart.getTime());
-      const amount = round2(((target.priceUsd ?? 0) - (cur.priceUsd ?? 0)) * left);
-      const line = this.planLine(planId, now, sub.periodEnd, amount, `Upgrade ${cur.name} → ${target.name}, prorated for ${Math.round(left * 100)}% of the period left (to ${shortDate(sub.periodEnd)})`);
-      return { kind: 'upgrade' as InvoiceKind, amount, lines: [line], periodStart: now, periodEnd: sub.periodEnd };
+      const amount = round2(Math.max(0, price - curPrice) * left);
+      const line = this.planLine(planId, now, sub.periodEnd, amount, iv, `Upgrade ${cur.name} → ${target.name}, prorated for ${Math.round(left * 100)}% of the period left (to ${shortDate(sub.periodEnd)})`);
+      q = {
+        kind: 'upgrade', currency, interval: iv, lines: [line], price, periodStart: now, periodEnd: sub.periodEnd,
+        coupon: null, couponNew: false, couponPeriods: null, couponRefusal: couponCode ? 'Discount codes apply to new subscriptions, not to upgrades.' : null,
+      };
+    } else {
+      const currency = this.currencyFor(await this.profileOf(sub.workspaceId, db));
+      const price = this.catalogPrice(planId, currency, interval);
+      if (price === null) throw Errors.conflict(`${target.name} is not offered with ${periodWord(interval)} billing.`);
+      const end = addMonths(now, intervalMonths(interval));
+      const lines = [this.planLine(planId, now, end, price, interval)];
+      let coupon: Coupon | null = null;
+      let couponNew = false;
+      let couponPeriods: number | null = null;
+      let refusal: string | null = null;
+      if (couponCode) {
+        const c = await db.coupon.findUnique({ where: { code: couponCode } });
+        refusal = !c ? 'This code does not exist.' : couponRefusal(c, planId, interval, now);
+        if (c && !refusal && (await db.couponRedemption.findUnique({ where: { couponId_workspaceId: { couponId: c.id, workspaceId: sub.workspaceId } } }))) refusal = 'This workspace has already used this code.';
+        if (c && !refusal) { coupon = c; couponNew = true; couponPeriods = c.durationPeriods; }
+      } else if (sub.couponId) {
+        // A coupon given by CreatorFlow before the first purchase.
+        const c = await this.couponOf(sub, db);
+        if (c && !couponMismatch(c, planId, interval)) { coupon = c; couponPeriods = sub.couponPeriodsLeft; }
+      }
+      if (coupon) {
+        const d = couponDiscount(coupon, price, currency);
+        if (d > 0) lines.push(discountLine(coupon, d, currency));
+      }
+      q = { kind: 'subscription', currency, interval, lines, price, periodStart: now, periodEnd: end, coupon, couponNew, couponPeriods, couponRefusal: refusal };
     }
-    const end = addMonths(now, 1);
-    return { kind: 'subscription' as InvoiceKind, amount: target.priceUsd ?? 0, lines: [this.planLine(planId, now, end)], periodStart: now, periodEnd: end };
+    // Account credit is in the subscription's currency: it only pays for charges in that currency.
+    const credit = sub.currency === q.currency ? Number(sub.creditBalance) : 0;
+    return { ...q, bill: await this.bill(db, sub.workspaceId, q.lines, credit) };
+  }
+  private storeQuote(q: Quote): StoredQuote {
+    const { coupon, periodStart, periodEnd, ...rest } = q;
+    return { ...rest, periodStart: periodStart.toISOString(), periodEnd: periodEnd.toISOString(), couponId: coupon?.id ?? null };
+  }
+
+  /**
+   * Records a paid checkout in one transaction: the invoice (exactly the quote) and the subscription change. A new
+   * subscription locks its price, currency, period and coupon; a code used now is redeemed once per workspace.
+   */
+  private async applyPaidQuote(tx: Tx, s: CheckoutSession, key: string, payment: { ref: string; card: Card | null; saveCard: boolean }): Promise<Invoice> {
+    const q = s.quote!;
+    const inv = await this.createInvoice(tx, {
+      workspaceId: s.workspaceId, kind: q.kind!, planId: s.planId!, periodStart: new Date(q.periodStart), periodEnd: new Date(q.periodEnd),
+      currency: q.currency, lines: q.lines, bill: q.bill, key, card: payment.card, paid: payment.ref,
+    });
+    const card = payment.saveCard && payment.card ? { pmBrand: payment.card.brand, pmLast4: payment.card.last4 } : {};
+    if (q.bill.creditApplied > 0) await tx.subscription.update({ where: { workspaceId: s.workspaceId }, data: { creditBalance: { decrement: q.bill.creditApplied } } });
+    if (q.kind === 'subscription') {
+      // A fresh paid period replaces the trial, a canceled subscription or a past-due one (its unpaid invoices are voided).
+      await tx.invoice.updateMany({ where: { workspaceId: s.workspaceId, status: { in: ['open', 'failed'] } }, data: { status: 'void' } });
+      const discounted = q.lines.some((l) => l.amountUsd < 0);
+      const coupon = discounted ? this.couponAfterUse(q.couponPeriods, q.couponId) : { couponId: q.couponId, couponPeriodsLeft: q.couponPeriods };
+      await tx.subscription.update({
+        where: { workspaceId: s.workspaceId },
+        data: {
+          planId: s.planId!, status: 'active', periodStart: new Date(q.periodStart), periodEnd: new Date(q.periodEnd), trialEndsAt: null, cancelAtPeriodEnd: false,
+          scheduledPlanId: null, scheduledInterval: null, planAlertedAt: null, price: q.price, customPrice: null, currency: q.currency, interval: q.interval,
+          ...coupon, ...card, version: { increment: 1 },
+        },
+      });
+      if (q.couponId && q.couponNew) {
+        const r = await tx.couponRedemption.createMany({ data: [{ couponId: q.couponId, workspaceId: s.workspaceId }], skipDuplicates: true });
+        if (r.count) await tx.coupon.update({ where: { id: q.couponId }, data: { redemptions: { increment: 1 } } });
+      }
+    } else {
+      await tx.subscription.update({ where: { workspaceId: s.workspaceId }, data: { planId: s.planId!, cancelAtPeriodEnd: false, scheduledPlanId: null, price: q.price, customPrice: null, ...card, version: { increment: 1 } } });
+    }
+    return inv;
+  }
+
+  /** A purchase with nothing to pay (a 100% discount): applied now, no payment page. */
+  private async applyFree(a: AuthContext, s: CheckoutSession): Promise<string> {
+    const key = `checkout:free:${randomToken(12)}`;
+    const inv = await this.prisma.$transaction(async (tx) => {
+      await this.locked(tx, a.workspaceId);
+      return this.applyPaidQuote(tx, s, key, { ref: `free_${key.slice(-12)}`, card: null, saveCard: false });
+    });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'billing.checkout', targetType: 'workspace', targetId: a.workspaceId, after: { planId: s.planId, interval: s.interval, amount: 0, invoiceId: inv.id, coupon: s.quote?.couponId ?? null }, ip: a.ip });
+    await this.alerts.resolveKey(`billing:payment:${a.workspaceId}`);
+    this.changed(a.workspaceId);
+    return `/billing?checkout=paid&invoice=${inv.id}`;
   }
 
   /** Simulation only: the stand-in for the provider's hosted checkout (test cards, Pay / Cancel). */
@@ -308,20 +542,20 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       .pay{background:var(--acc);color:#fff}.cancel{border:1px solid var(--line);color:var(--fg)}</style></head><body><main>${body}</main></body></html>`;
     if (!raw) return page('<span class="sim">Simulated checkout</span><h1>This checkout has expired</h1><p>Checkout links work once and for 30 minutes. Go back to Billing and start again.</p><div class="row"><a class="btn cancel" href="/billing">Back to Billing</a></div>');
     const s = JSON.parse(raw) as CheckoutSession;
-    const sub = await this.ensure(s.workspaceId);
     const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: s.workspaceId }, select: { name: true } });
-    const q = this.quote(sub, s);
+    const q = s.quote;
+    const money = (n: number) => fmtMoney(n, q?.currency ?? 'USD');
     const ret = (extra: string) => `/api/v1/billing/checkout/return?session=${encodeURIComponent(token)}${extra}`;
     const title = s.mode === 'card' ? 'Update your card' : `Subscribe to ${PLANS[s.planId!].name}`;
-    const rows = q.lines.map((l) => `<tr><td>${esc(l.description)}</td><td class="r">${usd(l.amountUsd)}</td></tr>`).join('');
+    const rows = [...(q?.lines ?? []).map((l) => [l.description, l.amountUsd] as const), ...(q?.bill.taxLines ?? []).map((t) => [t.label, t.amount] as const)].map(([d, n]) => `<tr><td>${esc(d)}</td><td class="r">${money(n)}</td></tr>`).join('');
     return page(`<span class="sim">Simulated checkout · no money moves</span>
       <h1>${esc(title)}</h1><p>${esc(ws.name)}</p>
-      ${s.mode === 'card' ? '<p>The new card is saved and any unpaid invoices are retried with it.</p>' : `<table>${rows}<tr class="total"><td>Due today</td><td class="r">${usd(q.amount)}</td></tr></table>`}
+      ${s.mode === 'card' ? '<p>The new card is saved and any unpaid invoices are retried with it.</p>' : `<table>${rows}<tr class="total"><td>Due today</td><td class="r">${money(q?.bill.total ?? 0)}</td></tr></table>`}
       <fieldset><legend>Test card</legend>
         <label><input type="radio" name="card" value="4242" checked onchange="sync()"> Visa •••• 4242 <span class="sim">succeeds</span></label>
         <label><input type="radio" name="card" value="0002" onchange="sync()"> Visa •••• 0002 <span class="sim">declined</span></label>
       </fieldset>
-      <div class="row"><a class="btn cancel" href="${ret('&cancel=1')}">Cancel</a><a class="btn pay" id="pay" href="${ret('&card=4242')}">${s.mode === 'card' ? 'Save card' : `Pay ${usd(q.amount)}`}</a></div>
+      <div class="row"><a class="btn cancel" href="${ret('&cancel=1')}">Cancel</a><a class="btn pay" id="pay" href="${ret('&card=4242')}">${s.mode === 'card' ? 'Save card' : `Pay ${money(q?.bill.total ?? 0)}`}</a></div>
       <script>function sync(){var c=document.querySelector('input[name=card]:checked').value;document.getElementById('pay').href=${JSON.stringify(ret('&card='))}+c}</script>`);
   }
 
@@ -347,23 +581,9 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         const paid = await this.retryUnpaid(tx, { ...sub, pmBrand: card.brand, pmLast4: card.last4 });
         return { status: 'card_saved' as const, invoiceId: paid };
       }
-      const quote = this.quote(sub, s);
-      const charge = await this.payments.charge(card, quote.amount, `checkout:${q.session}`);
+      const charge = await this.payments.charge(card, s.quote!.bill.total, `checkout:${q.session}`);
       if (!charge.ok) return { status: 'declined' as const, invoiceId: null };
-      const inv = await this.createInvoice(tx, {
-        workspaceId: a.workspaceId, kind: quote.kind!, planId: s.planId!, periodStart: quote.periodStart, periodEnd: quote.periodEnd,
-        lines: quote.lines, key: `checkout:${q.session}`, card, paid: charge.ref,
-      });
-      if (quote.kind === 'subscription') {
-        // A fresh paid period replaces the trial, a canceled subscription or a past-due one (its unpaid invoices are voided).
-        await tx.invoice.updateMany({ where: { workspaceId: a.workspaceId, status: { in: ['open', 'failed'] } }, data: { status: 'void' } });
-        await tx.subscription.update({
-          where: { workspaceId: a.workspaceId },
-          data: { planId: s.planId!, status: 'active', periodStart: quote.periodStart, periodEnd: quote.periodEnd, trialEndsAt: null, cancelAtPeriodEnd: false, scheduledPlanId: null, planAlertedAt: null, pmBrand: card.brand, pmLast4: card.last4, version: { increment: 1 } },
-        });
-      } else {
-        await tx.subscription.update({ where: { workspaceId: a.workspaceId }, data: { planId: s.planId!, cancelAtPeriodEnd: false, scheduledPlanId: null, pmBrand: card.brand, pmLast4: card.last4, version: { increment: 1 } } });
-      }
+      const inv = await this.applyPaidQuote(tx, s, `checkout:${q.session}`, { ref: charge.ref, card, saveCard: true });
       return { status: 'paid' as const, invoiceId: inv.id, before: sub.planId };
     });
 
@@ -410,10 +630,10 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     }
     const s = JSON.parse(raw) as CheckoutSession;
     if (actor.workspaceId && s.workspaceId !== actor.workspaceId) throw Errors.forbidden('This checkout belongs to another workspace.');
-    if (paidMinor !== undefined && this.payments.minorUnits && paidMinor !== this.payments.minorUnits(s.amountUsd ?? 0)) {
+    if (paidMinor !== undefined && this.payments.minorUnits && paidMinor !== this.payments.minorUnits(s.amount ?? 0)) {
       // The amount paid is not the amount quoted: never apply it silently.
-      logger.error({ token, paidMinor, expected: this.payments.minorUnits(s.amountUsd ?? 0) }, 'razorpay amount mismatch; payment not applied');
-      await this.audit.record({ workspaceId: s.workspaceId, actorKind: 'system', action: 'billing.amount_mismatch', targetType: 'workspace', targetId: s.workspaceId, after: { paymentId, paidMinor, amountUsd: s.amountUsd } });
+      logger.error({ token, paidMinor, expected: this.payments.minorUnits(s.amount ?? 0), currency: s.currency }, 'razorpay amount mismatch; payment not applied');
+      await this.audit.record({ workspaceId: s.workspaceId, actorKind: 'system', action: 'billing.amount_mismatch', targetType: 'workspace', targetId: s.workspaceId, after: { paymentId, paidMinor, amount: s.amount, currency: s.currency } });
       return { status: 'declined' as const, invoiceId: null };
     }
     const brand = this.payments.id === 'razorpay' ? 'Razorpay' : 'Card';
@@ -425,25 +645,12 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         if (sub.status === 'past_due') await tx.subscription.update({ where: { workspaceId: s.workspaceId }, data: { status: 'active', version: { increment: 1 } } });
         return { status: 'paid' as const, invoiceId: unpaid.at(-1)?.id ?? null };
       }
-      const quote = this.quote(sub, s, s.quotedAt ? new Date(s.quotedAt) : new Date());
-      const inv = await this.createInvoice(tx, {
-        workspaceId: s.workspaceId, kind: quote.kind!, planId: s.planId!, periodStart: quote.periodStart, periodEnd: quote.periodEnd,
-        lines: quote.lines, key: `checkout:${token}`, card: { brand, last4: '' }, paid: paymentId,
-      });
-      if (quote.kind === 'subscription') {
-        await tx.invoice.updateMany({ where: { workspaceId: s.workspaceId, status: { in: ['open', 'failed'] } }, data: { status: 'void' } });
-        await tx.subscription.update({
-          where: { workspaceId: s.workspaceId },
-          data: { planId: s.planId!, status: 'active', periodStart: quote.periodStart, periodEnd: quote.periodEnd, trialEndsAt: null, cancelAtPeriodEnd: false, scheduledPlanId: null, planAlertedAt: null, version: { increment: 1 } },
-        });
-      } else {
-        await tx.subscription.update({ where: { workspaceId: s.workspaceId }, data: { planId: s.planId!, cancelAtPeriodEnd: false, scheduledPlanId: null, version: { increment: 1 } } });
-      }
+      const inv = await this.applyPaidQuote(tx, s, `checkout:${token}`, { ref: paymentId, card: { brand, last4: '' }, saveCard: false });
       return { status: 'paid' as const, invoiceId: inv.id };
     });
     await this.audit.record({
       workspaceId: s.workspaceId, actorKind: actor.kind, actorId: actor.userId ?? null, action: s.mode === 'card' ? 'billing.invoices_paid' : 'billing.checkout',
-      targetType: 'workspace', targetId: s.workspaceId, after: { provider: this.payments.id, paymentId, planId: s.planId ?? null, amountUsd: s.amountUsd, invoiceId: result.invoiceId, via: actor.kind === 'system' ? 'webhook' : 'return' }, ip: actor.ip ?? null,
+      targetType: 'workspace', targetId: s.workspaceId, after: { provider: this.payments.id, paymentId, planId: s.planId ?? null, amount: s.amount, currency: s.currency, invoiceId: result.invoiceId, via: actor.kind === 'system' ? 'webhook' : 'return' }, ip: actor.ip ?? null,
     });
     await this.alerts.resolveKey(`billing:payment:${s.workspaceId}`);
     this.changed(s.workspaceId);
@@ -453,7 +660,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   /** Razorpay webhook (payment_link.paid): verified with the webhook secret over the raw body, applied once. */
   async razorpayWebhook(raw: Buffer, signature: string | undefined): Promise<{ ok: true; applied: string }> {
     if (!this.payments.verifyWebhook || !this.payments.verifyWebhook(raw, signature)) throw Errors.validation([{ path: ['signature'], message: 'Invalid webhook signature' }]);
-    const evt = JSON.parse(raw.toString('utf8')) as { event?: string; payload?: { payment_link?: { entity?: { reference_id?: string } }; payment?: { entity?: { id?: string; amount?: number } } } };
+    const evt = JSON.parse(raw.toString('utf8')) as { event?: string; payload?: { payment_link?: { entity?: { reference_id?: string } }; payment?: { entity?: { id?: string; amount?: number } }; refund?: { entity?: { id?: string; status?: string; error_description?: string } } } };
+    if (evt.event === 'refund.processed' || evt.event === 'refund.failed') return { ok: true, applied: await this.refundEvent(evt.event, evt.payload?.refund?.entity) };
     if (evt.event !== 'payment_link.paid') return { ok: true, applied: 'ignored' };
     const token = evt.payload?.payment_link?.entity?.reference_id;
     const payment = evt.payload?.payment?.entity;
@@ -479,14 +687,15 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     return last;
   }
 
-  private async createInvoice(tx: Tx, i: { workspaceId: string; kind: InvoiceKind; planId: PlanId; periodStart: Date; periodEnd: Date; lines: InvoiceLine[]; key: string; card: Card | null; paid?: string; failure?: string; note?: string }): Promise<Invoice> {
+  private async createInvoice(tx: Tx, i: { workspaceId: string; kind: InvoiceKind; planId: PlanId; periodStart: Date; periodEnd: Date; currency: Currency; lines: InvoiceLine[]; bill: Bill; key: string; card: Card | null; paid?: string; failure?: string; note?: string }): Promise<Invoice> {
     const seq = await tx.$queryRaw<{ n: bigint }[]>`SELECT nextval('invoice_number_seq') AS n`;
-    const total = round2(i.lines.reduce((s, l) => s + l.amountUsd, 0));
     const status: InvoiceStatus = i.paid ? 'paid' : i.failure ? 'failed' : 'open';
+    const json = (v: unknown) => (v === null ? Prisma.DbNull : (v as Prisma.InputJsonValue));
     return tx.invoice.create({
       data: {
         workspaceId: i.workspaceId, number: `CF-${i.periodStart.getUTCFullYear()}-${String(seq[0]!.n).padStart(5, '0')}`, kind: i.kind, status, planId: i.planId,
-        periodStart: i.periodStart, periodEnd: i.periodEnd, total, lines: i.lines as unknown as Prisma.InputJsonValue,
+        periodStart: i.periodStart, periodEnd: i.periodEnd, currency: i.currency, subtotal: i.bill.subtotal, taxTotal: i.bill.taxTotal, total: i.bill.total, creditApplied: i.bill.creditApplied,
+        taxLines: i.bill.taxLines as unknown as Prisma.InputJsonValue, buyer: json(i.bill.buyer), seller: json(i.bill.seller), lines: i.lines as unknown as Prisma.InputJsonValue,
         pmBrand: i.card?.brand ?? null, pmLast4: i.card?.last4 || null, paymentRef: i.paid ?? null, failureReason: i.failure ?? i.note ?? null,
         attempts: 1, idempotencyKey: i.key, simulated: this.payments.id === 'simulated', paidAt: i.paid ? new Date() : null,
       },
@@ -495,26 +704,36 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
 
   // ───────────────────────── plan changes without paying now ─────────────────────────
 
-  /** Downgrades wait for the end of the period; moving to Free from a trial, canceled or past-due state is immediate. */
+  /**
+   * Downgrades and billing-period switches wait for the end of the period (nothing to pay now); moving to Free from a
+   * trial, canceled or past-due state is immediate.
+   */
   async changePlan(a: AuthContext, body: ChangePlanBody): Promise<BillingSummary> {
     const target = PLANS[body.planId];
     const before = await this.prisma.$transaction(async (tx) => {
       const sub = await this.locked(tx, a.workspaceId);
-      const cur = PLANS[sub.planId as PlanId];
-      if (sub.status === 'active' && (cur.priceUsd ?? 0) > 0) {
-        if ((target.priceUsd ?? 0) > (cur.priceUsd ?? 0)) throw Errors.conflict('Upgrades are paid now: use checkout.');
-        await tx.subscription.update({ where: { workspaceId: sub.workspaceId }, data: { scheduledPlanId: body.planId === sub.planId ? null : body.planId, cancelAtPeriodEnd: false, version: { increment: 1 } } });
+      const curPrice = this.currentPrice(sub) ?? 0;
+      if (sub.status === 'active' && curPrice > 0) {
+        if (target.hidden && body.planId !== sub.planId) throw Errors.conflict(`The ${target.name} plan is no longer offered.`);
+        const currency = sub.currency as Currency;
+        const interval: BillingInterval = body.planId === 'free' ? 'month' : (body.interval ?? ((sub.scheduledInterval ?? sub.interval) as BillingInterval));
+        if (body.planId !== sub.planId && (this.catalogPrice(body.planId, currency, sub.interval as BillingInterval) ?? 0) > curPrice) throw Errors.conflict('Upgrades are paid now: use checkout.');
+        if (body.planId !== 'free' && this.catalogPrice(body.planId, currency, interval) === null) throw Errors.conflict(`${target.name} is not offered with ${periodWord(interval)} billing.`);
+        await tx.subscription.update({
+          where: { workspaceId: sub.workspaceId },
+          data: { scheduledPlanId: body.planId === sub.planId ? null : body.planId, scheduledInterval: interval === sub.interval ? null : interval, cancelAtPeriodEnd: false, version: { increment: 1 } },
+        });
         return sub;
       }
       if (body.planId !== 'free') throw Errors.conflict(`${target.name} is a paid plan: use checkout.`);
       if (sub.planId === 'free' && sub.status === 'active') throw Errors.conflict('You are already on the Free plan.');
       const now = new Date();
       await tx.invoice.updateMany({ where: { workspaceId: sub.workspaceId, status: { in: ['open', 'failed'] } }, data: { status: 'void' } });
-      await tx.subscription.update({ where: { workspaceId: sub.workspaceId }, data: { planId: 'free', status: 'active', periodStart: now, periodEnd: addMonths(now, 1), trialEndsAt: null, cancelAtPeriodEnd: false, scheduledPlanId: null, planAlertedAt: null, version: { increment: 1 } } });
+      await tx.subscription.update({ where: { workspaceId: sub.workspaceId }, data: { planId: 'free', status: 'active', periodStart: now, periodEnd: addMonths(now, 1), trialEndsAt: null, cancelAtPeriodEnd: false, scheduledPlanId: null, scheduledInterval: null, planAlertedAt: null, price: 0, customPrice: null, interval: 'month', version: { increment: 1 } } });
       return sub;
     });
     await this.alerts.resolveKey(`billing:payment:${a.workspaceId}`);
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'billing.plan_change', targetType: 'workspace', targetId: a.workspaceId, before: { planId: before.planId, status: before.status }, after: body, ip: a.ip });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'billing.plan_change', targetType: 'workspace', targetId: a.workspaceId, before: { planId: before.planId, status: before.status, interval: before.interval }, after: body, ip: a.ip });
     this.changed(a.workspaceId);
     return this.summary(a);
   }
@@ -525,11 +744,11 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       const sub = await this.locked(tx, a.workspaceId);
       if (sub.status === 'trialing') {
         const now = new Date();
-        await tx.subscription.update({ where: { workspaceId: sub.workspaceId }, data: { planId: 'free', status: 'active', periodStart: now, periodEnd: addMonths(now, 1), trialEndsAt: null, scheduledPlanId: null, version: { increment: 1 } } });
+        await tx.subscription.update({ where: { workspaceId: sub.workspaceId }, data: { planId: 'free', status: 'active', periodStart: now, periodEnd: addMonths(now, 1), trialEndsAt: null, scheduledPlanId: null, scheduledInterval: null, price: 0, customPrice: null, interval: 'month', version: { increment: 1 } } });
         return;
       }
       if (sub.status !== 'active' || sub.planId === 'free') throw Errors.conflict('There is no paid subscription to cancel.');
-      await tx.subscription.update({ where: { workspaceId: sub.workspaceId }, data: { cancelAtPeriodEnd: true, scheduledPlanId: null, version: { increment: 1 } } });
+      await tx.subscription.update({ where: { workspaceId: sub.workspaceId }, data: { cancelAtPeriodEnd: true, scheduledPlanId: null, scheduledInterval: null, version: { increment: 1 } } });
     });
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'billing.cancel', targetType: 'workspace', targetId: a.workspaceId, ip: a.ip });
     this.changed(a.workspaceId);
@@ -560,31 +779,33 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         const outcome = await this.prisma.$transaction(async (tx) => {
           const sub = await this.locked(tx, ws);
           if (sub.periodEnd > now || !['trialing', 'active'].includes(sub.status)) return null;
-          const ending = sub.planId as PlanId;
-          const over = sub.status === 'active' ? this.overage(ending, await this.videos(ws, sub.periodStart, sub.periodEnd, tx)) : { videos: 0, usd: 0 };
-          const nextPlan = (sub.cancelAtPeriodEnd ? 'free' : (sub.scheduledPlanId ?? sub.planId)) as PlanId;
-          const start = sub.periodEnd;
-          const end = addMonths(start, 1);
-          const lines: InvoiceLine[] = [];
-          if ((PLANS[nextPlan].priceUsd ?? 0) > 0) lines.push(this.planLine(nextPlan, start, end));
-          if (over.usd > 0) lines.push(this.overageLine(ending, over.videos));
+          const r = await this.renewalLines(tx, sub, sub.status === 'active' ? await this.videos(ws, sub.periodStart, sub.periodEnd, tx) : 0);
+          const { nextPlan, nextInterval, start, end, price, lines } = r;
           let status: SubscriptionStatus = 'active';
           let failed: string | null = null;
           let pending = false;
+          let creditUsed = 0;
           if (lines.length) {
             const key = `renewal:${ws}:${start.toISOString()}`;
             const exists = await tx.invoice.findUnique({ where: { idempotencyKey: key } });
             if (!exists) {
-              const total = round2(lines.reduce((s, l) => s + l.amountUsd, 0));
-              const r = await this.payments.charge(this.card(sub), total, key);
+              const bill = await this.bill(tx, ws, lines, Number(sub.creditBalance));
+              creditUsed = bill.creditApplied;
+              const res = await this.payments.charge(this.card(sub), bill.total, key);
               // Pay-by-link providers answer "pending": the invoice stays open (not failed) until it is paid by link.
-              await this.createInvoice(tx, { workspaceId: ws, kind: 'renewal', planId: nextPlan, periodStart: start, periodEnd: end, lines, key, card: this.card(sub), ...(r.ok ? { paid: r.ref } : r.pending ? { note: r.reason } : { failure: r.reason }) });
-              if (!r.ok) { status = 'past_due'; failed = r.reason; pending = !!r.pending; }
+              await this.createInvoice(tx, { workspaceId: ws, kind: 'renewal', planId: nextPlan, periodStart: start, periodEnd: end, currency: sub.currency as Currency, lines, bill, key, card: this.card(sub), ...(res.ok ? { paid: res.ref } : res.pending ? { note: res.reason } : { failure: res.reason }) });
+              if (!res.ok) { status = 'past_due'; failed = res.reason; pending = !!res.pending; }
             } else if (exists.status !== 'paid') { status = 'past_due'; failed = exists.failureReason; pending = exists.status === 'open'; }
           }
+          const coupon = r.couponUsed ? this.couponAfterUse(sub.couponPeriodsLeft, sub.couponId) : { couponId: sub.couponId, couponPeriodsLeft: sub.couponPeriodsLeft };
+          const samePlan = nextPlan === sub.planId && nextInterval === sub.interval;
           await tx.subscription.update({
             where: { workspaceId: ws },
-            data: { planId: nextPlan, status, periodStart: start, periodEnd: end, trialEndsAt: null, cancelAtPeriodEnd: false, scheduledPlanId: null, planAlertedAt: null, version: { increment: 1 } },
+            data: {
+              planId: nextPlan, status, periodStart: start, periodEnd: end, trialEndsAt: null, cancelAtPeriodEnd: false, scheduledPlanId: null, scheduledInterval: null,
+              planAlertedAt: null, price, customPrice: samePlan ? sub.customPrice : null, interval: nextInterval, ...coupon,
+              ...(creditUsed > 0 ? { creditBalance: { decrement: creditUsed } } : {}), version: { increment: 1 },
+            },
           });
           return { failed, pending, wasTrial: sub.status === 'trialing', plan: nextPlan };
         });
@@ -622,18 +843,33 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       await this.alerts.raise({
         workspaceId: s.workspaceId, kind: 'plan_limit', dedupeKey: `billing:plan:${s.workspaceId}`, link: '/billing',
         title: used >= limit ? 'Plan videos used up' : 'Plan videos 80% used',
-        message: `${used} of ${limit} videos used this period on the ${p.name} plan.${p.overageUsd ? ` Extra videos are billed at ${usd(p.overageUsd)} each at renewal.` : ' Upgrade for more videos.'}`,
+        message: `${used} of ${limit} videos used this period on the ${p.name} plan.${planOverage(p, s.currency as Currency) ? ` Extra videos are billed at ${fmtMoney(planOverage(p, s.currency as Currency)!, s.currency as Currency)} each at renewal.` : ' Upgrade for more videos.'}`,
       });
     }
   }
 
   // ───────────────────────── invoices ─────────────────────────
 
-  private invoiceView(i: Invoice, workspaceName: string): InvoiceView {
+  creditNoteView(c: CreditNote, invoiceNumber: string): CreditNoteView {
+    return {
+      id: c.id, number: c.number, kind: c.kind as 'refund' | 'credit', currency: c.currency as Currency, invoiceId: c.invoiceId, invoiceNumber,
+      subtotal: Number(c.subtotal), taxTotal: Number(c.taxTotal), taxLines: c.taxLines as unknown as TaxLine[], total: Number(c.total), reason: c.reason, createdAt: c.createdAt.toISOString(),
+      refundMethod: (c.refundMethod as 'provider' | 'manual' | null) ?? null, refundStatus: (c.refundStatus as CreditNoteView['refundStatus']) ?? null,
+      providerRefundId: c.providerRefundId, refundError: c.refundError, refundedAt: c.refundedAt?.toISOString() ?? null,
+    };
+  }
+  /** Whether an invoice was paid through the payment provider, so a refund can go back through it. */
+  providerRefundable(i: Pick<Invoice, 'status' | 'paymentRef'>) {
+    return (i.status === 'paid' || i.status === 'refunded') && this.payments.canRefund(i.paymentRef);
+  }
+
+  private invoiceView(i: Invoice & { creditNotes?: CreditNote[] }, workspaceName: string): InvoiceView {
     return {
       id: i.id, number: i.number, kind: i.kind as InvoiceKind, status: i.status as InvoiceStatus, planId: i.planId as PlanId,
       periodStart: i.periodStart.toISOString(), periodEnd: i.periodEnd.toISOString(), issuedAt: i.issuedAt.toISOString(), paidAt: i.paidAt?.toISOString() ?? null,
-      totalUsd: Number(i.total), lines: i.lines as unknown as InvoiceLine[], paymentMethod: i.pmLast4 ? { brand: i.pmBrand ?? 'Card', last4: i.pmLast4 } : null,
+      totalUsd: Number(i.total), currency: i.currency as Currency, subtotal: Number(i.subtotal), taxTotal: Number(i.taxTotal), taxLines: i.taxLines as unknown as TaxLine[],
+      buyer: (i.buyer as unknown as InvoiceParty | null) ?? null, seller: (i.seller as unknown as InvoiceParty | null) ?? null, lines: i.lines as unknown as InvoiceLine[],
+      creditApplied: Number(i.creditApplied), refundedTotal: Number(i.refundedTotal), creditNotes: (i.creditNotes ?? []).map((c) => this.creditNoteView(c, i.number)), paymentMethod: i.pmLast4 ? { brand: i.pmBrand ?? 'Card', last4: i.pmLast4 } : null,
       failureReason: i.failureReason, attempts: i.attempts, simulated: i.simulated, workspaceName,
     };
   }
@@ -641,13 +877,13 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   async invoices(a: AuthContext): Promise<{ items: InvoiceView[] }> {
     const [ws, rows] = await Promise.all([
       this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId }, select: { name: true } }),
-      this.prisma.invoice.findMany({ where: { workspaceId: a.workspaceId }, orderBy: { issuedAt: 'desc' }, take: 60 }),
+      this.prisma.invoice.findMany({ where: { workspaceId: a.workspaceId }, orderBy: { issuedAt: 'desc' }, take: 60, include: { creditNotes: { orderBy: { createdAt: 'asc' } } } }),
     ]);
     return { items: rows.map((r) => this.invoiceView(r, ws.name)) };
   }
 
   async invoice(a: AuthContext, id: string): Promise<InvoiceView> {
-    const r = await this.prisma.invoice.findFirst({ where: { id, workspaceId: a.workspaceId }, include: { workspace: { select: { name: true } } } });
+    const r = await this.prisma.invoice.findFirst({ where: { id, workspaceId: a.workspaceId }, include: { workspace: { select: { name: true } }, creditNotes: { orderBy: { createdAt: 'asc' } } } });
     if (!r) throw Errors.notFound('Invoice');
     return this.invoiceView(r, r.workspace.name);
   }
@@ -725,7 +961,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
         (SELECT count(*) FROM clients WHERE workspace_id = ${workspaceId}::uuid AND archived_at IS NULL)::int AS clients,
         (SELECT count(*) FROM workspace_members WHERE workspace_id = ${workspaceId}::uuid AND deactivated_at IS NULL)::int AS seats`;
     const c = r[0]!;
-    return { subscription: this.subView(sub), plan: PLANS[sub.planId as PlanId], videos: c.videos, socialAccounts: c.accounts, clients: c.clients, seats: c.seats };
+    return { subscription: this.subView(sub, await this.couponOf(sub)), plan: PLANS[sub.planId as PlanId], videos: c.videos, socialAccounts: c.accounts, clients: c.clients, seats: c.seats };
   }
 
   /**
@@ -747,6 +983,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
           trialEndsAt: status === 'trialing' ? trialEnd : null,
           ...(status === 'trialing' && trialEnd ? { periodEnd: trialEnd } : {}),
           ...(fresh && status === 'active' ? { periodStart: now, periodEnd: addMonths(now, 1) } : {}),
+          ...(fresh ? { price: null, customPrice: null, scheduledInterval: null } : {}),
           scheduledPlanId: null, cancelAtPeriodEnd: false, planAlertedAt: null, version: { increment: 1 },
         },
       });
@@ -757,5 +994,219 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     await this.audit.record({ workspaceId, actorKind: 'platform', actorId: actor.userId, action: 'platform.plan_set', targetType: 'workspace', targetId: workspaceId, before: { planId: before.planId, status: before.status, trialEndsAt: before.trialEndsAt }, after: body, ip: actor.ip });
     this.changed(workspaceId);
     return this.usageFor(workspaceId);
+  }
+
+  /** Admin Panel: a negotiated price per period for this workspace's plan, in its currency (null = the catalog price). Applies from the next charge. */
+  async adminSetCustomPrice(workspaceId: string, price: number | null, actor: { userId: string; ip: string | null }) {
+    const sub = await this.ensure(workspaceId);
+    const value = price === null ? null : round2(price);
+    await this.prisma.subscription.update({ where: { workspaceId }, data: { customPrice: value, version: { increment: 1 } } });
+    await this.audit.record({
+      workspaceId, actorKind: 'platform', actorId: actor.userId, action: 'platform.custom_price', targetType: 'workspace', targetId: workspaceId,
+      before: { planId: sub.planId, currency: sub.currency, customPrice: sub.customPrice === null ? null : Number(sub.customPrice) }, after: { planId: sub.planId, currency: sub.currency, customPrice: value }, ip: actor.ip,
+    });
+    this.changed(workspaceId);
+  }
+
+  /** Admin Panel: give a workspace a coupon. It discounts its next plan charges (first checkout or renewals). */
+  async adminApplyCoupon(workspaceId: string, code: string, actor: { userId: string; ip: string | null }) {
+    const c = await this.prisma.$transaction(async (tx) => {
+      const sub = await this.locked(tx, workspaceId);
+      const coupon = await tx.coupon.findUnique({ where: { code } });
+      if (!coupon) throw Errors.notFound('Coupon');
+      // A workspace not yet paying for a plan may get any code; one on a plan must get a code that covers it.
+      const onPlan = sub.status === 'active' && sub.planId !== 'free';
+      const refusal = onPlan ? couponRefusal(coupon, sub.planId as PlanId, sub.interval as BillingInterval) : couponRefusal({ ...coupon, planIds: [], intervals: [] }, 'starter', 'month');
+      if (refusal) throw Errors.conflict(refusal);
+      const r = await tx.couponRedemption.createMany({ data: [{ couponId: coupon.id, workspaceId }], skipDuplicates: true });
+      if (!r.count) throw Errors.conflict('This workspace has already used this code.');
+      await tx.coupon.update({ where: { id: coupon.id }, data: { redemptions: { increment: 1 } } });
+      await tx.subscription.update({ where: { workspaceId }, data: { couponId: coupon.id, couponPeriodsLeft: coupon.durationPeriods, version: { increment: 1 } } });
+      return coupon;
+    });
+    await this.audit.record({ workspaceId, actorKind: 'platform', actorId: actor.userId, action: 'platform.coupon_apply', targetType: 'coupon', targetId: c.id, after: { code: c.code, summary: couponText(c) }, ip: actor.ip });
+    this.changed(workspaceId);
+  }
+
+  /** Admin Panel: take a coupon off a workspace (future charges are full price; the redemption stays used). */
+  async adminRemoveCoupon(workspaceId: string, actor: { userId: string; ip: string | null }) {
+    const sub = await this.ensure(workspaceId);
+    if (!sub.couponId) throw Errors.conflict('This workspace has no coupon.');
+    await this.prisma.subscription.update({ where: { workspaceId }, data: { couponId: null, couponPeriodsLeft: null, version: { increment: 1 } } });
+    await this.audit.record({ workspaceId, actorKind: 'platform', actorId: actor.userId, action: 'platform.coupon_remove', targetType: 'coupon', targetId: sub.couponId, ip: actor.ip });
+    this.changed(workspaceId);
+  }
+
+  // ───────────────────────── invoice actions (Admin Panel, Phase 3) ─────────────────────────
+
+  /** After an invoice is settled by hand: a past-due subscription with nothing left unpaid is active again. */
+  private async settle(tx: Tx, workspaceId: string) {
+    const sub = await this.locked(tx, workspaceId);
+    const unpaid = await tx.invoice.count({ where: { workspaceId, status: { in: ['open', 'failed'] } } });
+    if (!unpaid && sub.status === 'past_due') await tx.subscription.update({ where: { workspaceId }, data: { status: 'active', version: { increment: 1 } } });
+    return !unpaid;
+  }
+  private async unpaidInvoice(id: string) {
+    const inv = await this.prisma.invoice.findUnique({ where: { id } });
+    if (!inv) throw Errors.notFound('Invoice');
+    if (inv.status !== 'open' && inv.status !== 'failed') throw Errors.conflict(`Invoice ${inv.number} is ${inv.status}: only open or failed invoices can be changed this way.`);
+    return inv;
+  }
+
+  /** The customer paid outside the app (bank transfer, cheque): the invoice is paid, with the reference kept. */
+  async adminMarkPaid(id: string, reference: string, actor: { userId: string; ip: string | null }) {
+    const inv = await this.unpaidInvoice(id);
+    const cleared = await this.prisma.$transaction(async (tx) => {
+      await tx.invoice.update({ where: { id }, data: { status: 'paid', paidAt: new Date(), paymentRef: `manual: ${reference}`.slice(0, 200), staffNote: reference, failureReason: null, pmBrand: 'Bank transfer', pmLast4: null } });
+      return this.settle(tx, inv.workspaceId);
+    });
+    if (cleared) await this.alerts.resolveKey(`billing:payment:${inv.workspaceId}`);
+    await this.audit.record({ workspaceId: inv.workspaceId, actorKind: 'platform', actorId: actor.userId, action: 'platform.invoice_mark_paid', targetType: 'invoice', targetId: id, before: { status: inv.status }, after: { status: 'paid', reference, amount: Number(inv.total), currency: inv.currency }, ip: actor.ip });
+    this.changed(inv.workspaceId);
+  }
+
+  /** Cancel an unpaid invoice (it is not due any more). */
+  async adminVoid(id: string, reason: string, actor: { userId: string; ip: string | null }) {
+    const inv = await this.unpaidInvoice(id);
+    const cleared = await this.prisma.$transaction(async (tx) => {
+      await tx.invoice.update({ where: { id }, data: { status: 'void', staffNote: reason } });
+      // Account credit used on it goes back to the customer.
+      if (Number(inv.creditApplied) > 0) await tx.subscription.update({ where: { workspaceId: inv.workspaceId }, data: { creditBalance: { increment: Number(inv.creditApplied) } } });
+      return this.settle(tx, inv.workspaceId);
+    });
+    if (cleared) await this.alerts.resolveKey(`billing:payment:${inv.workspaceId}`);
+    await this.audit.record({ workspaceId: inv.workspaceId, actorKind: 'platform', actorId: actor.userId, action: 'platform.invoice_void', targetType: 'invoice', targetId: id, before: { status: inv.status }, after: { status: 'void', reason }, ip: actor.ip });
+    this.changed(inv.workspaceId);
+  }
+
+  /**
+   * A credit note against a paid invoice: a refund or account credit (used up by the next charges, same currency). The
+   * GST share follows the invoice; a full refund marks the invoice refunded.
+   * A refund goes back through the payment provider (Razorpay) when the invoice was paid through it: the credit note is
+   * recorded first as "requested" (so two clicks can never refund more than was paid), then the provider is called; if
+   * it refuses, the note is marked failed and the amount goes back on the invoice. Razorpay settles in days: the final
+   * state comes from the refund.processed / refund.failed webhook. A "manual" refund only records money returned by bank.
+   */
+  async adminCreditNote(id: string, b: CreditNoteBody, actor: { userId: string; ip: string | null }): Promise<CreditNoteView> {
+    const found = await this.prisma.invoice.findUnique({ where: { id } });
+    if (!found) throw Errors.notFound('Invoice');
+    const viaProvider = b.kind === 'refund' && (b.method ?? (this.payments.canRefund(found.paymentRef) ? 'provider' : 'manual')) === 'provider';
+    if (viaProvider && !this.payments.canRefund(found.paymentRef)) {
+      throw Errors.conflict(`Invoice ${found.number} was not paid through ${this.payments.id === 'razorpay' ? 'Razorpay' : 'the payment provider'} (${found.pmBrand ?? 'unknown method'}). Return the money by bank and record it as a manual refund.`);
+    }
+    const note = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM invoices WHERE id = ${id}::uuid FOR UPDATE`;
+      const inv = await tx.invoice.findUnique({ where: { id } });
+      if (!inv) throw Errors.notFound('Invoice');
+      if (inv.status !== 'paid') throw Errors.conflict(`Invoice ${inv.number} is ${inv.status}: only paid invoices can be refunded or credited.`);
+      const left = round2(Number(inv.total) - Number(inv.refundedTotal));
+      const amount = round2(b.amount);
+      if (amount > left) throw Errors.validation([{ path: ['amount'], message: `At most ${fmtMoney(left, inv.currency as Currency)} is left on this invoice.` }]);
+      const sub = await this.locked(tx, inv.workspaceId);
+      if (b.kind === 'credit' && sub.currency !== inv.currency) throw Errors.conflict(`The account is billed in ${sub.currency} now; credit in ${inv.currency} cannot be used. Refund it instead.`);
+      const split = creditSplit(amount, { subtotal: Number(inv.subtotal), taxTotal: Number(inv.taxTotal), taxLines: inv.taxLines as unknown as TaxLine[] });
+      const seq = await tx.$queryRaw<{ n: bigint }[]>`SELECT nextval('credit_note_number_seq') AS n`;
+      const cn = await tx.creditNote.create({
+        data: {
+          workspaceId: inv.workspaceId, invoiceId: id, number: `CN-${new Date().getUTCFullYear()}-${String(seq[0]!.n).padStart(5, '0')}`, kind: b.kind, currency: inv.currency,
+          subtotal: split.subtotal, taxTotal: split.taxTotal, taxLines: split.taxLines as unknown as Prisma.InputJsonValue, total: amount, reason: b.reason, createdBy: actor.userId,
+          ...(b.kind === 'refund' ? (viaProvider ? { refundMethod: 'provider', refundStatus: 'requested' } : { refundMethod: 'manual', refundStatus: 'processed', refundedAt: new Date() }) : {}),
+        },
+      });
+      const refunded = round2(Number(inv.refundedTotal) + amount);
+      await tx.invoice.update({ where: { id }, data: { refundedTotal: refunded, ...(refunded >= Number(inv.total) ? { status: 'refunded' } : {}) } });
+      if (b.kind === 'credit') await tx.subscription.update({ where: { workspaceId: inv.workspaceId }, data: { creditBalance: { increment: amount }, version: { increment: 1 } } });
+      return { cn, inv };
+    });
+    let cn = note.cn;
+    if (viaProvider) {
+      const r = await this.payments.refund({ paymentRef: note.inv.paymentRef!, amount: Number(cn.total), currency: cn.currency as Currency, receipt: cn.number, notes: { invoice: note.inv.number, creditNote: cn.number } });
+      if (r.ok) {
+        cn = await this.prisma.creditNote.update({ where: { id: cn.id }, data: { providerRefundId: r.id, refundStatus: r.status, ...(r.status === 'processed' ? { refundedAt: new Date() } : {}) } });
+      } else {
+        cn = await this.failRefund(cn.id, r.reason);
+        await this.audit.record({ workspaceId: note.inv.workspaceId, actorKind: 'platform', actorId: actor.userId, action: 'platform.refund_failed', targetType: 'invoice', targetId: id, after: { creditNote: cn.number, amount: b.amount, reason: r.reason }, ip: actor.ip });
+        this.changed(note.inv.workspaceId);
+        throw Errors.conflict(`${r.reason} Credit note ${cn.number} is marked failed and the invoice is unchanged.`);
+      }
+    }
+    await this.audit.record({ workspaceId: note.inv.workspaceId, actorKind: 'platform', actorId: actor.userId, action: `platform.credit_note_${b.kind}`, targetType: 'invoice', targetId: id, after: { creditNote: cn.number, amount: b.amount, currency: note.inv.currency, reason: b.reason, method: cn.refundMethod, providerRefundId: cn.providerRefundId, status: cn.refundStatus }, ip: actor.ip });
+    this.changed(note.inv.workspaceId);
+    return this.creditNoteView(cn, note.inv.number);
+  }
+
+  /** A refund that did not go back: the credit note is marked failed and its amount returns to the invoice. Once only. */
+  private async failRefund(creditNoteId: string, reason: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 FROM credit_notes WHERE id = ${creditNoteId}::uuid FOR UPDATE`;
+      const cn = await tx.creditNote.findUniqueOrThrow({ where: { id: creditNoteId } });
+      if (cn.refundStatus === 'failed') return cn;
+      const inv = await tx.invoice.findUniqueOrThrow({ where: { id: cn.invoiceId } });
+      const refunded = round2(Math.max(0, Number(inv.refundedTotal) - Number(cn.total)));
+      await tx.invoice.update({ where: { id: inv.id }, data: { refundedTotal: refunded, ...(inv.status === 'refunded' && refunded < Number(inv.total) ? { status: 'paid' } : {}) } });
+      return tx.creditNote.update({ where: { id: creditNoteId }, data: { refundStatus: 'failed', refundError: reason.slice(0, 500) } });
+    });
+  }
+
+  /** Razorpay refund webhooks: refund.processed settles the credit note; refund.failed reverses it and alerts staff. */
+  private async refundEvent(event: string, refund: { id?: string; status?: string; error_description?: string } | undefined): Promise<string> {
+    if (!refund?.id) return 'ignored';
+    const cn = await this.prisma.creditNote.findUnique({ where: { providerRefundId: refund.id }, include: { invoice: { select: { number: true } } } });
+    if (!cn) return 'ignored';
+    if (event === 'refund.processed') {
+      if (cn.refundStatus !== 'processed') await this.prisma.creditNote.update({ where: { id: cn.id }, data: { refundStatus: 'processed', refundedAt: new Date(), refundError: null } });
+      this.changed(cn.workspaceId);
+      return 'processed';
+    }
+    if (cn.refundStatus === 'failed') return 'failed';
+    const reason = refund.error_description || 'Razorpay could not complete the refund.';
+    await this.failRefund(cn.id, reason);
+    await this.alerts.raise({
+      workspaceId: null, kind: 'refund_failed', dedupeKey: `billing:refund:${cn.id}`, link: `/admin/workspaces/${cn.workspaceId}`,
+      title: `Refund failed: ${cn.number}`, message: `The refund of ${fmtMoney(Number(cn.total), cn.currency as Currency)} on invoice ${cn.invoice.number} failed: ${reason} The invoice shows the amount as not refunded again; refund it another way.`,
+    });
+    await this.audit.record({ workspaceId: cn.workspaceId, actorKind: 'system', action: 'billing.refund_failed', targetType: 'invoice', targetId: cn.invoiceId, after: { creditNote: cn.number, providerRefundId: refund.id, reason } });
+    this.changed(cn.workspaceId);
+    return 'failed';
+  }
+
+  /** Goodwill credit (positive) or a correction (negative) on the account, without an invoice. Never below zero. */
+  async adminAccountCredit(workspaceId: string, amount: number, reason: string, actor: { userId: string; ip: string | null }) {
+    const r = await this.prisma.$transaction(async (tx) => {
+      const sub = await this.locked(tx, workspaceId);
+      const next = round2(Number(sub.creditBalance) + amount);
+      if (next < 0) throw Errors.validation([{ path: ['amount'], message: `The balance is ${fmtMoney(Number(sub.creditBalance), sub.currency as Currency)}; it cannot go below zero.` }]);
+      await tx.subscription.update({ where: { workspaceId }, data: { creditBalance: next, version: { increment: 1 } } });
+      return { before: Number(sub.creditBalance), after: next, currency: sub.currency };
+    });
+    await this.audit.record({ workspaceId, actorKind: 'platform', actorId: actor.userId, action: 'platform.account_credit', targetType: 'workspace', targetId: workspaceId, before: { creditBalance: r.before, currency: r.currency }, after: { creditBalance: r.after, amount, reason }, ip: actor.ip });
+    this.changed(workspaceId);
+    return r;
+  }
+
+  // ───────────────────────── billing profile (who invoices are made out to) ─────────────────────────
+
+  async profile(a: AuthContext): Promise<BillingProfileView | null> {
+    return this.profileView(await this.profileOf(a.workspaceId));
+  }
+
+  /**
+   * Saves the billing profile. India → billed in INR with GST from the next purchase; elsewhere → USD. While a paid plan
+   * runs its currency cannot change (the next invoices must match what was bought).
+   */
+  async saveProfile(a: AuthContext, body: BillingProfileBody): Promise<BillingSummary> {
+    const next = this.currencyFor(body);
+    await this.prisma.$transaction(async (tx) => {
+      const sub = await this.locked(tx, a.workspaceId);
+      if (this.paying(sub) && sub.currency !== next) {
+        throw Errors.conflict(`Your plan is billed in ${sub.currency}. To be billed in ${next}, cancel and choose a plan again after the period ends, or contact support.`);
+      }
+      const data = { legalName: body.legalName, country: body.country, state: body.country === 'IN' ? body.state ?? null : null, gstin: body.country === 'IN' ? body.gstin || null : null, address: body.address ?? null, postalCode: body.postalCode ?? null, email: body.email ?? null, updatedBy: a.userId };
+      await tx.billingProfile.upsert({ where: { workspaceId: a.workspaceId }, create: { workspaceId: a.workspaceId, ...data }, update: data });
+      if (!this.paying(sub) && sub.currency !== next) await tx.subscription.update({ where: { workspaceId: a.workspaceId }, data: { currency: next, price: null, customPrice: null, version: { increment: 1 } } });
+    });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'billing.profile_update', targetType: 'workspace', targetId: a.workspaceId, after: { country: body.country, state: body.state ?? null, gstin: body.gstin ?? null, currency: next }, ip: a.ip });
+    this.changed(a.workspaceId);
+    return this.summary(a);
   }
 }

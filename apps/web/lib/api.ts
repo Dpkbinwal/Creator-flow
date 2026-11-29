@@ -178,9 +178,9 @@ export interface AuditEntry {
 // Plans, subscription, invoices and client cost statements live in @cf/shared (packages/shared/src/billing.ts).
 export type {
   BillingSummary, CheckoutResult, ClientStatementRow, ClientStatementsView, InvoiceLine, InvoiceStatus, InvoiceView, LimitUsage,
-  PlanDef, PlanId, SubscriptionStatus, SubscriptionView, EffectiveLimits, LimitsView, LimitResource,
+  AdminPlanRow, AdminPlansView, BillingInterval, BillingProfileBody, BillingProfileView, CouponView, Currency, InvoiceParty, PlanDef, PlanId, QuoteView, SubscriptionStatus, TaxLine, SubscriptionView, EffectiveLimits, LimitsView, LimitResource,
 } from '@cf/shared';
-export { PLAN_IDS, PLANS, SELF_SERVE_PLANS, TRIAL_DAYS } from '@cf/shared';
+export { couponSummary, fmtMoney, IN_STATE_NAME, IN_STATES, PLAN_IDS, planPrice, PLANS, SELF_SERVE_PLANS, TRIAL_DAYS } from '@cf/shared';
 
 // ---------- GA: launch readiness, UAT, data deletion ----------
 export type {

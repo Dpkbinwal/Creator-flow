@@ -2,3 +2,4 @@
 // so auth / workspace / publishing / orchestration can import it without a circular require at start-up.
 export { EntitlementsModule } from '../entitlements.module';
 export { EntitlementsService, type AssertOptions } from '../internal/entitlements.service';
+export { PlanCatalogService } from '../internal/plan-catalog.service';

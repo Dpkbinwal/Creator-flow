@@ -135,7 +135,7 @@ describe('lifecycle emails', () => {
     const t = await tenant();
     await prisma.subscription.create({ data: { workspaceId: t.workspaceId, planId: 'starter', status: 'past_due', periodStart: new Date(), periodEnd: new Date(Date.now() + 30 * DAY) } });
     const issued = new Date();
-    await prisma.invoice.create({ data: { workspaceId: t.workspaceId, number: `T-${randomUUID().slice(0, 8)}`, kind: 'renewal', status: 'failed', planId: 'starter', periodStart: issued, periodEnd: new Date(issued.getTime() + 30 * DAY), total: 29, idempotencyKey: randomUUID(), issuedAt: issued, failureReason: 'Card declined (simulated test card •••• 0002).' } });
+    await prisma.invoice.create({ data: { workspaceId: t.workspaceId, number: `T-${randomUUID().slice(0, 8)}`, kind: 'renewal', status: 'failed', planId: 'starter', periodStart: issued, periodEnd: new Date(issued.getTime() + 30 * DAY), subtotal: 29, total: 29, idempotencyKey: randomUUID(), issuedAt: issued, failureReason: 'Card declined (simulated test card •••• 0002).' } });
     const at = (d: number) => new Date(issued.getTime() + d * DAY + 60_000);
     await lifecycle.tick(at(0));
     await lifecycle.tick(at(1));
