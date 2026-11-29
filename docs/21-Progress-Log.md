@@ -158,7 +158,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ## 3. Blockers / open questions
 | Date | Item | Owner | Status |
 |---|---|---|---|
-| 2026-11-27 | Docker Compose publishes Postgres, Redis (no password) and RustFS on 0.0.0.0 with default credentials. Fix: bind to `127.0.0.1` and set a Redis password, which means recreating the shared containers (data volumes stay) | Owner | Open: needs a go-ahead, must be done before hosting (NFR-SEC-08) |
+| 2026-11-27 | (2026-11-29: config done, apply with `docker compose up -d`) Docker Compose publishes Postgres, Redis (no password) and RustFS on 0.0.0.0 with default credentials. Fix: bind to `127.0.0.1` and set a Redis password, which means recreating the shared containers (data volumes stay) | Owner | Open: needs a go-ahead, must be done before hosting (NFR-SEC-08) |
 | 2026-11-27 | Real keys for Beta: AI providers, YouTube/Meta app credentials (and app review), Resend, Telegram bot, Cloudflare R2 | Owner | Open |
 | 2026-11-27 | Beta needs 2 pilot clients and UAT | Owner | Open |
 | 2026-11-26 | Anthropic API account has **no credits** ("credit balance is too low"); blocks the Claude part of S2 and S3 | Owner | ⛔ Open: add ~$5 in Console → Billing |
@@ -831,3 +831,30 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 - **Backend:** `GatewayService.estimate()` lines with `providerId: null` now carry a `reason` (each skipped provider + why). `RunEstimate.lines[].reason` added to the web type.
 - **Web:** `ModePicker` takes `unavailable` (built by `unavailableByMode(est.data)`); such a mode shows **Unavailable** + an info icon whose tooltip (hover/focus) lists each blocked step and its reason, with a pointer to AI Model Settings. Wired into Automation and Video Studio pages. Mode stays selectable.
 - **Checks:** web + backend `tsc --noEmit` clean. **Not done yet:** jest re-run of phase5/estimate specs; browser check at 1920/390 px.
+- **Same day, "Use this" on AI routes:** each provider row in a route card (not the one already "Used next") has a **Use this** button: moves it to position 1 and, if the job's mode blocks its tier, switches the mode to that tier. Staged as a draft like the arrows, so it still needs **Save … route**. Web `tsc` clean.
+
+### 2026-11-28 — Project cards: pipeline type + video counts; final video playable on the video page
+- **Backend:** `GET /projects` items now carry `videos: { total, rendered, published }` (cancelled excluded; "rendered" = has a 9x16 `MediaVersion`).
+- **Web, project card:** a chip under the run bar says **Full pipeline** (green) or **Partial · <template>** (amber); a line shows `N videos · N rendered · N published`.
+- **Web, video page:** new Final video card above Content: plays the latest final render (from the Studio view), with Download MP4 + Open Video Studio. With no render, it explains why (e.g. the last run was Script + voice-over, which skips the render) and links to New run.
+- **Checks:** web + backend `tsc --noEmit` clean. **Not done yet:** jest for the projects list; browser check.
+
+### 2026-11-28 — Client connect links (clients connect their own social accounts)
+- **Why:** platform app credentials belong to the operator (.env, once); each client should sign in to their own YouTube/Meta/Threads without a CreatorFlow login.
+- **Backend:** one live link per client in Redis (`cf:clink:<token>`, 7 days; new link replaces old, revoke deletes). Team routes `GET/POST/DELETE /social-accounts/connect-links`. Public `GET /public/connect-links/:token` (page data) and `GET /public/connect-links/:token/connect/:platform` (starts OAuth). OAuth state gains `linkToken`.
+- **Callback change:** `GET /social-accounts/callback/:platform` is now `@Public()` (the single redirect URI registered with each platform). Link sign-ins re-check the link is still live (revoke mid-sign-in → `error=expired`); team sign-ins read the session in the handler (no session → `/login`; read-only/suspended refused) and the service still checks the member matches the state. Client connections: `connectedBy = null`, audit `actorKind: client`, `via: connect_link`. `PublishingModule` now imports `AuthModule`.
+- **Web:** `components/connect-link.tsx` ("Send connect link" on Social Accounts: create, copy, replace, revoke). Public page `app/connect/[token]` (no chrome, device theme, no-referrer, noindex). "Not set up" button now shows a hover/focus tooltip naming the missing .env keys / `PUBLISH_SIMULATE`.
+- **Checks:** web + backend `tsc` clean; new `test/connect-link.spec.ts` 3/3; `phase7` + `phase11-entitlements` 22/22. **Not done yet:** rate limit on the public link routes; browser check at 390 px.
+
+### 2026-11-29 — Launch readiness: honest provider checks + alert channel live
+- **Backend (`launch.service.ts`):** `platform_credentials` now fails when `PUBLISH_SIMULATE=false` but the YouTube or Meta app credentials are missing (before it passed on the flag alone). `payments` likewise fails when `BILLING_SIMULATE=false` without `RAZORPAY_KEY_ID` + `RAZORPAY_KEY_SECRET`.
+- **Local setup (CreatorFlow Agency):** alert email recipient added (was 0 recipients, so `budgets_alerts` failed); test alert sent through real SMTP → `alert_channel` passes.
+- **Checklist now:** 6 of 25 ready (budgets + alert channel now pass; platform credentials + payments correctly moved to failing). Still failing locally: platform credentials (no YouTube/Meta apps), payments (no Razorpay secret, optional), UAT feedback (1 of 10 videos, 1 of 2 clients); production config + off-site backups only pass in production; 15 manual sign-offs open.
+- **Checks:** backend `tsc --noEmit` clean; launch spec unaffected (runs simulated). **Not done yet:** jest re-run of `test/launch.spec.ts`.
+
+### 2026-11-29 — Config: blank .env values, connect-link rate limit, Docker bound to localhost
+- **Config bug fixed (`platform/config.ts`):** blank `.env` values (`KEY=` or only spaces) are dropped before validation, so they fall back to their default instead of failing. Covers the reported `RAZORPAY_FX_INR_PER_USD=` crash and every other numeric/enum key. Verified: backend restarted with the blank key and is healthy. Examples now list `RAZORPAY_FX_INR_PER_USD=` uncommented.
+- **Rate limit on public connect links:** `GET /public/connect-links/:token` and `/:token/connect/:platform` use the review-link limits: `REVIEW_BAD_TOKENS_PER_MIN` unknown tokens per IP per minute → 429; `REVIEW_RATE_LIMIT_PER_MIN` per valid link; fails open without Redis. Verified: 21st bad token → 429.
+- **Docker hardening (`docker-compose.yml`):** all ports bound to `127.0.0.1`; credentials from `.env` (`POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`) with the old values as defaults; Redis requires a password when `REDIS_PASSWORD` is set. `docker compose config` valid. **Not applied yet:** needs `docker compose up -d` (recreates containers, volumes kept), agreed with the parallel session. New keys added to `.env.example` and local `.env`.
+- **Checks:** backend `tsc --noEmit` clean. **Not done yet:** jest re-run.
+- **Same day, applied:** `docker compose up -d` run; all ports now `127.0.0.1` only, data intact (23 workspaces, 51 projects). **Gotcha:** Docker Compose reads a blank key's inline comment as its value (`REDIS_PASSWORD=   # …` set the comment as the Redis password → backend `redis: down`). Comments for compose-read keys (`POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`) must be on their own line. Fixed in `.env`, Redis recreated, backend `/health` ok.

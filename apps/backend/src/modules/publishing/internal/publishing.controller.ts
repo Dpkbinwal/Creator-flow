@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
-import type { Response } from 'express';
+import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
 import { AccountsQuery, CreatePostsBody, PLATFORM_RULES, PostsQuery, SOCIAL_PLATFORMS, UpdatePostBody, type SocialPlatform } from '@cf/shared';
 import { publishSimulation } from '../../../platform/config';
 import { parse } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
-import { AuthContext, CurrentAuth, Public, RequireVerifiedEmail } from '../../auth/public';
+import { AuthContext, CurrentAuth, Public, RequireVerifiedEmail, SessionsService, SESSION_COOKIE } from '../../auth/public';
 import { MediaService } from '../../media/public';
 import { AccountsService } from './accounts.service';
 import { PostsService } from './posts.service';
@@ -15,10 +16,35 @@ const platformOf = (p: string): SocialPlatform => {
 };
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
+const LinkBody = z.object({ clientId: z.string().uuid() });
+
+/** The client's side of a connect link: no login, the token in the URL is the only key. */
+@Public()
+@Controller('public/connect-links')
+export class ConnectLinkController {
+  constructor(private readonly accounts: AccountsService) {}
+
+  @Get(':token')
+  async portal(@Param('token') token: string, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer');
+    return this.accounts.linkPortal(token, req.ip ?? null);
+  }
+
+  /** A browser navigation: sends the client to the platform's sign-in page. */
+  @Get(':token/connect/:platform')
+  async connect(@Param('token') token: string, @Param('platform') p: string, @Req() req: Request, @Res() res: Response) {
+    try {
+      res.redirect(302, await this.accounts.linkConnectUrl(token, platformOf(p), req.ip ?? null));
+    } catch (e) {
+      res.redirect(302, `/connect/${encodeURIComponent(token)}?error=start&message=${encodeURIComponent((e as Error).message)}`);
+    }
+  }
+}
+
 /** Social accounts + OAuth (docs/09 §2.7). Any workspace member. */
 @Controller('social-accounts')
 export class AccountsController {
-  constructor(private readonly accounts: AccountsService) {}
+  constructor(private readonly accounts: AccountsService, private readonly sessions: SessionsService) {}
 
   @Get()
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
@@ -38,10 +64,42 @@ export class AccountsController {
     res.redirect(302, await this.accounts.connectUrl(a, platformOf(p), clientId, returnTo));
   }
 
-  /** The platform redirects back here with a code (or an error). */
+  /**
+   * The platform redirects back here with a code (or an error); this is the one redirect URI registered with each platform.
+   * Public, because a client finishing a connect-link sign-in has no session. A team sign-in still needs the
+   * signed-in member who started it: the session is read here and the service checks it matches the state.
+   */
+  @Public()
   @Get('callback/:platform')
-  async callback(@CurrentAuth() a: AuthContext, @Param('platform') p: string, @Query() q: { state?: string; code?: string; error?: string }, @Res() res: Response) {
-    res.redirect(302, await this.accounts.callback(a, platformOf(p), q));
+  async callback(@Param('platform') p: string, @Query() q: { state?: string; code?: string; error?: string }, @Req() req: Request, @Res() res: Response) {
+    const platform = platformOf(p);
+    const ip = req.ip ?? null;
+    const st = typeof q.state === 'string' ? await this.accounts.peekState(q.state) : null;
+    if (st?.linkToken) return res.redirect(302, await this.accounts.callback(null, platform, q, ip));
+    const s = await this.sessions.resolve(req.cookies?.[SESSION_COOKIE]);
+    if (!s || !s.workspaceId) return res.redirect(302, `/login?next=${encodeURIComponent('/social')}`);
+    // Same rules the session guard applies to a signed-in route: no read-only support sessions, no suspended workspace.
+    if (s.readOnly || (s.workspaceStatus !== 'active' && !s.impersonatorUserId)) return res.redirect(302, '/social?error=forbidden&message=' + encodeURIComponent('Accounts cannot be connected from this session.'));
+    const a = { userId: s.userId, workspaceId: s.workspaceId, role: s.role ?? 'editor', platformRole: s.platformRole, emailVerified: s.emailVerified, impersonatorUserId: s.impersonatorUserId, readOnly: s.readOnly, sessionId: s.sessionId, csrfToken: s.csrfToken, ip } as AuthContext;
+    res.redirect(302, await this.accounts.callback(a, platform, q));
+  }
+
+  /** Client connect link (one per client): the current one, a new one (replaces the old), or revoke. */
+  @Get('connect-links')
+  link(@CurrentAuth() a: AuthContext, @Query('clientId', ParseUUIDPipe) clientId: string) {
+    return this.accounts.currentLink(a, clientId).then((link) => ({ link }));
+  }
+
+  @Post('connect-links')
+  @RequireVerifiedEmail()
+  createLink(@CurrentAuth() a: AuthContext, @Body() body: { clientId?: string }) {
+    return this.accounts.createLink(a, parse(LinkBody, body).clientId);
+  }
+
+  @Delete('connect-links')
+  @HttpCode(204)
+  async revokeLink(@CurrentAuth() a: AuthContext, @Query('clientId', ParseUUIDPipe) clientId: string) {
+    await this.accounts.revokeLink(a, clientId);
   }
 
   /** Simulation only: the stand-in for the platform's consent screen. */

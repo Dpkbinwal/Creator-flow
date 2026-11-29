@@ -19,6 +19,16 @@ import { ThreadsAdapter } from './threads';
 import { MediaService } from '../../media/public';
 
 const OAUTH_TTL_S = 600;
+const LINK_TTL_S = 7 * 86_400; // client connect links last a week
+
+/** One in-flight sign-in. `linkToken` set = started by the client from a connect link (no CreatorFlow session). */
+export type OAuthState = { workspaceId: string; userId: string | null; clientId: string; platform: SocialPlatform; returnTo: string; linkToken?: string };
+type ConnectLinkRec = { workspaceId: string; clientId: string; createdBy: string; createdAt: string; expiresAt: string };
+export interface ConnectLinkView { url: string; createdAt: string; expiresAt: string }
+export interface ConnectPortalView {
+  clientName: string; agencyName: string; expiresAt: string;
+  platforms: { platform: SocialPlatform; mode: 'live' | 'simulated' | 'unavailable'; account: { displayName: string; handle: string | null; status: AccountStatus; simulated: boolean } | null }[];
+}
 const EXPIRING_MS = 7 * 86_400_000; // "expiring" when the token (or refresh grant) ends within a week
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -117,7 +127,7 @@ export class AccountsService {
     if (!reconnect) await this.entitlements.assert(a.workspaceId, 'social_account'); // Phase C: 402 PLAN_LIMIT at 100%
     const back = returnTo && /^\/(?!\/)[\w\-/?=&%.]*$/.test(returnTo) ? returnTo : '/social'; // relative paths only (no open redirect)
     const state = randomToken(24);
-    await this.redis.set(`cf:oauth:${state}`, JSON.stringify({ workspaceId: a.workspaceId, userId: a.userId, clientId, platform, returnTo: back }), 'EX', OAUTH_TTL_S);
+    await this.redis.set(`cf:oauth:${state}`, JSON.stringify({ workspaceId: a.workspaceId, userId: a.userId, clientId, platform, returnTo: back } satisfies OAuthState), 'EX', OAUTH_TTL_S);
     const live = this.live[platform];
     // The platform's own screen (Google, Facebook, Threads): the person picks the account there.
     if (live?.authorizeUrl) return live.authorizeUrl(state);
@@ -149,14 +159,33 @@ ul{padding-left:18px;color:#3f3f46}</style></head><body><main class="c">
   }
 
   /** Step 2: the platform sends the browser back with a code; we store the account with encrypted tokens. */
-  async callback(a: AuthContext, platform: SocialPlatform, q: { state?: string; code?: string; error?: string }) {
+  /** Reads (does not use up) an OAuth state, so the public callback can tell a client-link sign-in from a team one. */
+  async peekState(state: string): Promise<OAuthState | null> {
+    const raw = await this.redis.get(`cf:oauth:${state}`);
+    return raw ? (JSON.parse(raw) as OAuthState) : null;
+  }
+
+  /**
+   * Step 2: the platform sends the browser back with a code; we store the account with encrypted tokens.
+   * `a` is the signed-in team member, or null for a sign-in started from a client connect link (then the link must still be live).
+   */
+  async callback(a: AuthContext | null, platform: SocialPlatform, q: { state?: string; code?: string; error?: string }, ip: string | null = a?.ip ?? null) {
     const raw = q.state ? await this.redis.getdel(`cf:oauth:${q.state}`) : null;
-    if (!raw) return '/social?error=expired&message=' + encodeURIComponent('The sign-in request expired. Try connecting again.');
-    const s = JSON.parse(raw) as { workspaceId: string; userId: string; clientId: string; platform: SocialPlatform; returnTo: string };
+    if (!raw) return (a ? '/social' : '/') + '?error=expired&message=' + encodeURIComponent('The sign-in request expired. Try connecting again.');
+    const s = JSON.parse(raw) as OAuthState;
     const back = (params: string) => `${s.returnTo}${s.returnTo.includes('?') ? '&' : '?'}${params}`;
-    if (s.workspaceId !== a.workspaceId || s.userId !== a.userId || s.platform !== platform) return back('error=mismatch&message=' + encodeURIComponent('This sign-in was started by someone else.'));
+    if (s.platform !== platform) return back('error=mismatch&message=' + encodeURIComponent('This sign-in was for another platform.'));
+    if (s.linkToken) {
+      const link = await this.redis.get(`cf:clink:${s.linkToken}`);
+      const rec = link ? (JSON.parse(link) as ConnectLinkRec) : null;
+      if (!rec || rec.workspaceId !== s.workspaceId || rec.clientId !== s.clientId) return back('error=expired&message=' + encodeURIComponent('This connect link has expired or was revoked. Ask for a new one.'));
+    } else if (!a || s.workspaceId !== a.workspaceId || s.userId !== a.userId) {
+      return back('error=mismatch&message=' + encodeURIComponent('This sign-in was started by someone else.'));
+    }
     if (q.error || !q.code) return back(`error=${encodeURIComponent(q.error ?? 'no_code')}&message=` + encodeURIComponent(`${PLATFORM_RULES[platform].name} access was not granted.`));
-    const client = await this.prisma.client.findFirstOrThrow({ where: { id: s.clientId, workspaceId: a.workspaceId } });
+    const workspaceId = s.workspaceId;
+    const byClient = !!s.linkToken;
+    const client = await this.prisma.client.findFirstOrThrow({ where: { id: s.clientId, workspaceId } });
     let got: Awaited<ReturnType<PlatformAdapter['exchangeCode']>>;
     // A simulated code (sim-…) comes from the simulated consent screen; anything else from the real platform.
     const adapter = q.code.startsWith('sim-') && publishSimulation ? this.simulatedAdapters[platform] : this.adapter(platform);
@@ -164,20 +193,125 @@ ul{padding-left:18px;color:#3f3f46}</style></head><body><main class="c">
       return back('error=exchange&message=' + encodeURIComponent((e as Error).message));
     }
     const existing = (await this.prisma.socialAccount.findUnique({ where: { platform_externalId: { platform, externalId: got.externalId } } }))
-      ?? (adapter.simulated ? await this.prisma.socialAccount.findFirst({ where: { workspaceId: a.workspaceId, clientId: client.id, platform, simulated: true }, orderBy: { connectedAt: 'desc' } }) : null);
-    if (existing && existing.workspaceId !== a.workspaceId) return back('error=taken&message=' + encodeURIComponent('This account is already connected to another workspace.'));
+      ?? (adapter.simulated ? await this.prisma.socialAccount.findFirst({ where: { workspaceId, clientId: client.id, platform, simulated: true }, orderBy: { connectedAt: 'desc' } }) : null);
+    if (existing && existing.workspaceId !== workspaceId) return back('error=taken&message=' + encodeURIComponent('This account is already connected to another workspace.'));
     const data = {
       clientId: client.id, displayName: got.displayName, handle: got.handle, ...this.tokenData(got.tokens),
-      status: 'connected', statusReason: null, simulated: adapter.simulated, connectedBy: a.userId, connectedAt: new Date(),
+      status: 'connected', statusReason: null, simulated: adapter.simulated, connectedBy: byClient ? null : a!.userId, connectedAt: new Date(),
     };
     const acc = existing
       ? await this.prisma.socialAccount.update({ where: { id: existing.id }, data: { ...data, version: { increment: 1 } } })
-      : await this.prisma.socialAccount.create({ data: { ...data, workspaceId: a.workspaceId, platform, externalId: got.externalId } });
+      : await this.prisma.socialAccount.create({ data: { ...data, workspaceId, platform, externalId: got.externalId } });
     // Posts paused for a reconnect resume now (FR-PUB-08).
     await this.prisma.post.updateMany({ where: { accountId: acc.id, status: 'held', holdReason: { startsWith: 'Reconnect' } }, data: { status: 'queued', holdReason: null, nextTryAt: null, version: { increment: 1 } } });
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: existing ? 'social_account.reconnect' : 'social_account.connect', targetType: 'social_account', targetId: acc.id, after: { platform, externalId: acc.externalId, clientId: client.id }, ip: a.ip });
+    await this.audit.record({ workspaceId, actorKind: byClient ? 'client' : 'user', actorId: byClient ? null : a!.userId, action: existing ? 'social_account.reconnect' : 'social_account.connect', targetType: 'social_account', targetId: acc.id, after: { platform, externalId: acc.externalId, clientId: client.id, ...(byClient ? { via: 'connect_link' } : {}) }, ip });
     this.changed(acc);
     return back(`connected=${platform}&account=${acc.id}`);
+  }
+
+  // ───────────────────────── Client connect links ─────────────────────────
+  // A private link the team sends a client so the client signs in to their own platforms; no CreatorFlow login.
+  // One live link per client (a new one replaces the old), kept in Redis for 7 days; revoking deletes it.
+
+  private linkView(token: string, r: ConnectLinkRec): ConnectLinkView {
+    return { url: `${webPublicUrl}/connect/${token}`, createdAt: r.createdAt, expiresAt: r.expiresAt };
+  }
+
+  private async ownClient(a: AuthContext, clientId: string) {
+    const c = await this.prisma.client.findFirst({ where: { id: clientId, workspaceId: a.workspaceId }, select: { id: true, name: true, archivedAt: true } });
+    if (!c) throw Errors.notFound('Client');
+    return c;
+  }
+
+  async currentLink(a: AuthContext, clientId: string): Promise<ConnectLinkView | null> {
+    await this.ownClient(a, clientId);
+    const token = await this.redis.get(`cf:clink:client:${clientId}`);
+    const raw = token ? await this.redis.get(`cf:clink:${token}`) : null;
+    const r = raw ? (JSON.parse(raw) as ConnectLinkRec) : null;
+    return r && r.workspaceId === a.workspaceId ? this.linkView(token!, r) : null;
+  }
+
+  async createLink(a: AuthContext, clientId: string): Promise<ConnectLinkView> {
+    const c = await this.ownClient(a, clientId);
+    if (c.archivedAt) throw Errors.conflict('This client is archived.');
+    const old = await this.redis.get(`cf:clink:client:${clientId}`);
+    if (old) await this.redis.del(`cf:clink:${old}`);
+    const token = randomToken(24);
+    const now = Date.now();
+    const r: ConnectLinkRec = { workspaceId: a.workspaceId, clientId, createdBy: a.userId, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + LINK_TTL_S * 1000).toISOString() };
+    await this.redis.set(`cf:clink:${token}`, JSON.stringify(r), 'EX', LINK_TTL_S);
+    await this.redis.set(`cf:clink:client:${clientId}`, token, 'EX', LINK_TTL_S);
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: old ? 'connect_link.replace' : 'connect_link.create', targetType: 'client', targetId: clientId, after: { expiresAt: r.expiresAt }, ip: a.ip });
+    return this.linkView(token, r);
+  }
+
+  async revokeLink(a: AuthContext, clientId: string) {
+    await this.ownClient(a, clientId);
+    const token = await this.redis.get(`cf:clink:client:${clientId}`);
+    if (!token) return;
+    await this.redis.del(`cf:clink:${token}`, `cf:clink:client:${clientId}`);
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'connect_link.revoke', targetType: 'client', targetId: clientId, ip: a.ip });
+  }
+
+  /**
+   * Public link lookup, rate limited like review links (same limits): an IP that sends REVIEW_BAD_TOKENS_PER_MIN
+   * unknown tokens in a minute gets 429 before any lookup; a valid link allows REVIEW_RATE_LIMIT_PER_MIN requests a
+   * minute. Fails open if Redis is unavailable, like the other limiters.
+   */
+  private async linkRec(token: string, ip: string | null = null): Promise<ConnectLinkRec> {
+    const badKey = `cf:rl:clink-bad:${ip ?? 'unknown'}`;
+    const bad = await this.redis.get(badKey).catch(() => null);
+    if (bad && Number(bad) >= config.REVIEW_BAD_TOKENS_PER_MIN) throw Errors.rateLimited();
+    const raw = /^[\w-]{20,64}$/.test(token) ? await this.redis.get(`cf:clink:${token}`) : null;
+    if (!raw) {
+      try {
+        const n = await this.redis.incr(badKey);
+        if (n === 1) await this.redis.expire(badKey, 60);
+      } catch { /* fail open */ }
+      throw new AppError(404, 'NOT_FOUND', 'This connect link has expired or was revoked. Ask for a new one.');
+    }
+    try {
+      const key = `cf:rl:clink:${createHmac('sha256', 'clink').update(token).digest('hex').slice(0, 32)}`;
+      const n = await this.redis.incr(key);
+      if (n === 1) await this.redis.expire(key, 60);
+      if (n > config.REVIEW_RATE_LIMIT_PER_MIN) throw Errors.rateLimited();
+    } catch (e) {
+      if ((e as { code?: string }).code === 'RATE_LIMITED') throw e;
+      logger.warn({ err: (e as Error).message }, 'connect-link rate limiter unavailable; failing open');
+    }
+    return JSON.parse(raw) as ConnectLinkRec;
+  }
+
+  /** What the client sees on the link page: who is asking, and each platform's state for this client. */
+  async linkPortal(token: string, ip: string | null = null): Promise<ConnectPortalView> {
+    const r = await this.linkRec(token, ip);
+    const [client, ws, rows] = await Promise.all([
+      this.prisma.client.findUniqueOrThrow({ where: { id: r.clientId }, select: { name: true } }),
+      this.prisma.workspace.findUniqueOrThrow({ where: { id: r.workspaceId }, select: { name: true } }),
+      this.prisma.socialAccount.findMany({ where: { workspaceId: r.workspaceId, clientId: r.clientId, status: { not: 'disconnected' } } }),
+    ]);
+    const modes = this.modes();
+    return {
+      clientName: client.name, agencyName: ws.name, expiresAt: r.expiresAt,
+      platforms: SOCIAL_PLATFORMS.map((p) => {
+        const acc = rows.find((x) => x.platform === p);
+        return { platform: p, mode: modes.find((m) => m.platform === p)!.mode, account: acc ? { displayName: acc.displayName, handle: acc.handle, status: acc.status as AccountStatus, simulated: acc.simulated } : null };
+      }),
+    };
+  }
+
+  /** Starts the platform sign-in from a client link. Returns where to send the browser. */
+  async linkConnectUrl(token: string, platform: SocialPlatform, ip: string | null = null) {
+    const r = await this.linkRec(token, ip);
+    const reconnect = await this.prisma.socialAccount.findFirst({ where: { workspaceId: r.workspaceId, clientId: r.clientId, platform, status: { not: 'disconnected' } }, select: { id: true } });
+    if (!reconnect) await this.entitlements.assert(r.workspaceId, 'social_account');
+    const state = randomToken(24);
+    const s: OAuthState = { workspaceId: r.workspaceId, userId: null, clientId: r.clientId, platform, returnTo: `/connect/${token}`, linkToken: token };
+    await this.redis.set(`cf:oauth:${state}`, JSON.stringify(s), 'EX', OAUTH_TTL_S);
+    const live = this.live[platform];
+    if (live?.authorizeUrl) return live.authorizeUrl(state);
+    if (!publishSimulation) throw new AppError(400, 'DEPENDENCY_UNAVAILABLE', `${PLATFORM_RULES[platform].name} cannot be connected yet. Your agency needs to finish setting it up.`);
+    return `/api/v1/social-accounts/sim-consent/${platform}?state=${state}`;
   }
 
   private tokenData(t: Tokens) {

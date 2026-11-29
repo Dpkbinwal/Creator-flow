@@ -8,6 +8,7 @@ import { Icon } from '../../../components/icons';
 import { Avatar, cx, EmptyHero, fmtAgo, NoMatches, SearchBox, Segmented, StatTile, useView, ViewToggle } from '../../../components/list-kit';
 import { PlatformMark } from '../../../components/publishing';
 import { RunStatusBadge } from '../../../components/run';
+import { TEMPLATE_NAME } from '../../../components/run-kit';
 import { Badge, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PageHeader, PLATFORM_LABEL, Select, Skeleton, Spinner } from '../../../components/ui';
 import { api, ApiError, type Client, type Page, type Project, type RunSummary } from '../../../lib/api';
 import { useLive } from '../../../lib/live';
@@ -196,10 +197,23 @@ function ProjectCard({ p, run }: { p: Project; run?: RunSummary }) {
               <span className="font-mono text-fg-3">{run.progress.done}/{run.progress.total} steps</span>
             </div>
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-3"><div className={cx('h-full rounded-full transition-[width] duration-500', bar)} style={{ width: `${pct}%` }} /></div>
-            <p className="mt-1.5 text-xs text-fg-3">Started {fmtAgo(run.startedAt)}</p>
+            <p className="mt-1.5 flex items-center justify-between gap-2 text-xs text-fg-3">
+              <span>Started {fmtAgo(run.startedAt)}</span>
+              <span title={run.templateKey === 'full' ? 'Every step, through render and publish' : 'Some steps were off in this run, so it may not make a finished video'}
+                className={cx('rounded-full border px-1.5 py-px', run.templateKey === 'full' ? 'border-ok/40 text-ok' : 'border-warn/40 text-warn')}>
+                {run.templateKey === 'full' ? 'Full pipeline' : `Partial · ${TEMPLATE_NAME[run.templateKey] ?? run.templateKey}`}
+              </span>
+            </p>
           </div>
         ) : (
           <div className="rounded-ctl border border-dashed border-line-2 p-3 text-xs text-fg-3">No runs yet. Start an automation to build this video.</div>
+        )}
+        {p.videos && (
+          <p className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-2">
+            <span className="inline-flex items-center gap-1"><Icon name="video" className="h-3.5 w-3.5 text-fg-3" /><b className="font-mono font-medium text-fg">{p.videos.total}</b> {p.videos.total === 1 ? 'video' : 'videos'}</span>
+            <span><b className={cx('font-mono font-medium', p.videos.rendered ? 'text-ok' : 'text-fg-3')}>{p.videos.rendered}</b> rendered</span>
+            <span><b className="font-mono font-medium text-fg">{p.videos.published}</b> published</span>
+          </p>
         )}
       </div>
 

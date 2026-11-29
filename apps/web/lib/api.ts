@@ -77,6 +77,8 @@ export interface Project { id: string; clientId: string; client?: { name: string
   topic?: string | null; targetSeconds?: number; voice?: string | null; voiceSpeed?: number;
   /** docs/23: the brief every video and idea in the project is generated for. */
   brief?: string | null;
+  /** List view only: videos in the project (not cancelled), how many have a final render, how many are live. */
+  videos?: { total: number; rendered: number; published: number };
 }
 export interface Member { userId: string; email: string; name: string; role: Role; deactivated: boolean; lastLoginAt: string | null; lastActiveAt?: string | null; joinedAt?: string }
 export interface InviteView { id: string; email: string; name: string | null; role: Role; status: 'pending' | 'expired' | 'accepted' | 'revoked'; expiresAt: string; createdAt: string }

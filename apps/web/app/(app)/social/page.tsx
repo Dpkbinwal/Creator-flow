@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { Dialog } from '../../../components/dialog';
+import { ClientConnectLinkButton } from '../../../components/connect-link';
 import { Icon } from '../../../components/icons';
 import { AccountStatusBadge, cx, LimitMeter, PlatformMark } from '../../../components/publishing';
 import { fmtAgo } from '../../../components/review-ui';
@@ -15,7 +16,8 @@ import { Badge, Button, Card, Empty, ErrorBanner, Field, PageHeader, Select, Spi
 import { api, PLATFORM_RULES, SOCIAL_PLATFORMS, type Client, type Page, type SocialAccountView, type SocialPlatform } from '../../../lib/api';
 import { connectUrl, fmtTz, platformName, useAccounts, useCheckConnection, useDisconnect, usePublishingLive } from '../../../lib/publishing';
 
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const UNSET_KEYS: Record<SocialPlatform, string> = { youtube: 'YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET', instagram: 'META_APP_ID / META_APP_SECRET', facebook: 'META_APP_ID / META_APP_SECRET', threads: 'THREADS_APP_ID / THREADS_APP_SECRET' };
+const UUID =/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const linkCls = (variant: 'primary' | 'secondary' | 'ghost') => cx(
   'inline-flex h-8 items-center justify-center gap-1.5 rounded-ctl px-2.5 text-sm font-medium transition-colors',
   variant === 'primary' && 'bg-ink text-ink-fg hover:opacity-90',
@@ -105,6 +107,7 @@ function Social() {
               </Field>
             </div>
             {client && <p className="pb-2 text-sm text-fg-3">Times in {client.timezone}</p>}
+            {client && <div className="ml-auto pb-0.5"><ClientConnectLinkButton clientId={client.id} clientName={client.name} /></div>}
           </div>
 
           {simulatedPlatforms.length > 0 && (
@@ -231,7 +234,13 @@ function NotConnectedRow({ platform, clientId, returnTo, last, mode }: { platfor
         </p>
       </div>
       {mode === 'unavailable' ? (
-        <span className={cx(linkCls('secondary'), 'cursor-not-allowed opacity-50')} aria-disabled="true">Not set up</span>
+        <span className="group relative">
+          <span tabIndex={0} className={cx(linkCls('secondary'), 'cursor-help opacity-60')} aria-disabled="true" aria-describedby={`unset-${platform}`}><Icon name="info" className="h-3.5 w-3.5" />Not set up</span>
+          <span id={`unset-${platform}`} role="tooltip" className="pointer-events-none invisible absolute right-0 top-full z-20 mt-1.5 w-72 rounded-ctl border border-line bg-surface p-3 text-left text-xs leading-relaxed text-fg-2 opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+            <b className="block font-medium text-fg">Connect is off: {rules.name} isn&apos;t set up on the server.</b>
+            An admin adds the {UNSET_KEYS[platform]} keys to the server&apos;s <code>.env</code> for real sign-in, or sets <code>PUBLISH_SIMULATE=true</code> to try it with test accounts. Then restart the backend.
+          </span>
+        </span>
       ) : (
         <a href={connectUrl(platform, clientId, returnTo)} className={linkCls('primary')} aria-label={`Connect ${rules.name}`}>
           <Icon name="link" className="h-3.5 w-3.5" />{mode === 'simulated' ? `Connect test ${rules.name}` : `Connect ${rules.name}`}

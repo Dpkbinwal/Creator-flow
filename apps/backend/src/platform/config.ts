@@ -178,7 +178,9 @@ const schema = z.object({
   CHAOS_FREEZE_FILE: z.preprocess(emptyToUndefined, z.string().optional()), // chaos harness only (CH-03): see platform/chaos.ts
 });
 
-export const config = schema.parse(process.env);
+// A blank line in .env (`KEY=` or `KEY=   # comment`) means "not set": it falls back to the default instead of
+// failing validation (e.g. a blank RAZORPAY_FX_INR_PER_USD used to stop the backend from starting).
+export const config = schema.parse(Object.fromEntries(Object.entries(process.env).filter(([, v]) => v === undefined || v.trim() !== '')));
 export type Config = typeof config;
 
 /** Secure cookies need HTTPS; default on in production, overridable for local dev. */

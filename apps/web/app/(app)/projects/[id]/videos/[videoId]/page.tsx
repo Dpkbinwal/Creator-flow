@@ -10,7 +10,8 @@ import { RunStatusBadge } from '../../../../../../components/run';
 import { RunsList } from '../../../../../../components/runs-list';
 import { Breadcrumbs, Button, Card, ErrorBanner, MODE_LABEL, PLATFORM_LABEL, Skeleton } from '../../../../../../components/ui';
 import { VideoSettingsCard, VideoStatusBadge } from '../../../../../../components/videos';
-import { fmtUsd, useContentLive, useProject, useProjectRuns } from '../../../../../../lib/content';
+import { fmtUsd, useContentLive, useProject, useProjectRuns, useVideo } from '../../../../../../lib/content';
+import { TEMPLATE_NAME } from '../../../../../../components/run-kit';
 import { useScope } from '../../../../../../lib/video-scope';
 import { useVideoDetail, useVideos, VIDEO_STATUS } from '../../../../../../lib/videos';
 import { VideoDecisions } from '../../../../../../components/video-decisions';
@@ -24,6 +25,7 @@ export default function VideoPage() {
   const detail = useVideoDetail(videoId);
   const siblings = useVideos(id);
   const runs = useProjectRuns(id); // VideoScope: this video's runs
+  const studio = useVideo(id); // this video's Studio view: holds the final render
   useContentLive(id);
 
   if (detail.isLoading || project.isLoading) {
@@ -116,6 +118,7 @@ export default function VideoPage() {
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
         <div className="min-w-0 space-y-6">
+          <FinalVideo final={studio.data?.final ?? null} loading={studio.isLoading} latestTemplate={latest?.templateKey} studioHref={scope.href('video')} newRunHref={scope.href('automation')} canRun={!['published', 'cancelled', 'skipped'].includes(v.status)} />
           <section aria-labelledby="vcontent-h">
             <div className="mb-2"><h2 id="vcontent-h" className="font-semibold tracking-tight">Content</h2><p className="text-sm text-fg-3">Each step of this video. Open one to review or edit it.</p></div>
             <ContentOverview projectId={p.id} />
@@ -147,6 +150,43 @@ function Chip({ icon, own, children }: { icon: 'video' | 'clock' | 'calendar'; o
       title={own ? 'Set for this video' : 'Same as the project'}>
       <Icon name={icon} className="h-3 w-3" />{children}
     </span>
+  );
+}
+
+type Final = NonNullable<NonNullable<ReturnType<typeof useVideo>['data']>['final']>;
+
+/** The finished video, playable right here; or why there is none yet. */
+function FinalVideo({ final, loading, latestTemplate, studioHref, newRunHref, canRun }: { final: Final | null; loading: boolean; latestTemplate?: string; studioHref: string; newRunHref: string; canRun: boolean }) {
+  if (loading) return <Skeleton className="h-[200px] rounded-card" />;
+  if (final) {
+    return (
+      <Card className="overflow-hidden">
+        <div className="grid gap-5 p-5 sm:grid-cols-[200px_minmax(0,1fr)]">
+          <video key={final.id} src={final.url} poster={final.thumbUrl ?? undefined} controls playsInline preload="metadata" aria-label={`Final video v${final.version}`} className="mx-auto aspect-[9/16] w-full max-w-[200px] rounded-ctl bg-black" />
+          <div className="min-w-0">
+            <h2 className="font-semibold tracking-tight">Final video <span className="font-mono text-sm text-fg-3">v{final.version}</span></h2>
+            <p className="mt-1 text-sm text-fg-2">{Math.round(final.durationMs / 1000)} s · {final.width}×{final.height} · rendered {fmtAgo(final.createdAt)}</p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <a href={final.url} download><Button variant="secondary">Download MP4</Button></a>
+              <Link href={studioHref}><Button variant="secondary"><Icon name="video" className="h-4 w-4" />Open Video Studio</Button></Link>
+            </div>
+          </div>
+        </div>
+      </Card>
+    );
+  }
+  const partial = !!latestTemplate && latestTemplate !== 'full';
+  return (
+    <Card className="flex flex-wrap items-center gap-4 p-5">
+      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-surface-2 text-fg-3"><Icon name="video" className="h-5 w-5" /></span>
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">No final video yet</p>
+        <p className="text-sm text-fg-2">{partial
+          ? `The last run was "${TEMPLATE_NAME[latestTemplate!] ?? latestTemplate}", which skips the render. Start a Full pipeline run to make the video.`
+          : 'It appears here once a run renders it.'}</p>
+      </div>
+      {canRun && <Link href={newRunHref}><Button><Icon name="play" className="h-3.5 w-3.5" />New run</Button></Link>}
+    </Card>
   );
 }
 

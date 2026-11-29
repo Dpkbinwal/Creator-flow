@@ -5,7 +5,7 @@ import {
   type UatFeedbackBody, type UatFeedbackView, type UatSummary,
 } from '@cf/shared';
 import type { z } from 'zod';
-import { aiSimulation, billingSimulation, config, publishSimulation } from '../../../platform/config';
+import { aiSimulation, billingSimulation, config, metaLive, publishSimulation, threadsLive, youtubeLive } from '../../../platform/config';
 import { Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { buildInfo, productionChecks } from '../../../platform/production';
@@ -55,10 +55,14 @@ export class LaunchService {
       ai_providers: aiSimulation
         ? { status: 'simulated', detail: `AI_SIMULATE is on${keys ? ` (${keys} key${keys === 1 ? '' : 's'} saved)` : ', no keys saved'}` }
         : keys ? { status: 'pass', detail: `${keys} provider key${keys === 1 ? '' : 's'} saved; live calls` } : { status: 'fail', detail: 'Simulation is off but no provider keys are saved' },
-      platform_credentials: publishSimulation ? { status: 'simulated', detail: 'Publishing to simulated platforms' } : { status: 'pass', detail: 'Publishing to the real platforms' },
+      platform_credentials: publishSimulation ? { status: 'simulated', detail: 'Publishing to simulated platforms' }
+        : youtubeLive && metaLive ? { status: 'pass', detail: `Publishing to the real platforms (YouTube, Meta${threadsLive ? ', Threads' : ''})` }
+        : { status: 'fail', detail: `Simulation is off but app credentials are missing: ${[!youtubeLive && 'YouTube', !metaLive && 'Meta'].filter(Boolean).join(', ')}` },
       alert_channel: realTest ? { status: 'pass', detail: `Test alert delivered ${ago(realTest.createdAt)} to ${realTest.to}` }
         : simTest ? { status: 'simulated', detail: 'Test alert sent, but email/Telegram are simulated (no keys)' } : { status: 'fail', detail: 'No test alert sent yet (Ops → Send test alert)' },
-      payments: billingSimulation ? { status: 'simulated', detail: 'Simulated payments (test cards)' } : { status: 'pass', detail: 'Payment provider connected' },
+      payments: billingSimulation ? { status: 'simulated', detail: 'Simulated payments (test cards)' }
+        : config.RAZORPAY_KEY_ID && config.RAZORPAY_KEY_SECRET ? { status: 'pass', detail: 'Payment provider connected' }
+        : { status: 'fail', detail: 'Simulation is off but RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are missing' },
       backups: backup && now - (backup.finishedAt ?? backup.startedAt).getTime() < 26 * 3_600_000
         ? { status: 'pass', detail: `Last good backup ${ago(backup.finishedAt ?? backup.startedAt)}` }
         : { status: 'fail', detail: backup ? `Last good backup ${ago(backup.finishedAt ?? backup.startedAt)}` : 'No successful backup yet' },

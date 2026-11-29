@@ -38,7 +38,15 @@ export class ProjectsController {
       include: { client: { select: { name: true } } },
     });
     const r = page(rows, limit);
-    return { ...r, items: r.items.map(view) };
+    // Per-project video counts for the project cards: all videos, ones with a final render, ones published.
+    const ids = r.items.map((p) => p.id);
+    const vids = ids.length ? await this.prisma.video.findMany({ where: { projectId: { in: ids }, workspaceId: a.workspaceId }, select: { id: true, projectId: true, status: true } }) : [];
+    const rendered = new Set(vids.length ? (await this.prisma.mediaVersion.findMany({ where: { videoId: { in: vids.map((v) => v.id) }, format: '9x16' }, select: { videoId: true }, distinct: ['videoId'] })).map((m) => m.videoId) : []);
+    const counts = (pid: string) => {
+      const mine = vids.filter((v) => v.projectId === pid && v.status !== 'cancelled');
+      return { total: mine.length, rendered: mine.filter((v) => rendered.has(v.id)).length, published: mine.filter((v) => v.status === 'published').length };
+    };
+    return { ...r, items: r.items.map((p) => ({ ...view(p), videos: counts(p.id) })) };
   }
 
   @Post()

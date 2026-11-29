@@ -26,10 +26,12 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
+    ".next-3000/types/**/*.ts",
     ".next-preview/types/**/*.ts",
+    ".next-prod/types/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
-    ".next-prod/types/**/*.ts"
+    ".next-3005/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"
