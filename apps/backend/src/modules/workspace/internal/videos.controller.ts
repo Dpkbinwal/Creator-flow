@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { Prisma, type Project, type Video } from '@prisma/client';
-import { CreateVideoBody, UpdateVideoBody, VideosQuery, WorkspaceVideosQuery, type MusicTrack, type SceneTrim, type VideoAttentionView, type VideoBrief, type VideoDetail, type VideoStatus, type VideoSummary, type VideosView } from '@cf/shared';
+import { CreateVideoBody, UpdateVideoBody, VideosQuery, WorkspaceVideosQuery, type CaptionStyle, type MusicTrack, type SceneTrim, type VideoAttentionView, type VideoBrief, type VideoDetail, type VideoStatus, type VideoSummary, type VideosView } from '@cf/shared';
 import { Errors } from '../../../platform/errors';
 import { parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
@@ -23,6 +23,7 @@ function overrides(input: CreateVideoBody | UpdateVideoBody): Prisma.VideoUnchec
   if (input.voice !== undefined) d.voice = input.voice;
   if (input.voiceSpeed !== undefined) d.voiceSpeed = input.voiceSpeed;
   if (input.music !== undefined) d.music = input.music;
+  if (input.captionStyle !== undefined) d.captionStyle = input.captionStyle;
   if (input.sceneTrims !== undefined) d.sceneTrims = input.sceneTrims?.filter((t) => t.startMs > 0 || t.endMs > 0).sort((a, b) => a.sceneNo - b.sceneNo) ?? Prisma.DbNull;
   if (input.platforms !== undefined) d.platforms = input.platforms;
   if (input.slotAt !== undefined) d.slotAt = input.slotAt ? new Date(input.slotAt) : null;
@@ -62,12 +63,17 @@ export class VideosController {
     const [summary] = await this.summaries(project, [v]);
     const s = settingsOf(project, v);
     const run = await this.prisma.workflowRun.findFirst({ where: { videoId: v.id }, orderBy: { startedAt: 'desc' }, select: { id: true, status: true, startedAt: true } });
+    // docs/27 phase D: the approved Style Pack (read directly: a summary, not the style module's logic).
+    const look = await this.prisma.stylePack.findFirst({ where: { projectId: project.id, status: 'active' }, orderBy: { version: 'desc' }, select: { version: true, pack: true } });
+    const lp = look?.pack as { graphics?: { captionStyle?: CaptionStyle }; music?: { mood?: MusicTrack } } | null | undefined;
     const own = (k: (typeof OVERRIDABLE)[number]) => (k === 'platforms' ? v.platforms.length > 0 : v[k] !== null);
     return {
       ...summary!, version: v.version, projectTitle: project.title,
       settings: { topic: s.topic, language: s.language, targetSeconds: s.targetSeconds, videoMode: s.videoMode, voice: s.voice, voiceSpeed: s.voiceSpeed, platforms: s.platforms, publishAt: s.publishAt?.toISOString() ?? null },
       overrides: OVERRIDABLE.filter(own),
       music: (v.music as MusicTrack | null) ?? null,
+      captionStyle: (v.captionStyle as CaptionStyle | null) ?? null,
+      projectLook: look && lp?.graphics?.captionStyle && lp.music?.mood ? { version: look.version, captionStyle: lp.graphics.captionStyle, music: lp.music.mood } : null,
       sceneTrims: (v.sceneTrims as SceneTrim[] | null) ?? [],
       latestRun: run ? { id: run.id, status: run.status, startedAt: run.startedAt.toISOString() } : null,
     };

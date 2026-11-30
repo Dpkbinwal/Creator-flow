@@ -13,7 +13,9 @@ export function MusicPicker({ videoId, projectId, disabled }: { videoId: string;
   const saving = checking || update.isPending;
   const v = video.data?.data;
   const value = v?.music ?? '';
-  const hint = MUSIC_TRACKS.find((t) => t.id === value)?.hint ?? 'The brand kit’s music style decides';
+  const look = v?.projectLook ?? null; // docs/27 phase D: the approved project look sets the default
+  const lookLabel = look ? MUSIC_TRACKS.find((t) => t.id === look.music)?.label ?? look.music : null;
+  const hint = MUSIC_TRACKS.find((t) => t.id === value)?.hint ?? (look ? `The project look (v${look.version}) decides` : 'The brand kit’s music style decides');
   return (
     <div className="space-y-1">
       <label className="flex flex-wrap items-center gap-2 text-sm text-fg-2">
@@ -26,7 +28,7 @@ export function MusicPicker({ videoId, projectId, disabled }: { videoId: string;
             const fresh = (await video.refetch().finally(() => setChecking(false))).data?.data;
             if (fresh) update.mutate({ body: { music }, version: fresh.version });
           }}>
-          <option value="">Brand default</option>
+          <option value="">{lookLabel ? `Project look: ${lookLabel}` : 'Brand default'}</option>
           {MUSIC_TRACKS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
         </Select>
         <span className="text-xs text-fg-3">{saving ? 'Saving…' : `${hint}. Applies on the next render.`}</span>

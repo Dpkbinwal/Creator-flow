@@ -234,6 +234,7 @@ model BrandKit {
   bannedWords  String[] @default([]) @map("banned_words")
   defaultVoice String?  @map("default_voice")
   musicStyle   String?  @map("music_style")
+  captionStyle String?  @map("caption_style") // docs/26: default caption look; null = karaoke
   introOutro   Boolean  @default(false) @map("intro_outro") // FR-REN-01: logo intro + outro on every render
   version      Int      @default(1)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -274,6 +275,9 @@ model Project {
   videos          Video[]
   postingSchedule PostingSchedule?
   reviewLinks     ProjectReviewLink[]
+  styleReferences StyleReference[]
+  styleScores     StyleScore[]
+  stylePacks      StylePack[]
 
   @@index([workspaceId])
   @@index([clientId, status])
@@ -313,6 +317,7 @@ model Video {
   voice         String?
   voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
   music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
+  captionStyle  String?   @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
   sceneTrims    Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
   platforms     Platform[] // empty = the project's
   slotAt        DateTime?   @map("slot_at") @db.Timestamptz(3) // the schedule slot it fills (or the manual publish time)
@@ -358,6 +363,103 @@ model ProjectReviewLink {
   @@index([projectId])
   @@index([workspaceId])
   @@map("project_review_links")
+}
+
+/// docs/27: a project's style reference (an uploaded video or image the team wants its videos to look like).
+model StyleReference {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  workspaceId       String    @map("workspace_id") @db.Uuid
+  projectId         String    @map("project_id") @db.Uuid
+  assetId           String    @map("asset_id") @db.Uuid
+  kind              String // video | image
+  name              String?
+  status            String    @default("queued") // queued | analysing | ready | failed
+  attempts          Int       @default(0)
+  lockedAt          DateTime? @map("locked_at") @db.Timestamptz(3)
+  measurements      Json?
+  sheetAssetIds     String[]  @default([]) @map("sheet_asset_ids") @db.Uuid
+  error             String?
+  rightsConfirmedBy String    @map("rights_confirmed_by") @db.Uuid
+  rightsConfirmedAt DateTime  @map("rights_confirmed_at") @db.Timestamptz(3)
+  createdBy         String    @map("created_by") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  project           Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, assetId])
+  @@index([workspaceId])
+  @@index([status])
+  @@map("style_references")
+}
+
+/// docs/27 phase B: a project's Style Pack (what a vision model read from its style references), versioned.
+model StylePack {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  workspaceId      String    @map("workspace_id") @db.Uuid
+  projectId        String    @map("project_id") @db.Uuid
+  version          Int
+  status           String    @default("queued") // queued | building | draft | failed | active | archived
+  attempts         Int       @default(0)
+  lockedAt         DateTime? @map("locked_at") @db.Timestamptz(3)
+  pack             Json?
+  styleRefAssetIds String[]  @default([]) @map("style_ref_asset_ids") @db.Uuid
+  styleRefRoles    String[]  @default([]) @map("style_ref_roles")
+  sourceKey        String    @map("source_key") // the references (id + analysis time) it was built from
+  providerId       String?   @map("provider_id")
+  error            String?
+  createdBy        String    @map("created_by") @db.Uuid
+  editedBy         String?   @map("edited_by") @db.Uuid
+  editedAt         DateTime? @map("edited_at") @db.Timestamptz(3)
+  approvedBy       String?   @map("approved_by") @db.Uuid
+  approvedAt       DateTime? @map("approved_at") @db.Timestamptz(3)
+  // docs/27 phase C: test rounds (3 stills + a short clip) and the original character sheet.
+  testStatus            String    @default("none") @map("test_status") // none | queued | running | ready | failed
+  testAttempts          Int       @default(0) @map("test_attempts")
+  testLockedAt          DateTime? @map("test_locked_at") @db.Timestamptz(3)
+  testError             String?   @map("test_error")
+  testRequest           Json?     @map("test_request") // { sample, newCharacter, round }
+  tests                 Json? // the last finished round: shots, clip, notes, the pack hash it used
+  characterSheetAssetId String?   @map("character_sheet_asset_id") @db.Uuid
+  characterSheetBrief   String?   @map("character_sheet_brief") // the brief the sheet was drawn from
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  project          Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, version])
+  @@index([workspaceId])
+  @@index([status])
+  @@index([testStatus])
+  @@map("style_packs")
+}
+
+/// docs/27 phase E: an advisory style-match score for one render (never blocks publishing).
+model StyleScore {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  workspaceId      String    @map("workspace_id") @db.Uuid
+  projectId        String    @map("project_id") @db.Uuid
+  videoId          String    @map("video_id") @db.Uuid
+  mediaVersionId   String    @unique @map("media_version_id") @db.Uuid
+  renderAssetId    String    @map("render_asset_id") @db.Uuid
+  stylePackId      String    @map("style_pack_id") @db.Uuid
+  stylePackVersion Int       @map("style_pack_version")
+  status           String    @default("queued") // queued | running | ready | failed
+  attempts         Int       @default(0)
+  lockedAt         DateTime? @map("locked_at") @db.Timestamptz(3)
+  score            Int?
+  parts            Json?
+  notes            String[]  @default([])
+  guidance         String?
+  source           String? // ai | measured
+  providerId       String?   @map("provider_id")
+  error            String?
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  project          Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@index([videoId])
+  @@index([status])
+  @@map("style_scores")
 }
 
 /// A project's posting schedule: slots × weekdays × platforms; the planner creates videos ahead of each slot.

@@ -316,7 +316,11 @@ export const scriptPrompt: Prompt<ScriptInput, ScriptBody> = {
 
 // ───────────────────────── storyboard ─────────────────────────
 
-export interface StoryboardInput { title: string; niche: string | null; tone: string | null; scenes: { sceneNo: number; text: string; caption: string; estMs: number }[]; totalMs: number; seed: string; guidance: string | null }
+export interface StoryboardInput {
+  title: string; niche: string | null; tone: string | null; scenes: { sceneNo: number; text: string; caption: string; estMs: number }[]; totalMs: number; seed: string; guidance: string | null;
+  /** docs/27 phase D: the project's approved look (lines for the writer) and its one-line style. */
+  look?: { lines: string[]; style: string } | null;
+}
 
 const STYLES = ['Warm cinematic realism, soft morning light', 'Clean minimal studio look, pastel palette', 'Documentary handheld feel, natural colour', 'Bold graphic style, high contrast'];
 const SUBJECTS = ['a person at a sunlit kitchen table', 'hands writing in a notebook', 'a city street at golden hour', 'a phone screen with a simple checklist', 'a cosy desk with a laptop and coffee', 'a calendar with ticks on each day', 'a smiling person walking outdoors', 'close-up of a clock at 7 AM'];
@@ -346,13 +350,15 @@ export const storyboardPrompt: Prompt<StoryboardInput, z.infer<typeof Storyboard
   system: `You are a storyboard artist for vertical short videos. One scene card per script scene, visual and specific.\n${RULES}`,
   render: (i) => [
     `Title: ${i.title}`, i.niche ? `Niche: ${i.niche}` : '', `Brand tone: ${i.tone ?? 'not set'}`, i.guidance ? `Guidance: ${i.guidance}` : '',
+    ...(i.look?.lines ?? []),
     'Script scenes:', ...i.scenes.map((s) => `${s.sceneNo}. (${(s.estMs / 1000).toFixed(1)} s) ${s.text} [caption: ${s.caption}]`),
     `Return {style, character:{description}|null, scenes:[{sceneNo, durationMs, prompt, camera (${CAMERAS.join('|')}), movement (${MOVEMENTS.join('|')}), transition (${TRANSITIONS.join('|')}), hasCharacter, videoModeOverride:null}]}.`,
     `Durations must add up to ${i.totalMs} ms.`,
   ].filter(Boolean).join('\n'),
   simulate: (i) => {
     const r = rng(`story|${i.seed}|${i.title}|${i.guidance ?? ''}`);
-    const style = pick(r, STYLES);
+    const picked = pick(r, STYLES);
+    const style = i.look?.style ?? picked;
     const durations = fitDurations(i.scenes.map((s) => s.estMs), i.totalMs);
     const scenes = i.scenes.map((s, k) => ({ ...sceneFromScript(r, s, style, i.guidance), durationMs: durations[k] }));
     return {

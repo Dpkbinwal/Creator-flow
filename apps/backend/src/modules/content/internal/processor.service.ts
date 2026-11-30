@@ -6,6 +6,7 @@ import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
 import { AiGateway, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
 import { MediaService } from '../../media/public';
+import { graphicScenes, lookRef, storyboardLookLines, storyboardStyle, StyleLookService } from '../../style/public';
 import { fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, storyboardPrompt, type Prompt } from './prompts';
 import { trendSignalsFor } from './trends';
 
@@ -21,7 +22,7 @@ const findBanned = (text: string, banned: string[]) =>
 interface Ctx {
   req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number };
   /** The run's video with its effective settings (video override, else project default) — docs/23. */
-  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null };
+  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string };
   client: { name: string; lockedNiche: { title: string; audience: string } | null }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
 }
 
@@ -35,6 +36,7 @@ export class ContentProcessor {
     private readonly prisma: PrismaService,
     private readonly gateway: AiGateway,
     private readonly media: MediaService,
+    private readonly looks: StyleLookService,
   ) {}
 
   handles(node: string) {
@@ -70,7 +72,7 @@ export class ContentProcessor {
       runOptions: (run.options ?? {}) as Ctx['runOptions'],
       project: {
         id: project.id, videoId: video.id, workspaceId: project.workspaceId, title: settings.title, language: settings.language, topic: settings.topic,
-        targetSeconds: settings.targetSeconds, voice: settings.voice, voiceSpeed: settings.voiceSpeed, clientId: project.clientId, brief: project.brief,
+        targetSeconds: settings.targetSeconds, voice: settings.voice, voiceSpeed: settings.voiceSpeed, clientId: project.clientId, brief: project.brief, videoMode: settings.videoMode,
       },
       client,
       brand: { tone: kit?.tone ?? null, bannedWords: kit?.bannedWords ?? [], defaultVoice: kit?.defaultVoice ?? null },
@@ -218,15 +220,28 @@ export class ContentProcessor {
     const script = await this.latestScript(ctx);
     const scenes = (script.scenes as { sceneNo: number; text: string; caption: string }[]).map((s) => ({ ...s, estMs: estimateSpeechMs(s.text, script.language) }));
     const totalMs = script.estDurationMs;
+    // docs/27 phase D: the project's approved look steers the storyboard (visual language, original character, mix).
+    const look = await this.looks.active(ctx.project.id);
     const { value, calls } = await this.structured(ctx, storyboardPrompt, {
       title: script.title, niche: null, tone: ctx.brand.tone, scenes, totalMs, seed: ctx.sourceKey, guidance: ctx.guidance,
+      look: look ? { lines: storyboardLookLines(look.pack), style: storyboardStyle(look.pack) } : null,
     }, signal);
+    if (look) {
+      value.style = storyboardStyle(look.pack);
+      const brief = look.pack.characterBrief?.trim();
+      if (brief) value.character = { description: brief.slice(0, 600) };
+    }
+    // The references' picture/graphic mix: graphic-suited scenes become Motion scenes (a Motion project already is).
+    const graphic = look && ctx.project.videoMode !== 'motion' ? new Set(graphicScenes(look.pack, scenes)) : new Set<number>();
     // Durations are re-fitted to the script length; scene numbering follows the script (FR-SB-01).
     const durations = fitDurations(value.scenes.map((s) => s.durationMs), totalMs);
-    const cards = value.scenes.map((s, k) => ({ ...s, sceneNo: k + 1, durationMs: durations[k], narration: scenes[k]?.text ?? '', caption: scenes[k]?.caption ?? '' }));
+    const cards = value.scenes.map((s, k) => ({
+      ...s, sceneNo: k + 1, durationMs: durations[k], narration: scenes[k]?.text ?? '', caption: scenes[k]?.caption ?? '',
+      videoModeOverride: s.videoModeOverride ?? (graphic.has(k + 1) ? ('motion' as const) : null),
+    }));
     const id = randomUUID();
     return this.result(
-      { storyboardId: id, scriptId: script.id, scriptVersion: script.version, style: value.style, character: value.character, totalMs, scenes: cards, promptVersion: storyboardPrompt.version },
+      { storyboardId: id, scriptId: script.id, scriptVersion: script.version, style: value.style, character: value.character, totalMs, scenes: cards, promptVersion: storyboardPrompt.version, stylePack: lookRef(look), graphicScenes: [...graphic] },
       calls,
       async (tx) => {
         if (await tx.storyboard.findUnique({ where: { sourceKey: ctx.sourceKey } })) return;

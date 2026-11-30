@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma, type Scene } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { deflateSync } from 'zlib';
-import { BadOutputError, effectiveMode, musicTrackFor, nodeDef, PermanentError, TransientError, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
+import { BadOutputError, DEFAULT_CAPTION_STYLE, effectiveMode, musicTrackFor, nodeDef, PermanentError, TransientError, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { brandFont, withBrandFont } from '../../../platform/fonts';
@@ -12,6 +12,8 @@ import { logger } from '../../../platform/logger';
 import { ApprovalService } from '../../approval/public';
 import { MediaService } from '../../media/public';
 import { contrast, RenderService, type Palette, type WordTiming } from '../../render/public';
+import { captionStyleFor, clipMotion, lookRef, motionLook, musicFor, styleSuffix, StyleLookService, StyleScoreService, type ActiveLook } from '../../style/public';
+import { buildPreset } from './presets';
 import { MotionOutput, motionRepairUser, motionSystem, motionUser, MOTION_PROMPT_VERSION, simulateMotion, withPreviewDriver, type MotionFault, type MotionInput } from './motion';
 import { runQc } from './qc';
 
@@ -35,6 +37,8 @@ interface SceneCtx {
   motionWriter: string | null;
   /** FR-VID-02: Cheap scenes try a stock clip before the Ken Burns still. */
   stockFootage: boolean;
+  /** docs/27 phase D: the project's approved Style Pack (null = brand kit and defaults). */
+  look: ActiveLook | null;
 }
 
 /**
@@ -49,6 +53,8 @@ export class ProductionProcessor {
     private readonly media: MediaService,
     private readonly render: RenderService,
     private readonly approvals: ApprovalService,
+    private readonly looks: StyleLookService,
+    private readonly scores: StyleScoreService,
   ) {}
 
   handles(node: string) {
@@ -77,10 +83,11 @@ export class ProductionProcessor {
     const caption = { primary: textOk ? colors.text! : '#FFFFFF', outline: '#000000', highlight: colors.primary ?? colors.accent };
     // FR-REN-01: logo intro/outro on the brand background.
     const musicStyle = p.client.brandKit?.musicStyle ?? null;
+    const captionStyle = (p.client.brandKit?.captionStyle as CaptionStyle | null) ?? DEFAULT_CAPTION_STYLE;
     const logo = p.client.brandKit?.introOutro && p.client.brandKit.logoAssetId ? { assetId: p.client.brandKit.logoAssetId, background: colors.background ?? colors.bg ?? '#111111' } : null;
     // FR-WS-02: the brand font (bundled files only).
     const font = brandFont((p.client.brandKit?.fonts as { heading?: string } | null)?.heading);
-    return { project: p, palette, caption: { ...caption, ...(font ? { font: font.family } : {}) }, logo, musicStyle, font, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
+    return { project: p, palette, caption: { ...caption, ...(font ? { font: font.family } : {}) }, captionStyle, logo, musicStyle, font, brandName: p.client.name, bannedWords: p.client.brandKit?.bannedWords ?? [] };
   }
 
   private async voiceFor(videoId: string) {
@@ -121,6 +128,7 @@ export class ProductionProcessor {
       scene, sceneStartMs, palette, brandName, font, voiceWords: voice?.words ?? [], guidance: task.step.guidance,
       motionWriter: project.motionWriter,
       stockFootage: project.stockFootage,
+      look: await this.looks.active(run.projectId),
     };
   }
 
@@ -176,7 +184,9 @@ export class ProductionProcessor {
       return this.result({ sceneNo: c.scene.sceneNo, mode, skipped: 'Motion scene: no image needed' }, [{ ...FREE, latencyMs: Date.now() - t0 }]);
     }
     const character = c.scene.hasCharacter && c.storyboard.character ? c.storyboard.character : null;
-    const prompt = character ? `${c.scene.prompt} Character: ${character.description}` : c.scene.prompt;
+    const base = character ? `${c.scene.prompt} Character: ${character.description}` : c.scene.prompt;
+    const guided = c.guidance ? `${base} Changes requested: ${c.guidance}` : base; // a regenerate with guidance (docs/27 phase E)
+    const prompt = c.look ? `${guided} ${styleSuffix(c.look.pack)}` : guided; // docs/27 phase D
     const { width, height } = size();
     // FR-SB-03: every character scene carries the storyboard's one reference image (made on first need).
     const ref = character ? await this.characterRef(c, character.description, signal) : null;
@@ -187,7 +197,7 @@ export class ProductionProcessor {
     const asset = await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: req.runId, kind: 'image', body: call.data, mime: call.data[0] === 0xff && call.data[1] === 0xd8 ? 'image/jpeg' : 'image/png', providerId: call.providerId, idempotencyKey: `${c.sourceKey}:image` });
     const { data: _d, capability: _cap, ...usage } = call;
     return this.result(
-      { sceneNo: c.scene.sceneNo, mode, imageAssetId: asset.id, providerId: call.providerId, storyboardId: c.storyboard.id, ...(ref ? { characterRefAssetId: ref.id } : {}) },
+      { sceneNo: c.scene.sceneNo, mode, imageAssetId: asset.id, providerId: call.providerId, storyboardId: c.storyboard.id, ...(ref ? { characterRefAssetId: ref.id } : {}), stylePack: lookRef(c.look) },
       ref?.usage ? [usage, ref.usage] : [usage],
     );
   }
@@ -201,6 +211,13 @@ export class ProductionProcessor {
   private async characterRef(c: SceneCtx, description: string, signal: AbortSignal): Promise<{ id: string; body: Buffer; usage: UsageCall | null }> {
     const sb = await this.prisma.storyboard.findUniqueOrThrow({ where: { id: c.storyboard.id }, select: { characterRefAssetId: true } });
     if (sb.characterRefAssetId) return { id: sb.characterRefAssetId, body: await this.media.getBuffer(sb.characterRefAssetId), usage: null };
+    // docs/27 phase D: the approved pack's character sheet is the reference while the storyboard uses that character.
+    const sheet = c.look?.characterSheetAssetId && c.look.characterSheetBrief?.trim() === description.trim() ? c.look.characterSheetAssetId : null;
+    if (sheet) {
+      await this.prisma.storyboard.updateMany({ where: { id: c.storyboard.id, characterRefAssetId: null }, data: { characterRefAssetId: sheet } });
+      const winner = (await this.prisma.storyboard.findUniqueOrThrow({ where: { id: c.storyboard.id }, select: { characterRefAssetId: true } })).characterRefAssetId!;
+      return { id: winner, body: await this.media.getBuffer(winner), usage: null };
+    }
     const { width, height } = size();
     const call = await this.gateway.call<Buffer>({ ...c.scope, label: 'Character reference image' }, 'image', {
       kind: 'image', prompt: `Character reference sheet: ${description}. Full figure, front view, neutral plain background, even light.`,
@@ -257,7 +274,7 @@ export class ProductionProcessor {
     if (sceneMode === 'premium') {
       const png = await this.imageFor(req);
       const call = await this.gateway.call<Buffer>({ ...c.scope, label: `AI video generation, scene ${c.scene.sceneNo}` }, 'video', {
-        kind: 'video', png, prompt: c.scene.prompt, durationMs: c.scene.durationMs, seed: c.sourceKey, width, height, fps,
+        kind: 'video', png, prompt: c.look ? `${c.scene.prompt} ${clipMotion(c.look.pack)}` : c.scene.prompt, durationMs: c.scene.durationMs, seed: c.sourceKey, width, height, fps,
       }, signal);
       // A real provider returns its own size, fps and length; fit it to the scene so later scenes stay on the voice.
       // (Simulated clips are already exact.)
@@ -327,6 +344,7 @@ export class ProductionProcessor {
     const input: MotionInput = {
       sceneNo: c.scene.sceneNo, caption: c.scene.caption, narration: c.scene.narration, durationS: c.scene.durationMs / 1000, width, height,
       palette: c.palette, style: c.storyboard.style, brandName: c.brandName, words, instructions: c.guidance, seed: c.sourceKey, font: c.font?.family ?? null,
+      look: c.look ? motionLook(c.look.pack) : null,
     };
     const fault = c.req.simulate?.motionFault as MotionFault | undefined;
     const user = motionUser(input);
@@ -338,11 +356,19 @@ export class ProductionProcessor {
       }, signal);
       const { data, capability: _cap, ...usage } = call;
       calls.push(usage);
+      const fail = (problems: string[]) => ({ html: '', preset: null, check: { ok: false, problems, networkAttempts: [], duration: null, fps: null, probeFrames: [] }, writer: call.providerId });
       let parsed: MotionOutput;
-      try { parsed = MotionOutput.parse(JSON.parse(data)); } catch { return { html: '', check: { ok: false, problems: ['The writer did not return {html, duration} JSON'], networkAttempts: [], duration: null, fps: null, probeFrames: [] }, writer: call.providerId }; }
-      const html = withBrandFont(parsed.html, c.font); // FR-WS-02
+      try { parsed = MotionOutput.parse(JSON.parse(data)); } catch { return fail(['The writer did not return {preset, slots} or {html, duration} JSON']); }
+      // docs/26: a preset choice is rendered here from tested templates; a bad slot goes back to the writer to repair.
+      let raw: string;
+      if ('preset' in parsed) {
+        const built = buildPreset(parsed.preset, parsed.slots, input);
+        if (!built.ok) return fail(built.problems);
+        raw = built.html;
+      } else raw = parsed.html;
+      const html = withBrandFont(raw, c.font); // FR-WS-02
       const check = await this.render.validateMotion(html, { width, height }, signal);
-      return { html, check, writer: call.providerId };
+      return { html, preset: 'preset' in parsed ? parsed.preset : null, check, writer: call.providerId };
     };
 
     let attempt = await write(user, !!fault, `Motion HTML, scene ${c.scene.sceneNo}`);
@@ -382,7 +408,7 @@ export class ProductionProcessor {
     const renderNote = out.resumedFromSegment > 0 ? [`Motion render, scene ${c.scene.sceneNo}: resumed from checkpoint segment ${out.resumedFromSegment}`] : [];
     calls.push({ ...FREE, providerId: 'chromium-render', model: 'frame-capture', units: { frames: out.frames }, latencyMs: 0, notes: renderNote });
     return this.result(
-      { sceneNo: c.scene.sceneNo, mode: 'motion', clipAssetId: clip.id, thumbAssetId: thumb.id, motionVersionId: motionId, motionStatus: status, frames: out.frames, providerId: attempt.writer },
+      { sceneNo: c.scene.sceneNo, mode: 'motion', clipAssetId: clip.id, thumbAssetId: thumb.id, motionVersionId: motionId, motionStatus: status, motionPreset: attempt.preset, frames: out.frames, providerId: attempt.writer, stylePack: lookRef(c.look) },
       calls, persistMotion,
     );
   }
@@ -410,9 +436,9 @@ export class ProductionProcessor {
     if (fault === 'silence') voiceWav = muteStart(voiceWav, 3500);
     if (fault === 'black') clips[0] = await this.render.kenBurns(blackPng(), { durationMs: sb?.scenes[0]?.durationMs ?? 3000, width, height, fps, movement: 'static', seed: 'black' }, signal);
 
-    const { caption, logo, musicStyle, font } = await this.brand(run.projectId);
+    const { caption, captionStyle, logo, musicStyle, font } = await this.brand(run.projectId);
     // FR-REN-02: the video's own track, else the brand kit's music style; 'none' = voice only.
-    const videoRow = run.videoId ? await this.prisma.video.findUnique({ where: { id: run.videoId }, select: { music: true, sceneTrims: true } }) : null;
+    const videoRow = run.videoId ? await this.prisma.video.findUnique({ where: { id: run.videoId }, select: { music: true, captionStyle: true, sceneTrims: true } }) : null;
     // FR-REN-02 trim: keep [start, duration - end] of each trimmed scene's clip, never less than 0.5 s.
     const trims = (videoRow?.sceneTrims as { sceneNo: number; startMs: number; endMs: number }[] | null) ?? [];
     const clipTrims = (sb?.scenes ?? []).map((s) => {
@@ -422,7 +448,9 @@ export class ProductionProcessor {
       const end = Math.max(start + 500, s.durationMs - t.endMs);
       return { startS: start / 1000, endS: end / 1000 };
     });
-    const track = (videoRow?.music as MusicTrack | null) ?? musicTrackFor(musicStyle);
+    // docs/27 phase D: video choice → the project's approved look → brand kit.
+    const look = await this.looks.active(run.projectId);
+    const track = musicFor((videoRow?.music as MusicTrack | null) ?? null, look, musicTrackFor(musicStyle));
     // FR-REN-01: the logo opens (1.2 s) and closes (1.6 s, fading out) the video; the voice and captions start after it.
     let intro: { clip: Buffer; ms: number } | null = null;
     let outro: { clip: Buffer; ms: number } | null = null;
@@ -433,7 +461,8 @@ export class ProductionProcessor {
     }
     const introS = (intro?.ms ?? 0) / 1000;
     const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
-    const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + (intro?.ms ?? 0), ...caption }) : null;
+    const captionLook = captionStyleFor((videoRow?.captionStyle as CaptionStyle | null) ?? null, look, captionStyle);
+    const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + (intro?.ms ?? 0), ...caption, style: captionLook }) : null;
     const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' || track === 'none' ? null : track, fonts: font ? [{ name: font.file, data: font.data }] : [], intro, outro, clipTrims: clipTrims.length === clips.length ? clipTrims : undefined, width, height, fps }, signal);
     const probe = await this.render.probe(mp4);
     const digest = sha256(mp4);
@@ -452,7 +481,7 @@ export class ProductionProcessor {
       extras.push({ format, id: randomUUID(), assetId: a.id, sha256: sha256(out), width: W, height: H, sizeBytes: out.length });
     }
     return this.result(
-      { mediaVersionId: versionId, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, introMs: intro?.ms ?? 0, outroMs: outro?.ms ?? 0, music: track, sceneTrims: trims, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16', ...extras.map((x) => x.format)], extraVersionIds: Object.fromEntries(extras.map((x) => [x.format, x.id])) },
+      { mediaVersionId: versionId, stylePack: lookRef(look), captionStyle: captionLook, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, introMs: intro?.ms ?? 0, outroMs: outro?.ms ?? 0, music: track, sceneTrims: trims, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16', ...extras.map((x) => x.format)], extraVersionIds: Object.fromEntries(extras.map((x) => [x.format, x.id])) },
       [{ ...FREE, providerId: 'ffmpeg-assembly', model: 'libx264+aac', units: { seconds: Math.round(durationMs / 100) / 10 }, latencyMs: Date.now() - t0, notes: voice ? [] : ['Edit & render: no voice-over yet, so the video has silence where the voice goes'] }],
       async (tx) => {
         if (await tx.mediaVersion.findUnique({ where: { sourceKey } })) return;
@@ -462,6 +491,8 @@ export class ProductionProcessor {
         await tx.mediaVersion.create({
           data: { id: versionId, workspaceId: run.workspaceId, projectId: run.projectId, videoId: run.videoId, runId: run.id, version: v + 1, format: '9x16', assetId: asset.id, thumbAssetId: thumb.id, sha256: digest, durationMs, width: probe.width, height: probe.height, fps: Math.round(probe.fps), sizeBytes: probe.sizeBytes, sourceKey },
         });
+        // docs/27 phase E: a render made with an approved look gets an advisory style-match score.
+        if (look && run.videoId) await this.scores.enqueue(tx, { workspaceId: run.workspaceId, projectId: run.projectId, videoId: run.videoId, mediaVersionId: versionId, renderAssetId: asset.id, stylePackId: look.id, stylePackVersion: look.version });
         // Extra formats carry the master's version number; approval and publishing stay on the 9:16 master.
         for (const x of extras) {
           await tx.mediaVersion.create({

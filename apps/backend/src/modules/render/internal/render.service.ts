@@ -12,10 +12,11 @@ import { analyzeFile } from './analyze';
 import { parseWavHeader } from './audio';
 import { assemble as assembleVideo } from './assemble';
 import { BrowserPool, LoadTimeout } from './browser';
-import { captionsAss as buildCaptions } from './captions';
+import { captionsAss as buildCaptions, type CaptionsInput } from './captions';
 import { ffmpeg, isJpeg, isPng, probeFile } from './ffmpeg';
 import { renderMotion as renderMotionFrames, validateMotion as validateMotionPage } from './motion';
 import { cinematicFilter, frameCount, kenBurnsFilter } from './motion-still';
+import { measureReference, type ReferenceResult } from './reference';
 import { stillImageHtml } from './still-image';
 import type { Analysis, MotionCheck, Palette, Probe, WordTiming } from './types';
 
@@ -294,7 +295,7 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
   // ---------------- captions and assembly ----------------
 
   /** ASS subtitles from word timings: short phrases, big bold text with outline, inside the platform safe area. */
-  captionsAss(input: { words: WordTiming[]; width: number; height: number; durationMs?: number; primary?: string; outline?: string; highlight?: string; font?: string; maxCharsPerLine?: number }): string {
+  captionsAss(input: CaptionsInput): string {
     return buildCaptions(input);
   }
 
@@ -317,6 +318,23 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
   async analyze(mp4: Buffer, signal: AbortSignal): Promise<Analysis> {
     return this.heavy(signal, 10 * 60_000, () => TransientError('Analysis timed out'), (scope) =>
       this.withTempFile(mp4, 'media', async (f) => analyzeFile(f, await probeFile(f, scope.signal), scope.signal)),
+    );
+  }
+
+  /**
+   * docs/27: measures a style reference (video or image) and cuts keyframe contact sheets. Rejects videos longer than
+   * `maxVideoSeconds` (permanent: re-uploading the same file cannot help).
+   */
+  async measureReference(file: Buffer, kind: 'video' | 'image', opts: { maxVideoSeconds: number; maxKeyframes: number }, signal: AbortSignal): Promise<ReferenceResult> {
+    return this.heavy(signal, 5 * 60_000, () => TransientError('Reference analysis timed out'), (scope) =>
+      this.withTempFile(file, kind === 'video' ? 'reference' : 'reference-image', async (f) => {
+        const info = await probeFile(f, scope.signal);
+        if (kind === 'video') {
+          if (!info.videoCodec || !info.width) throw PermanentError('This file has no video stream.');
+          if (info.durationMs > opts.maxVideoSeconds * 1000 + 500) throw PermanentError(`Reference videos can be up to ${opts.maxVideoSeconds} seconds (this one is ${Math.round(info.durationMs / 1000)} s). Trim it and upload again.`);
+        }
+        return measureReference(f, kind, info, this.opts.workDir, opts.maxKeyframes, scope.signal);
+      }),
     );
   }
 

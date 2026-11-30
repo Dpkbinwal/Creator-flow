@@ -11,6 +11,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { SendForReviewButton } from '../../../../../../components/approval';
 import { UatFeedbackCard } from '../../../../../../components/uat-feedback';
 import { MusicPicker } from '../../../../../../components/music-picker';
+import { CaptionStylePicker } from '../../../../../../components/caption-style-picker';
+import { StyleMatchCard } from '../../../../../../components/style-match';
 import { SceneTrimButton } from '../../../../../../components/scene-trim';
 import { cx, Dialog, Facts, Note, NotGenerated, Skeleton } from '../../../../../../components/content';
 import { ApprovalBadge } from '../../../../../../components/review-ui';
@@ -612,6 +614,8 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
                   </div>
                   {run && !regen.ok && !rendering && <p className="text-xs text-fg-3">{regen.reason}</p>}
                   {v.videoId && <MusicPicker videoId={v.videoId} projectId={projectId} disabled={rendering} />}
+                  {v.videoId && <CaptionStylePicker videoId={v.videoId} projectId={projectId} disabled={rendering} />}
+                  {v.videoId && isLatest && <StyleMatchCard videoId={v.videoId} projectId={projectId} run={run} />}
                   {isLatest && (
                     <div className="space-y-2 rounded-ctl border border-line p-3" role="group" aria-label="Client approval">
                       <p className="text-sm text-fg-2">

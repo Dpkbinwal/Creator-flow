@@ -16,11 +16,12 @@ import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Pro
 import { useNicheLock } from '../../../../lib/niche-lock';
 import { useMe } from '../../../../lib/session';
 import { fmtUsd, useUnsavedGuard } from '../../../../lib/content';
-import { BRAND_FONTS, SCRIPT_LANGUAGES } from '@cf/shared';
+import { BRAND_FONTS, CAPTION_STYLES, SCRIPT_LANGUAGES, type CaptionStyle } from '@cf/shared';
+import { CaptionSample } from '../../../../components/caption-style-picker';
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const LIVE = ['running', 'paused', 'waiting'];
-type KitForm = { primary: string; accent: string; background: string; tone: string; bannedWords: string; defaultVoice: string; musicStyle: string; logoAssetId: string; introOutro: boolean; font: string };
+type KitForm = { primary: string; accent: string; background: string; tone: string; bannedWords: string; defaultVoice: string; musicStyle: string; captionStyle: string; logoAssetId: string; introOutro: boolean; font: string };
 type DetailsForm = { name: string; contactEmail: string; language: string; timezone: string; defaultPlatforms: string[] };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -42,14 +43,14 @@ export default function ClientDetail() {
   const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>('/runs')).data.items });
 
   const [form, setForm] = useState<DetailsForm>({ name: '', contactEmail: '', language: 'en', timezone: 'UTC', defaultPlatforms: [] });
-  const [kitForm, setKitForm] = useState<KitForm>({ primary: '', accent: '', background: '', tone: '', bannedWords: '', defaultVoice: '', musicStyle: '', logoAssetId: '', introOutro: false, font: '' });
+  const [kitForm, setKitForm] = useState<KitForm>({ primary: '', accent: '', background: '', tone: '', bannedWords: '', defaultVoice: '', musicStyle: '', captionStyle: '', logoAssetId: '', introOutro: false, font: '' });
   const [newOpen, setNewOpen] = useState(false);
   const [np, setNp] = useState({ title: '', videoMode: '' });
 
   const c0 = client.data?.data;
   const baseForm: DetailsForm | null = c0 ? { name: c0.name, contactEmail: c0.contactEmail ?? '', language: c0.language, timezone: c0.timezone, defaultPlatforms: c0.defaultPlatforms } : null;
   const k0 = kit.data?.data;
-  const baseKit: KitForm = { primary: k0?.colors.primary ?? '', accent: k0?.colors.accent ?? '', background: k0?.colors.background ?? '', tone: k0?.tone ?? '', bannedWords: k0?.bannedWords.join(', ') ?? '', defaultVoice: k0?.defaultVoice ?? '', musicStyle: k0?.musicStyle ?? '', logoAssetId: k0?.logoAssetId ?? '', introOutro: k0?.introOutro ?? false, font: k0?.fonts.heading ?? '' };
+  const baseKit: KitForm = { primary: k0?.colors.primary ?? '', accent: k0?.colors.accent ?? '', background: k0?.colors.background ?? '', tone: k0?.tone ?? '', bannedWords: k0?.bannedWords.join(', ') ?? '', defaultVoice: k0?.defaultVoice ?? '', musicStyle: k0?.musicStyle ?? '', captionStyle: k0?.captionStyle ?? '', logoAssetId: k0?.logoAssetId ?? '', introOutro: k0?.introOutro ?? false, font: k0?.fonts.heading ?? '' };
   useEffect(() => { if (baseForm) setForm(baseForm); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [client.data]);
   useEffect(() => { if (kit.data !== undefined) setKitForm(baseKit); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [kit.data]);
 
@@ -71,7 +72,7 @@ export default function ClientDetail() {
       return api<BrandKit>(`/clients/${id}/brand-kit`, {
         method: 'PUT',
         ifMatch: kit.data?.etag,
-        body: { colors, tone: kitForm.tone || null, bannedWords: kitForm.bannedWords.split(',').map((w) => w.trim()).filter(Boolean), defaultVoice: kitForm.defaultVoice || null, musicStyle: kitForm.musicStyle || null, logoAssetId: kitForm.logoAssetId || null, introOutro: !!kitForm.logoAssetId && kitForm.introOutro,
+        body: { colors, tone: kitForm.tone || null, bannedWords: kitForm.bannedWords.split(',').map((w) => w.trim()).filter(Boolean), defaultVoice: kitForm.defaultVoice || null, musicStyle: kitForm.musicStyle || null, captionStyle: (kitForm.captionStyle || null) as CaptionStyle | null, logoAssetId: kitForm.logoAssetId || null, introOutro: !!kitForm.logoAssetId && kitForm.introOutro,
           // FR-WS-02: the brand font is fonts.heading; any other font fields are kept as they were.
           fonts: Object.fromEntries(Object.entries({ ...(k0?.fonts ?? {}), heading: kitForm.font || undefined }).filter(([, v]) => v)) },
       });
@@ -224,6 +225,16 @@ export default function ClientDetail() {
                     <Field label="Default voice"><Input value={kitForm.defaultVoice} onChange={(e) => setKitForm({ ...kitForm, defaultVoice: e.target.value })} placeholder="af_heart" /></Field>
                     <Field label="Music style" hint="Picks the track: calm, upbeat, cinematic, lo-fi or none. Each video can swap it in AI Video Studio."><Input value={kitForm.musicStyle} onChange={(e) => setKitForm({ ...kitForm, musicStyle: e.target.value })} placeholder="Upbeat" /></Field>
                   </div>
+                  <Field label="Caption style" hint="The animated caption look for this client’s videos. Each video can change it in AI Video Studio.">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Select aria-label="Caption style" className="w-auto" value={kitForm.captionStyle} onChange={(e) => setKitForm({ ...kitForm, captionStyle: e.target.value })}>
+                        <option value="">Karaoke (default)</option>
+                        {CAPTION_STYLES.filter((x) => x.id !== "karaoke").map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+                      </Select>
+                      <CaptionSample style={(kitForm.captionStyle || "karaoke") as CaptionStyle} />
+                      <span className="text-xs text-fg-3">{CAPTION_STYLES.find((x) => x.id === (kitForm.captionStyle || "karaoke"))?.hint}</span>
+                    </div>
+                  </Field>
                   {!Object.keys(kfe).length && <ErrorBanner error={saveKit.error} />}
                   <div className="flex flex-wrap items-center gap-3">
                     <Button type="submit" disabled={saveKit.isPending || (!kitDirty && !!kit.data)}>{saveKit.isPending ? 'Saving…' : kit.data ? 'Save brand kit' : 'Create brand kit'}</Button>

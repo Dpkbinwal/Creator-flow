@@ -3,12 +3,22 @@
 // (one WAAPI timeline, window.__cf.seek(t)), so validation, rendering and preview all run for real.
 import { createHash } from 'crypto';
 import { z } from 'zod';
+import type { MotionLook } from '../../style/public';
+import { choosePreset, PRESET_GUIDE, PRESET_IDS } from './presets';
 
-export const MotionOutput = z.object({
+/** A free-form file written by the model (the fallback when no preset fits). */
+export const MotionHtmlOutput = z.object({
   html: z.string().min(200).max(400_000),
   duration: z.number().positive().max(60),
   notes: z.string().max(2000).optional(),
 });
+/** docs/26: a preset choice; the slots are checked by buildPreset (so problems reach the repair prompt). */
+export const MotionPresetOutput = z.object({
+  preset: z.enum(PRESET_IDS),
+  slots: z.record(z.string(), z.unknown()),
+  notes: z.string().max(2000).optional(),
+});
+export const MotionOutput = z.union([MotionPresetOutput, MotionHtmlOutput]);
 export type MotionOutput = z.infer<typeof MotionOutput>;
 
 export interface MotionInput {
@@ -18,19 +28,31 @@ export interface MotionInput {
   instructions: string | null; seed: string;
   /** FR-WS-02: the brand font family; the page gets it inlined, the writer only names it. */
   font?: string | null;
+  /** docs/27 phase D: the project's approved look (type, motion feel, preferred presets); null = defaults. */
+  look?: MotionLook | null;
 }
 export type MotionFault = 'network' | 'no_cf' | 'loop' | 'blank';
 
-export const MOTION_PROMPT_VERSION = 'motion@1';
+export const MOTION_PROMPT_VERSION = 'motion@2';
 export const motionSystem = [
-  'You write ONE self-contained animated HTML file for a vertical short-video scene, following this contract exactly:',
+  'You design ONE scene of a vertical short video for Instagram Reels / YouTube Shorts.',
+  'Prefer one of these tested, trending animation presets and fill its slots; the platform renders it on brand:',
+  ...PRESET_IDS.map((id) => `- ${id}: ${PRESET_GUIDE[id].slots} (${PRESET_GUIDE[id].use})`),
+  'Preset rules:',
+  '- Text only from the caption and narration: no invented facts, names, quotes or numbers. A stat value must appear in them.',
+  '- Short and punchy: on-screen text is read in a second or two, the voice carries the rest.',
+  '- Scene 1 is usually a hook. Pick what fits the content (numbers → stat, numbered tips → list_item, contrasts → compare, questions → chat).',
+  '- If the team asks for a specific look, use that preset.',
+  'Answer with JSON only: {"preset": "<id>", "slots": {...}, "notes": "..."}.',
+  '',
+  'Only if no preset fits, write your own file and answer {"html": "...", "duration": <seconds>, "notes": "..."} instead.',
+  'The file is ONE self-contained animated HTML page for the scene, following this contract exactly:',
   '- All CSS and JS inline. No external URLs, fonts, images or network requests of any kind.',
   '- Canvas is exactly the given width × height; background is the brand background colour.',
   '- All motion sits on one timeline (Web Animations API or GSAP), fully controllable by seeking.',
   '- Expose window.__cf = { duration: <seconds>, fps: 30, seek(t) { render the exact frame at time t }, ready: Promise }.',
   '- Math.random, Date.now and performance.now must not drive visuals.',
   '- Text comes only from the given caption and narration; no invented claims.',
-  'Answer with JSON only: {"html": "...", "duration": <seconds>, "notes": "..."}.',
 ].join('\n');
 
 export function motionUser(i: MotionInput) {
@@ -41,12 +63,23 @@ export function motionUser(i: MotionInput) {
     `On-screen caption: ${i.caption}`,
     `Narration (spoken during this scene, word timings in seconds from the scene start):`,
     i.words.map((w) => `${w.w}@${w.s.toFixed(2)}`).join(' ') || i.narration,
+    ...(i.look ? lookLines(i.look) : []),
     i.instructions ? `Changes requested by the team: ${i.instructions}` : '',
   ].filter(Boolean).join('\n');
 }
 
+/** docs/27 phase D: the approved look for the writer (presets render its type and motion feel themselves). */
+function lookLines(l: MotionLook): string[] {
+  const mix = Object.entries(l.presets).sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0)).map(([id, w]) => `${id} ${Math.round((w ?? 0) * 100)}%`).join(', ');
+  return [
+    `Project look: ${l.summary}`,
+    `Text: ${l.weight} weight, ${l.case} case, ${l.fontClass} type. Motion: ${l.easing}${l.energy ? `, ${l.energy} energy` : ''}.`,
+    mix ? `Preferred presets for this project (share of graphic scenes): ${mix}. Let the scene's content decide first, then follow this mix.` : '',
+  ].filter(Boolean);
+}
+
 export const motionRepairUser = (original: string, problems: string[]) =>
-  `${original}\n\nYour previous HTML failed the contract checks:\n- ${problems.join('\n- ')}\nReturn a corrected file (JSON only).`;
+  `${original}\n\nYour previous answer failed the checks:\n- ${problems.join('\n- ')}\nReturn a corrected answer (JSON only).`;
 
 // ───────────────────────── preview driver ─────────────────────────
 
@@ -69,8 +102,18 @@ export const withPreviewDriver = (html: string) => (/<\/body>/i.test(html) ? htm
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const hash = (s: string) => createHash('sha256').update(s).digest().readUInt32LE(0);
 
-/** A real animated scene: shapes drifting on one timeline, the caption rising in, and narration words lighting up in sync. */
+/**
+ * docs/26: the simulated writer picks and fills a preset from the scene's own text, like the real writer is asked to.
+ * Fault injection (tests) still returns a broken free-form file.
+ */
 export function simulateMotion(i: MotionInput, fault?: MotionFault): MotionOutput {
+  if (fault) return simulateCustomMotion(i, fault);
+  const { preset, slots } = choosePreset(i, hash(i.seed));
+  return { preset, slots: slots as Record<string, unknown>, notes: `Preset ${preset} (simulated writer).` };
+}
+
+/** A free-form animated scene: shapes drifting on one timeline, the caption rising in, and narration words lighting up in sync. */
+export function simulateCustomMotion(i: MotionInput, fault?: MotionFault): z.infer<typeof MotionHtmlOutput> {
   const h = hash(i.seed);
   const layout = h % 3; // three visual layouts so scenes don't all look the same
   const d = Math.max(0.5, i.durationS);

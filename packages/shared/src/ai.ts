@@ -48,16 +48,18 @@ export interface ProviderDef {
   keyHint?: string;
   /** FR-SCR-02: languages it can voice/align; absent = every script language. The router skips it for others. */
   languages?: readonly string[];
+  /** docs/27: reads images in a text call (style references). The router skips the others for image-bearing calls. */
+  vision?: boolean;
 }
 
 // docs/10 §2. Claude model ids per docs/10 §6. Verify prices against each vendor before go-live.
 export const PROVIDERS: ProviderDef[] = [
   // text + motion writer
   { id: 'ollama-qwen', label: 'Ollama · Qwen 3 8B', vendor: 'Ollama (local)', model: 'qwen3:8b', capabilities: ['text', 'motion_html'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 1.6 },
-  { id: 'gemini-flash', label: 'Gemini Flash', vendor: 'Google AI Studio', model: 'gemini-flash-latest', capabilities: ['text', 'motion_html'], tier: 'cloud_free', licence: { name: 'Google API terms', commercial: true }, price: { kind: 'free' }, limits: { rpd: 1500 }, speed: 0.8, keyHint: 'AIza…' },
+  { id: 'gemini-flash', label: 'Gemini Flash', vendor: 'Google AI Studio', model: 'gemini-flash-latest', capabilities: ['text', 'motion_html'], tier: 'cloud_free', licence: { name: 'Google API terms', commercial: true }, price: { kind: 'free' }, limits: { rpd: 1500 }, speed: 0.8, keyHint: 'AIza…', vision: true },
   { id: 'groq-llama', label: 'Groq · Llama 3.3 70B', vendor: 'Groq', model: 'llama-3.3-70b-versatile', capabilities: ['text'], tier: 'cloud_free', licence: { name: 'Llama 3.3 licence', commercial: true }, price: { kind: 'free' }, limits: { rpd: 1000 }, speed: 0.4, keyHint: 'gsk_…' },
-  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', vendor: 'Anthropic', model: 'claude-haiku-5-5', capabilities: ['text', 'motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 0.1, outPerM: 0.5 }, limits: {}, speed: 0.7, keyHint: 'sk-ant-…' },
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', vendor: 'Anthropic', model: 'claude-sonnet-5-5', capabilities: ['text', 'motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 2, outPerM: 10 }, limits: {}, speed: 1.1, keyHint: 'sk-ant-…' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', vendor: 'Anthropic', model: 'claude-haiku-5-5', capabilities: ['text', 'motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 0.1, outPerM: 0.5 }, limits: {}, speed: 0.7, keyHint: 'sk-ant-…', vision: true },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', vendor: 'Anthropic', model: 'claude-sonnet-5-5', capabilities: ['text', 'motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 2, outPerM: 10 }, limits: {}, speed: 1.1, keyHint: 'sk-ant-…', vision: true },
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', vendor: 'Anthropic', model: 'claude-opus-5-5', capabilities: ['motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 4, outPerM: 20 }, limits: {}, speed: 1.4, keyHint: 'sk-ant-…' },
   // images
   { id: 'comfyui-flux', label: 'ComfyUI · FLUX.1-schnell', vendor: 'ComfyUI (local)', model: 'flux1-schnell', capabilities: ['image'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 2 },

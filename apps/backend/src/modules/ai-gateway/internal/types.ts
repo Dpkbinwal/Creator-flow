@@ -63,9 +63,14 @@ export interface CallScope {
   prefer?: string | null;
 }
 
+/** docs/27: an image sent with a text call (JPEG or PNG bytes). */
+export interface TextImage { mime: 'image/jpeg' | 'image/png'; data: Buffer }
+
 export type CallRequest =
   /** A structured-output prompt. `simulate` produces the simulated model's answer (raw JSON text). */
-  | { kind: 'text'; promptId: string; promptVersion: string; system: string; user: string; maxOutTokens: number; simulate: () => string }
+  | { kind: 'text'; promptId: string; promptVersion: string; system: string; user: string; maxOutTokens: number; simulate: () => string;
+      /** docs/27: images the model must read (only vision providers are tried). */
+      images?: TextImage[] }
   | { kind: 'speech'; text: string; voice: string; speed: number; language: ScriptLanguage }
   | { kind: 'transcribe'; wav: Buffer; text: string; language: ScriptLanguage; durationMs: number }
   /** A still per scene (Cheap and Premium modes). Returns a PNG. */

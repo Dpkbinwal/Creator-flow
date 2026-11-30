@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { SOCIAL_PLATFORMS } from './publishing';
 import { SCRIPT_LANGUAGE_IDS, type ScriptLanguage } from './content';
-import { MUSIC_TRACK_IDS, type MusicTrack } from './media';
+import { CAPTION_STYLE_IDS, MUSIC_TRACK_IDS, type CaptionStyle, type MusicTrack } from './media';
 
 /**
  * planned → producing → in_review → approved → scheduled → published.
@@ -197,6 +197,8 @@ const VideoOverrides = z.object({
   voiceSpeed: z.number().min(0.5).max(2).nullish(),
   /** FR-REN-02: this video's music track (null = the brand kit's music style). */
   music: z.enum(MUSIC_TRACK_IDS).nullish(),
+  /** docs/26: this video's caption style (null = the brand kit's caption style). */
+  captionStyle: z.enum(CAPTION_STYLE_IDS).nullish(),
   /** FR-REN-02: per-scene trims (replaces the list; [] or null clears). One entry per scene. */
   sceneTrims: z.array(SceneTrim).max(99).refine((xs) => new Set(xs.map((x) => x.sceneNo)).size === xs.length, 'One trim per scene').nullish(),
   platforms: z.array(z.enum(SOCIAL_PLATFORMS)).max(4).optional(),
@@ -336,6 +338,10 @@ export interface VideoDetail extends VideoSummary {
   overrides: string[];
   /** FR-REN-02: this video's own music track; null = the brand kit's music style decides. */
   music: MusicTrack | null;
+  /** docs/26: this video's own caption style; null = the brand kit's caption style decides. */
+  captionStyle: CaptionStyle | null;
+  /** docs/27 phase D: the project's approved look (it sets captions and music when the video has no choice of its own). */
+  projectLook: { version: number; captionStyle: CaptionStyle; music: MusicTrack } | null;
   /** FR-REN-02: per-scene trims applied in the final assembly. */
   sceneTrims: SceneTrim[];
   projectTitle: string;

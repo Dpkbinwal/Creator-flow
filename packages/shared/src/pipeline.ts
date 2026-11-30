@@ -97,6 +97,8 @@ export const StepCommandBody = z
     command: z.enum(['retry', 'skip', 'regenerate']),
     sceneNo: z.number().int().min(1).max(99).optional(),
     guidance: z.string().max(1000).optional(),
+    /** docs/27 phase E: regenerating images also remakes those scenes' clips (so the new look reaches the video). */
+    withClips: z.boolean().optional(),
   })
   .strict();
 export const NicheGateBody = z.object({ nicheIndex: z.number().int().min(0).max(9) }).strict();

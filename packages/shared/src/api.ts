@@ -1,6 +1,7 @@
 // API contracts (docs/09 §2.1–2.2). Shared by backend (validation) and web (types + forms).
 import { z } from 'zod';
 import { providerDef } from './ai';
+import { CAPTION_STYLE_IDS } from './media';
 
 export const THEME_PREFS = ['system', 'light', 'dark'] as const;
 /** Workspace roles, highest first. A route marked @Roles('admin') also admits the owner (rank check). */
@@ -103,6 +104,8 @@ export const BrandKitBody = z
     bannedWords: z.array(z.string().trim().min(1).max(60)).max(200).default([]),
     defaultVoice: z.string().max(100).nullish(),
     musicStyle: z.string().max(100).nullish(),
+    /** docs/26: the default caption style for this client's videos (null = karaoke). */
+    captionStyle: z.enum(CAPTION_STYLE_IDS).nullish(),
     /** FR-WS-02: the logo, an image (PNG, JPEG or WebP) uploaded to this workspace's Media Library; null removes it. */
     logoAssetId: z.string().uuid().nullish(),
     /** FR-REN-01: open and close every video on the logo. Left out = unchanged. */

@@ -84,7 +84,13 @@ export function claudeAdapter(model: string): LiveAdapter {
             model,
             max_tokens: Math.min(MAX_TOKENS_CAP, input.maxOutTokens + THINKING_HEADROOM),
             system: [{ type: 'text', text: input.system, cache_control: { type: 'ephemeral' } }],
-            messages: [{ role: 'user', content: input.user }],
+            messages: [{
+              role: 'user',
+              content: input.images?.length
+                // docs/27: images first, then the instructions that refer to them.
+                ? [...input.images.map((im) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: im.mime, data: im.data.toString('base64') } })), { type: 'text' as const, text: input.user }]
+                : input.user,
+            }],
           },
           { signal },
         );

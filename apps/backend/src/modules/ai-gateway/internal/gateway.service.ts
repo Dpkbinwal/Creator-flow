@@ -33,7 +33,8 @@ const tokens = (s: string) => Math.ceil(s.length / 4);
 /** Usage units of a call: worst case for the budget hold, actual after the call. */
 function unitsFor(r: CallRequest, _when: 'estimate'): Record<string, number> {
   switch (r.kind) {
-    case 'text': return { tokensIn: tokens(r.system + r.user), tokensOut: r.maxOutTokens };
+    // An image costs roughly (w × h) / 750 tokens; a contact sheet ≈ 1,600.
+    case 'text': return { tokensIn: tokens(r.system + r.user) + (r.images?.length ?? 0) * 1600, tokensOut: r.maxOutTokens };
     case 'speech': return { chars: r.text.length };
     case 'transcribe': return { minutes: r.durationMs / 60_000 };
     case 'image': return { images: 1 };
@@ -142,6 +143,8 @@ export class AiGatewayService {
       // FR-SCR-02: a voice/alignment engine that does not speak this language is skipped (not a failure).
       const lang = request.kind === 'speech' || request.kind === 'transcribe' ? request.language : null;
       if (lang && def.languages && !def.languages.includes(lang)) { skipped.push(`${def.label}: does not speak ${languageDef(lang).label}`); continue; }
+      // docs/27: a call with images needs a model that can see them.
+      if (request.kind === 'text' && request.images?.length && !def.vision) { skipped.push(`${def.label}: cannot read images`); continue; }
       const avail = await this.availability(ws, def);
       if (!avail.ok) {
         skipped.push(`${def.label}: ${avail.reason}`);
@@ -210,7 +213,7 @@ export class AiGatewayService {
       }
       if (request.kind === 'text' && live.text) {
         // Real model output; the caller validates it against the prompt's schema (with one repair attempt).
-        const r = await live.text({ promptId: request.promptId, system: request.system, user: request.user, maxOutTokens: request.maxOutTokens }, key.secret!, signal);
+        const r = await live.text({ promptId: request.promptId, system: request.system, user: request.user, maxOutTokens: request.maxOutTokens, ...(request.images?.length ? { images: request.images } : {}) }, key.secret!, signal);
         return { data: r.text, units: r.units, simulated: false };
       }
       if (request.kind === 'image' && live.image) {

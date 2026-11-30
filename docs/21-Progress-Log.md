@@ -168,6 +168,112 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-11-30 — Style references, Phase E: style-match score + "closer to the references" ✅ (docs/27)
+- **Migration 0043 `style_scores`:** one advisory score per render made while a pack is active, queued by the edit step in the media-version transaction.
+- **Score:** measured parts (colour, pace, motion, brightness against the references) plus a vision judge (`style-judge@1`: look, character, graphics, notes, guidance). It is measured only when there is no vision model or budget. It is billed and never blocks publishing.
+- **Closer to the references:** `withClips: true` on an image regenerate also remakes those scenes' clips. The image prompt now carries the regenerate guidance.
+- **API:** `GET/POST /videos/:id/style-score`.
+- **Web:** a Style match card on the video page.
+- **Checked:** new `style-score.spec.ts` 5/5: helpers, a simulated run that is scored, checked again and made closer, and the live judge against the fake Anthropic. Backend and web `tsc` clean; boundaries OK.
+- **Not done:** CLIP-type embedding similarity; per-scene "match reference 2".
+
+### 2026-11-30 — Style references, Phase D: generation follows the approved pack ✅ (docs/27)
+- **Built:** `StyleLookService` gives each step the project's active pack, and steps record `stylePack {id, version}`. Precedence: video → pack → brand kit → defaults.
+  - **Storyboard:** the writer gets the look lines. Style and character come from the pack. Graphic-suited scenes become Motion scenes to match the references' mix (AI-read packs only; not in Motion projects).
+  - **Images:** prompts get the pack's style suffix, and the pack's character sheet becomes the character reference. **Premium clips:** the pack's camera move.
+  - **Motion:** the writer gets the look and preset mix. Presets render the style tokens (case, weight, font class, easing, zoom). The simulated writer follows the mix.
+  - **Edit:** the pack's caption style and music, unless the video chose its own. The video page shows "Project look: …" as the default.
+- **No migration.** No new routes; `VideoDetail.projectLook` added.
+- **Checked:** new `style-look.spec.ts` 6/6, including a full simulated run with an active pack. Backend and web `tsc` clean; boundaries OK.
+- **Not in D:** pace does not change scene lengths; no overlays on picture scenes; reference frames are not sent to image providers (no adapter accepts them yet).
+
+### 2026-11-30 — Style references, Phase C: test shots + approval ✅ (docs/27)
+- **Built:**
+  - Migration **0042** `style_pack_tests`: test-round columns on `style_packs` (status, attempts, lock, error, request, last round) plus the original character sheet and the brief it was drawn from.
+  - `StyleTestService` (worker tick): a round draws the character sheet when the brief is new or a redraw is asked for, then 3 stills (opening shot, character or detail, text space) and a 4 s clip from the first still. Every call is billed. With no video provider, only the clip is skipped (with a note); with no image provider, the round fails with the reason.
+  - Shot prompts are built from the pack (`style-test@1`, no extra AI call): scene + style prompt + lighting + colour + "Avoid" + a no-copy rule. A round is "outdated" when the look changes after it.
+  - Approval: draft → active, and the previous active pack is archived. "Copy to change" makes a new draft from an active or old pack (no AI call). "Turn off" archives the active pack.
+  - API: `POST /projects/:id/style-pack/:packId/test-shots | approve | retire | copy`, all audited.
+  - Web: a Test shots block on the Style Pack panel (sample scene, redraw character, the references next to the shots and the clip, prompts, notes), plus Approve, Copy and Turn off buttons and an "in use" banner.
+- **Checked:** new `style-tests.spec.ts` 5/5; `style-pack`, `style-references`, `g6-schema-lint` 23/23; backend + web `tsc` clean; boundaries OK. Not viewed in a browser yet (the backend on :4000 is the other session's).
+- **Next:** Phase D, so that new videos in the project follow the active pack.
+
+### 2026-11-30 — Style references, Phase B: Style Pack ✅ (docs/27)
+- **Built:**
+  - Vision input on the AI gateway: `images` on text calls, a `vision` flag on providers (non-vision providers are skipped), and image support in the Claude and Gemini adapters.
+  - A one-call style read (`style-read@1`), validated by zod with one repair. Without a vision model, the pack is built from the measurements.
+  - Migration **0041** `style_packs` (versioned drafts, built by the worker), full-size reference frames from the chosen key screens, usage billing, and staleness when the references change.
+  - API (GET/POST/PATCH) and a web Style Pack panel with editable prompts, character brief, captions, music, overlays and preset weights.
+- **Gotcha:** models answer preset weights as relative numbers (`{hook: 2, kinetic: 1}`). The schema now accepts 0–100 and normalises them; a 0–1 cap made valid answers fail.
+- **Checked:**
+  - `style-pack.spec.ts` passes (10/10), including the live path against the fake Anthropic.
+  - Backend and web typecheck pass; boundaries OK.
+  - Not viewed in a browser (the other session's backend is on :4000).
+- **Next:** Phase C, test shots and approve.
+
+### 2026-11-30 — Style references, Phase A ✅ (docs/27)
+- **Decisions (user):**
+  - References are per project only.
+  - Brand colours are the default.
+  - We set the limits: 3 references, videos up to 90 s, all plans.
+  - No paid provider spike.
+  - The score is advisory only.
+- **Built:**
+  - Migration **0040** `style_references`, plus a new `style` module with an API and a DB-polled worker tick.
+  - `RenderService.measureReference`: pace and cuts, energy, palette, brightness and contrast, loudness, and 3×3 keyframe contact sheets.
+  - A web **Style** page per project, with upload, rights checkbox, numbers, swatches, key screens and a "Together" summary.
+- **Gotcha:** scene detection.
+  - In YUV, a cut between two colours of similar brightness scored only 0.25. Scoring in RGB fixes that.
+  - Graphics cuts on the same background score only 0.09–0.23, the same range as in-shot animation. Cuts are therefore detected as a big score *or* a lone one-frame spike (≥ 3× its neighbours, ≥ 4× the local median). On the 36 s preset reel it found exactly its 8 cuts.
+- **Checked:**
+  - `style-references.spec.ts` passes (12/12).
+  - Backend and web typecheck pass; module boundaries OK.
+  - The contact sheets were reviewed visually.
+  - **Not viewed in a browser:** the backend on :4000 belongs to another session and runs older code, so it was not restarted.
+- **Next:** Phase B. Claude vision reads the key screens into a Style Pack: a style prompt and negative prompt, style crops, an original character brief, and tokens.
+
+### 2026-11-30 — Plan: reference reels → project Style Profile (docs/27)
+- The user wants each project to take 2–3 uploaded reference reels and have its generated videos follow their look. The plan is in [27-Reference-Reel-Style-Plan](27-Reference-Reel-Style-Plan.md):
+  - The pipeline is ffmpeg measurements → keyframe sheets → Claude vision read → merge into a Style Profile → the team approves → generation follows it.
+  - The presets get a `StyleTokens` layer, and every render gets a style-match score.
+  - Style only, never content.
+- Proposed migration: 0040. Four open questions are in §10. Nothing is built yet.
+- **Revised the same day:** the references can now be images or videos, and the aim is the *visual* look (characters, art style, graphics) of AI-generated scenes, not only the motion graphics.
+  - The plan adds a **Style Pack**: a style prompt and negative prompt, style reference crops, an *original* character sheet in the same style, and style tokens.
+  - The Pack feeds the existing Premium path (AI image with a reference → image-to-video).
+  - Also added: test shots before approval, a provider spike, and a CLIP-type similarity score. There are now five open questions, in §11.
+
+### 2026-11-30 — Trending video styles, Phase 2: Motion presets ✅ (docs/26)
+- **Built:** eight deterministic scene presets in `production/internal/presets.ts`: hook, kinetic, list_item, stat, compare, chat, quote and sketch (a stick-figure explainer).
+  - The writer prompt is now **`motion@2`**. The writer answers `{preset, slots}` and the platform renders the HTML. Free-form `{html}` is still accepted as a fallback.
+  - Slot errors, and a stat number that is not in the scene text, go back through the existing repair step.
+  - The step output records `motionPreset`.
+- **Offline writer:** the simulated writer now picks presets from the scene text. A preset named in the team's instructions wins. Fault injection still uses the old free-form file.
+- **Gotchas:**
+  - The validator rejects a blank frame at 0 %, so every preset shows content on its first frame.
+  - SVG dashes on a stretched viewBox (`preserveAspectRatio=none` with `vector-effect`) drew the sketch underline as three dashes. The path is now drawn in real pixels.
+- **Checked:**
+  - Frames were reviewed visually, and every preset was rendered to MP4 (in the scratchpad, not the repo).
+  - `motion-presets.spec.ts` passes. `phase5.spec.ts`: all Motion tests pass.
+  - The Cheap-mode block timed out once in a run that took about 8 hours of wall-clock time (the laptop likely slept). It passed on a rerun (4/4, 40 s).
+  - Backend typecheck passes. The full suite was not run.
+- **Next (proposed, waiting for the user):** a per-project "Video style" (Bold creator, Clean corporate, Explainer, Storyteller) that bundles the preset mix, caption style and music, plus a per-scene preset picker in AI Video Studio.
+
+### 2026-11-30 — Trending video styles, Phase 1: animated caption styles ✅ (docs/26)
+- **Research:** a web search of current Reels/Shorts trends showed that animated word-by-word captions are the strongest signal (Opus Pro, 13.5 M clips: 80 % captioned, 78.6 % animated). Plan written in [26-Trending-Video-Styles-Plan](26-Trending-Video-Styles-Plan.md): Phase 1 captions, Phase 2 Motion presets, Phase 3 AI video clips.
+- **Built:** six caption styles (`karaoke` default and unchanged, plus `word_pop`, `highlight`, `bounce`, `typewriter`, `clean`) as ASS override tags in `render/internal/captions.ts`. Precedence: video → brand kit → karaoke. Migration **`0039_caption_styles`** adds the columns on `videos` and `brand_kits`; tell parallel sessions before they use 0039.
+- **UI:** a "Captions" picker next to Music in AI Video Studio, and a "Caption style" field in the brand kit, each with a looping CSS sample.
+- **Gotchas:**
+  - ASS override tags carry over to later words on the same line, so every word resets what it animates.
+  - Scaling words on a shared line makes it shift sideways, so `bounce` stretches only vertically.
+  - The first highlight attempt used a thick `\bord` and looked lumpy. It is now a BorderStyle 3 box on a second layer.
+- **Checked:**
+  - Frames were rendered with ffmpeg and reviewed visually.
+  - `caption-styles.spec.ts` and `g3-brand-render.spec.ts` pass (17/17).
+  - Backend and web typecheck pass; module boundaries OK.
+  - The full suite was not run, and the web UI was not opened in a browser.
+- **Next:** Phase 2 Motion presets.
+
 ### 2026-11-27 (session 11, continued): Phase F4, git + CI safety net ✅ (no commits yet)
 - **Found:** `creatorflow-app` was already a git repo (initialised 2026-11-25 on `master`, **zero commits**, no remote), with a CI workflow from 2026-11-26. F4 therefore reviewed and hardened what existed instead of starting over.
 - **.gitignore gaps fixed:**

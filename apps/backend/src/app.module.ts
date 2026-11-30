@@ -20,12 +20,13 @@ import { PlatformAdminModule } from './modules/platform-admin/public';
 import { RenderModule } from './modules/render/public';
 import { OrchestrationModule } from './modules/orchestration/public';
 import { WorkspaceModule } from './modules/workspace/public';
+import { StyleModule } from './modules/style/public';
 import { AllExceptionsFilter } from './platform/exception.filter';
 import { PlatformModule } from './platform/platform.module';
 
 // Modules are added per phase (docs/13): review (6), publishing (7), analytics (8) still to come.
 @Module({
-  imports: [PlatformModule, AuditModule, AuthModule, WorkspaceModule, RenderModule, AiGatewayModule, MediaModule, ContentModule, NotificationsModule, ApprovalModule, PublishingModule, AnalyticsModule, ProductionModule, OrchestrationModule, OpsModule, BillingModule, LaunchModule, LifecycleModule, AssistantModule, PlatformAdminModule],
+  imports: [PlatformModule, AuditModule, AuthModule, WorkspaceModule, RenderModule, AiGatewayModule, MediaModule, ContentModule, NotificationsModule, ApprovalModule, PublishingModule, AnalyticsModule, ProductionModule, OrchestrationModule, OpsModule, BillingModule, LaunchModule, LifecycleModule, AssistantModule, PlatformAdminModule, StyleModule],
   controllers: [HealthController],
   providers: [{ provide: APP_FILTER, useClass: AllExceptionsFilter }],
 })

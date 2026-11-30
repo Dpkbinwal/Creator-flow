@@ -83,6 +83,20 @@ export const MUSIC_TRACKS = [
 export type MusicTrack = (typeof MUSIC_TRACKS)[number]['id'];
 export const MUSIC_TRACK_IDS = MUSIC_TRACKS.map((t) => t.id) as [MusicTrack, ...MusicTrack[]];
 
+// ---------- caption styles (docs/26) ----------
+/** Animated burned-in caption looks, after the word-by-word styles leading Reels and Shorts in 2026. */
+export const CAPTION_STYLES = [
+  { id: 'karaoke', label: 'Karaoke', hint: 'Short phrase; each word fills with the brand colour as it is spoken' },
+  { id: 'word_pop', label: 'Word pop', hint: 'One to three big words at a time; the spoken word pops in the brand colour' },
+  { id: 'highlight', label: 'Highlight', hint: 'Short phrase; a brand-colour marker sits behind the spoken word' },
+  { id: 'bounce', label: 'Bounce in', hint: 'Words bounce in one by one as they are spoken' },
+  { id: 'typewriter', label: 'Typewriter', hint: 'Words appear one by one, no motion' },
+  { id: 'clean', label: 'Clean', hint: 'Calm subtitle on a soft dark box; good for LinkedIn and corporate' },
+] as const;
+export type CaptionStyle = (typeof CAPTION_STYLES)[number]['id'];
+export const CAPTION_STYLE_IDS = CAPTION_STYLES.map((t) => t.id) as [CaptionStyle, ...CaptionStyle[]];
+export const DEFAULT_CAPTION_STYLE: CaptionStyle = 'karaoke';
+
 /** The brand kit's free-text music style → a library track (default: calm). */
 export function musicTrackFor(style: string | null | undefined): MusicTrack {
   const s = (style ?? '').toLowerCase();

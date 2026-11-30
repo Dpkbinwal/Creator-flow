@@ -1,3 +1,4 @@
+import type { TextImage } from './types';
 // Live provider adapters (docs/07 §7.1, docs/10 §8). Used only when AI_SIMULATE=false and a real key is stored.
 //
 // To take a provider live once its real key is added:
@@ -19,7 +20,7 @@ import type { NodeRequest } from './types';
 type Units = Record<string, number>;
 
 /** A text call as the content steps make it: a versioned system prompt, the user prompt, and an output budget. */
-export interface TextInput { promptId: string; system: string; user: string; maxOutTokens: number }
+export interface TextInput { promptId: string; system: string; user: string; maxOutTokens: number; /** docs/27: images to read first (vision providers). */ images?: TextImage[] }
 /** One still per scene. The adapter returns PNG or JPEG bytes; Ken Burns scales and crops them to the frame. */
 export interface ImageInput {
   prompt: string; width: number; height: number; seed: string;

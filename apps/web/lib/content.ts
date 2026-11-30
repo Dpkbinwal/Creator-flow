@@ -174,7 +174,7 @@ export function useRegenerate(projectId: string, run: Run | undefined, node: Con
 
 // ───────── visuals (Phase 5) ─────────
 export type VisualNode = 'image' | 'video' | 'edit' | 'qc';
-export interface StepCommand { runId: string; node: VisualNode; command: 'retry' | 'regenerate'; sceneNo?: number; guidance?: string }
+export interface StepCommand { runId: string; node: VisualNode; command: 'retry' | 'regenerate'; sceneNo?: number; guidance?: string; /** docs/27: images + their clips */ withClips?: boolean }
 
 /** POST /runs/:id/steps/:node/commands for one scene (or the whole step): retry a failed scene, regenerate one, re-render, re-check. */
 export function useStepCommand(projectId: string) {
@@ -184,7 +184,7 @@ export function useStepCommand(projectId: string) {
     mutationFn: async (c: StepCommand) =>
       (await api<Run>(`/runs/${c.runId}/steps/${c.node}/commands`, {
         method: 'POST',
-        body: { command: c.command, ...(c.sceneNo ? { sceneNo: c.sceneNo } : {}), ...(c.guidance?.trim() ? { guidance: c.guidance.trim() } : {}) },
+        body: { command: c.command, ...(c.sceneNo ? { sceneNo: c.sceneNo } : {}), ...(c.guidance?.trim() ? { guidance: c.guidance.trim() } : {}), ...(c.withClips ? { withClips: true } : {}) },
       })).data,
     onSuccess: (r) => {
       qc.setQueryData(['run', r.id], r);

@@ -113,6 +113,7 @@ export default function ProjectDetail() {
           </div>
           <div className="flex flex-wrap gap-2">
             {latest && <Link href={`/runs/${latest.id}`}><Button variant="secondary"><Icon name="flow" className="h-4 w-4" />Latest run</Button></Link>}
+            <Link href={`/projects/${p.id}/style`}><Button variant="secondary"><Icon name="layers" className="h-4 w-4" />Style</Button></Link>
             <Link href={`/projects/${p.id}/automation`}><Button><Icon name="play" className="h-3.5 w-3.5" />New run</Button></Link>
           </div>
         </div>

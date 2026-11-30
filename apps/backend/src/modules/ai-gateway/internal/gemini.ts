@@ -51,7 +51,7 @@ export function geminiTextAdapter(model = providerDef('gemini-flash')!.model): L
         headers: headers(key),
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: input.system }] },
-          contents: [{ role: 'user', parts: [{ text: input.user }] }],
+          contents: [{ role: 'user', parts: [...(input.images ?? []).map((im) => ({ inlineData: { mimeType: im.mime, data: im.data.toString('base64') } })), { text: input.user }] }],
           generationConfig: { responseMimeType: 'application/json', maxOutputTokens: Math.min(MAX_OUTPUT_CAP, input.maxOutTokens + THINKING_HEADROOM) },
         }),
       }, signal);

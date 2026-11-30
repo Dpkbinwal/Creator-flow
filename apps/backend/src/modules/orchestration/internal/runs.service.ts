@@ -172,7 +172,7 @@ export class RunsService implements OnModuleInit {
 
   // ───────────────────────── step commands (Retry / Skip / Regenerate) ─────────────────────────
 
-  async stepCommand(a: AuthContext, runId: string, node: string, command: 'retry' | 'skip' | 'regenerate', sceneNo?: number, guidance?: string) {
+  async stepCommand(a: AuthContext, runId: string, node: string, command: 'retry' | 'skip' | 'regenerate', sceneNo?: number, guidance?: string, withClips?: boolean) {
     await this.findRun(a, runId);
     const def = nodeDef(node);
     if (!def) throw Errors.notFound('Step');
@@ -231,6 +231,16 @@ export class RunsService implements OnModuleInit {
           for (const t of targets) await tx.stepTask.update({ where: { id: t.id }, data: { status: 'pending', regen: { increment: 1 }, output: Prisma.DbNull } });
           await tx.workflowStep.update({ where: { id: step.id }, data: { status: 'running', finishedAt: null, guidance: guidance ?? null, version: { increment: 1 } } });
           for (const t of targets) await this.engine.enqueueTask(tx, emit, t, ['pending']);
+          // docs/27 phase E: new images also remake those scenes' clips (picture scenes only: a Motion scene has no image).
+          if (withClips && node === 'image') {
+            const scenes = targets.filter((t) => !!(t.output as { imageAssetId?: string } | null)?.imageAssetId).map((t) => t.sceneNo);
+            const video = steps.find((s) => s.node === 'video');
+            if (video && scenes.length && ['succeeded', 'failed', 'waiting_gate'].includes(video.status)) {
+              const vt = await tx.stepTask.findMany({ where: { stepId: video.id, sceneNo: { in: scenes } } });
+              for (const t of vt) await tx.stepTask.update({ where: { id: t.id }, data: { status: 'pending', regen: { increment: 1 }, output: Prisma.DbNull } });
+              await tx.workflowStep.update({ where: { id: video.id }, data: { status: 'pending', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, guidance: null, version: { increment: 1 } } });
+            }
+          }
           // New scene media makes the final video stale: re-render and re-check it once the scenes finish.
           if (node === 'image' || node === 'video') {
             await tx.workflowStep.updateMany({
