@@ -54,7 +54,7 @@ jobs:
       - name: Lighthouse CI
         working-directory: apps/web
         run: npx -y @lhci/cli@0.14.0 autorun
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: lighthouse, path: apps/web/.lighthouseci, retention-days: 14 }
 
