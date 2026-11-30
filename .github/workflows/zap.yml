@@ -39,7 +39,7 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://localhost:3000/welcome > /dev/null && exit 0; sleep 2; done
           cat /tmp/web.log; exit 1
       - name: ZAP baseline
-        uses: zaproxy/action-baseline@v0.14.0
+        uses: zaproxy/action-baseline@v0.15.0
         with:
           target: ${{ env.TARGET || 'http://localhost:3000/welcome' }}
           rules_file_name: .zap/rules.tsv
