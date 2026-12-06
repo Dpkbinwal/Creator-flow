@@ -1,7 +1,7 @@
 'use client';
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError, setCsrf, type Me } from './api';
-import { applyTheme } from './theme';
+import { applyAppearance } from './theme';
 
 /** Current user. 401 → null (callers redirect to /login). Also keeps CSRF token and theme in sync. */
 export function useMe() {
@@ -11,7 +11,7 @@ export function useMe() {
       try {
         const { data } = await api<Me>('/me');
         setCsrf(data.csrfToken);
-        applyTheme(data.themePref);
+        applyAppearance(data.themePref, data.appearance);
         return data;
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) {

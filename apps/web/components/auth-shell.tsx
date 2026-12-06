@@ -2,7 +2,7 @@
 // Shared frame for the signed-out pages: sign in, sign up, invite, verify email, password reset.
 import { useState } from 'react';
 import { setCsrf, type Me } from '../lib/api';
-import { applyTheme } from '../lib/theme';
+import { applyAppearance } from '../lib/theme';
 import { Field, Input } from './ui';
 
 const PIPELINE = ['Niche', 'Script', 'Voice', 'Video', 'Approval', 'Publish'];
@@ -137,7 +137,7 @@ export function PasswordField({ id, label = 'Password', value, onChange, autoCom
 export function useEnterApp() {
   return (data: Me) => {
     setCsrf(data.csrfToken);
-    applyTheme(data.themePref);
+    applyAppearance(data.themePref, data.appearance);
     window.location.assign(!data.workspace && data.platformRole !== 'none' ? '/admin' : '/');
   };
 }

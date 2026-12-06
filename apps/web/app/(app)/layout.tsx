@@ -13,7 +13,7 @@ import { api, setCsrf, type Client, type Me, type Page, type Project, type Theme
 import { useApprovalCounts, useApprovalsLive } from '../../lib/approvals';
 import { useAccounts, usePublishingLive } from '../../lib/publishing';
 import { useMe } from '../../lib/session';
-import { applyTheme, resolveTheme, type Theme } from '../../lib/theme';
+import { applyTheme, watchSystemTheme } from '../../lib/theme';
 
 type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; soon?: string; count?: 'approvals' | 'reconnect' };
 type NavGroup = { title: string; items: NavItem[] };
@@ -57,8 +57,9 @@ const writeLast = (id: string) => { try { localStorage.setItem(LAST_PROJECT, id)
 const readLast = () => { try { return localStorage.getItem(LAST_PROJECT); } catch { return null; } };
 const initials = (s: string) => s.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
-const THEME_NEXT: Record<Theme, Theme> = { light: 'dark', dark: 'light' };
-const THEME_ICON: Record<Theme, IconName> = { light: 'sun', dark: 'moon' };
+// Header quick toggle cycles Light → Dark → System (Settings → Appearance has every option).
+const THEME_NEXT: Record<ThemePref, ThemePref> = { light: 'dark', dark: 'system', system: 'light' };
+const THEME_ICON: Record<ThemePref, IconName> = { light: 'sun', dark: 'moon', system: 'monitor' };
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const { data: me, isLoading } = useMe();
@@ -67,7 +68,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const qc = useQueryClient();
   const [navOpen, setNavOpen] = useState(false);
   const [lastProject, setLastProject] = useState<string | null>(null);
-  const sb = useSidebar();
+  const sb = useSidebar(!!me?.appearance?.sidebarPinned);
+  useEffect(() => watchSystemTheme(), []);
   const rail = sb.collapsed; // md+ only: the mobile drawer always shows labels
 
   const projects = useQuery({ queryKey: ['projects'], queryFn: async () => (await api<Page<Project>>('/projects?limit=100')).data, enabled: !!me });
@@ -114,8 +116,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   async function setTheme(themePref: ThemePref) {
     applyTheme(themePref);
-    const { data } = await api<Me>('/me', { method: 'PATCH', body: { themePref } });
-    qc.setQueryData(['me'], data);
+    qc.setQueryData(['me'], (m: Me | null | undefined) => (m ? { ...m, themePref } : m));
+    try {
+      const { data } = await api<Me>('/me', { method: 'PATCH', body: { themePref } });
+      qc.setQueryData(['me'], data);
+    } catch { applyTheme(me!.themePref); qc.setQueryData(['me'], me); }
   }
   async function logout() {
     await api('/auth/logout', { method: 'POST' }).catch(() => {});
@@ -232,7 +237,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <button aria-label="Menu" aria-expanded={navOpen} onClick={() => setNavOpen((o) => !o)} className="grid h-9 w-9 place-items-center rounded-ctl text-fg-2 hover:bg-surface-2 md:hidden">
             <Icon name="menu" className="h-5 w-5" />
           </button>
-          <button
+          {!sb.pinned && <button
             type="button"
             onClick={sb.toggle}
             aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
@@ -241,7 +246,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             className="hidden h-8 w-8 shrink-0 place-items-center rounded-ctl text-fg-3 hover:bg-surface-2 hover:text-fg md:grid"
           >
             <Icon name="columns" className="h-4 w-4" />
-          </button>
+          </button>}
           <QuickFind projects={items} clients={clients.data?.items ?? []} isAdmin={atLeast(me.role, 'admin')} />
           <div className="flex-1" />
           <button
@@ -254,12 +259,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </button>
           <NotificationBell isAdmin={atLeast(me.role, 'admin')} />
           <button
-            onClick={() => setTheme(THEME_NEXT[resolveTheme(me.themePref)])}
+            onClick={() => setTheme(THEME_NEXT[me.themePref])}
             className="inline-flex h-8 items-center gap-1.5 rounded-ctl border border-line px-2.5 text-sm text-fg-2 hover:bg-surface-2 hover:text-fg"
-            aria-label={`Theme: ${resolveTheme(me.themePref)}. Switch to ${THEME_NEXT[resolveTheme(me.themePref)]}`}
+            aria-label={`Theme: ${me.themePref}. Switch to ${THEME_NEXT[me.themePref]}`}
             title="Theme"
           >
-            <Icon name={THEME_ICON[resolveTheme(me.themePref)]} className="h-4 w-4" /><span className="hidden capitalize lg:inline">{resolveTheme(me.themePref)}</span>
+            <Icon name={THEME_ICON[me.themePref]} className="h-4 w-4" /><span className="hidden capitalize lg:inline">{me.themePref}</span>
           </button>
           <Link href="/settings" title={`${me.name} · ${me.role}`} className="grid h-8 w-8 place-items-center rounded-full bg-surface-3 text-[11px] font-semibold text-fg-2 hover:ring-2 hover:ring-line-2">
             <span className="sr-only">Your account</span><span aria-hidden>{initials(me.name)}</span>

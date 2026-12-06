@@ -1,5 +1,5 @@
 // Typed API client for /api/v1 (docs/09). Same-origin; the session cookie is HttpOnly.
-import type { ApiErrorBody, CaptionStyle, ErrorCode } from '@cf/shared';
+import type { ApiErrorBody, AppearancePrefs, CaptionStyle, ErrorCode } from '@cf/shared';
 
 let csrfToken: string | null = null;
 export const setCsrf = (t: string | null) => { csrfToken = t; };
@@ -56,6 +56,8 @@ export const atLeast = (role: Role | null | undefined, min: Role) => !!role && R
 export interface WorkspaceChoice { id: string; name: string; role: Role; status: WorkspaceStatus; plan: string | null }
 export interface Me {
   id: string; email: string; name: string; locale: string; themePref: ThemePref;
+  /** Settings → Appearance; the API fills defaults for missing keys. */
+  appearance: AppearancePrefs;
   /** Role in the current workspace; null when signed in without one (platform admin). */
   role: Role | null;
   workspace: { id: string; name: string; status: WorkspaceStatus; suspendReason: string | null } | null;

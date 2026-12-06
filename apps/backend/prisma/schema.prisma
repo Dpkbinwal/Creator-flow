@@ -68,6 +68,7 @@ model User {
   name             String
   locale           String            @default("en")
   themePref        ThemePref         @default(system) @map("theme_pref")
+  appearance       Json              @default("{}") // Settings → Appearance (AppearancePrefs in @cf/shared)
   lastLoginAt      DateTime?         @map("last_login_at") @db.Timestamptz(3)
   failedLoginCount Int               @default(0) @map("failed_login_count")
   lockedUntil      DateTime?         @map("locked_until") @db.Timestamptz(3)

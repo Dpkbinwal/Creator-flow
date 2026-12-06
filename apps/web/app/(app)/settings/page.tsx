@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Icon, type IconName } from '../../../components/icons';
+import { AppearanceSettings } from '../../../components/appearance-settings';
 import { HelpCard } from '../../../components/help-card';
 import { NotificationSettingsCard } from '../../../components/notification-settings';
 import { initials } from '../../../components/shell';
@@ -10,21 +11,15 @@ import { Badge, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PageHeader,
 import { api, ApiError, type Me, type ThemePref, type Workspace, atLeast } from '../../../lib/api';
 import { useUnsavedGuard } from '../../../lib/content';
 import { useMe } from '../../../lib/session';
-import { applyTheme, resolveTheme, type Theme } from '../../../lib/theme';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 
 const SECTIONS: { id: string; label: string; icon: IconName; admin?: boolean }[] = [
   { id: 'profile', label: 'Profile', icon: 'user' },
-  { id: 'appearance', label: 'Appearance', icon: 'sun' },
+  { id: 'appearance', label: 'Appearance', icon: 'palette' },
   { id: 'workspace', label: 'Workspace', icon: 'building' },
   { id: 'notifications', label: 'Notifications', icon: 'bell', admin: true },
   { id: 'help', label: 'Help', icon: 'compass' },
-];
-
-const THEMES: { id: Theme; label: string; hint: string }[] = [
-  { id: 'light', label: 'Light', hint: 'Bright and crisp' },
-  { id: 'dark', label: 'Dark', hint: 'Easy on the eyes' },
 ];
 
 export default function SettingsPage() {
@@ -59,10 +54,6 @@ export default function SettingsPage() {
   });
   const saveProfile = useMutation({
     mutationFn: () => api<Me>('/me', { method: 'PATCH', body: { name: profileName.trim() } }),
-    onSuccess: (r) => qc.setQueryData(['me'], r.data),
-  });
-  const saveTheme = useMutation({
-    mutationFn: (themePref: ThemePref) => { applyTheme(themePref); return api<Me>('/me', { method: 'PATCH', body: { themePref } }); },
     onSuccess: (r) => qc.setQueryData(['me'], r.data),
   });
 
@@ -127,26 +118,8 @@ export default function SettingsPage() {
             </Card>
           </Section>
 
-          <Section id="appearance" title="Appearance" desc="Saved to your account, so it follows you to any device.">
-            <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Theme">
-              {THEMES.map((t) => {
-                const on = resolveTheme(me.themePref) === t.id;
-                return (
-                  <button key={t.id} type="button" role="radio" aria-checked={on} onClick={() => saveTheme.mutate(t.id)} disabled={saveTheme.isPending}
-                    className={cx('group overflow-hidden rounded-card border text-left transition-all', on ? 'border-accent ring-2 ring-accent/30' : 'border-line hover:border-line-2')}>
-                    <ThemePreview kind={t.id} />
-                    <span className="flex items-center justify-between gap-2 border-t border-line bg-surface px-3 py-2.5">
-                      <span>
-                        <span className="block text-sm font-medium">{t.label}</span>
-                        <span className="block text-xs text-fg-3">{t.hint}</span>
-                      </span>
-                      <span className={cx('grid h-4 w-4 place-items-center rounded-full border', on ? 'border-accent bg-accent' : 'border-line-2')}>{on && <span className="h-1.5 w-1.5 rounded-full bg-bg" />}</span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mt-2 empty:hidden"><ErrorBanner error={saveTheme.error} /></div>
+          <Section id="appearance" title="Appearance" desc="Theme, palettes, glass, font and size. Saved to your account, so it follows you to any device.">
+            <AppearanceSettings me={me} />
           </Section>
 
           <Section id="workspace" title="Workspace" desc={isAdmin ? 'Defaults for new projects and runs across every client.' : 'Only admins can change these.'}
@@ -223,21 +196,4 @@ function SaveState({ dirty, saved }: { dirty: boolean; saved: boolean }) {
   if (dirty) return <span className="inline-flex items-center gap-1.5 text-sm text-warn"><span className="h-1.5 w-1.5 rounded-full bg-warn" />Unsaved changes</span>;
   if (saved) return <span role="status" className="inline-flex items-center gap-1.5 text-sm text-ok animate-fade-in"><Icon name="check" className="h-4 w-4" />Saved</span>;
   return null;
-}
-
-/** A miniature of the app in each theme. Colours are fixed here on purpose: it previews the other theme. */
-function ThemePreview({ kind }: { kind: Theme }) {
-  const pane = (dark: boolean) => (
-    <span className={cx('flex h-full flex-1 gap-1.5 p-2.5', dark ? 'bg-[#0b0b0c]' : 'bg-[#f7f7f8]')}>
-      <span className={cx('w-1/4 space-y-1 rounded-[4px] p-1', dark ? 'bg-[#17171a]' : 'bg-white')}>
-        {[70, 50, 60].map((x, i) => <span key={i} className={cx('block h-1 rounded-full', dark ? 'bg-[#3a3a40]' : 'bg-[#dcdce0]')} style={{ width: `${x}%` }} />)}
-      </span>
-      <span className="flex-1 space-y-1.5">
-        <span className={cx('block h-1.5 w-1/2 rounded-full', dark ? 'bg-[#e8e8ea]' : 'bg-[#18181b]')} />
-        <span className={cx('block h-8 rounded-[4px] border', dark ? 'border-[#26262b] bg-[#17171a]' : 'border-[#e6e6ea] bg-white')} />
-        <span className="block h-1.5 w-1/3 rounded-full bg-[#7c6cf2]" />
-      </span>
-    </span>
-  );
-  return <span className="flex h-24">{pane(kind === 'dark')}</span>;
 }

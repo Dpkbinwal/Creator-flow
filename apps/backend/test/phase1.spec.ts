@@ -141,6 +141,20 @@ describe('auth', () => {
     expect(r.status).toBe(200);
     expect(r.body.themePref).toBe('dark');
   });
+
+  it('stores appearance prefs with defaults, merges partial updates and rejects bad values', async () => {
+    const s = await login(W.A.adminEmail);
+    const first = await s.agent.get(`${API}/me`);
+    expect(first.body.appearance).toEqual({ lightPalette: 'creatorflow', darkPalette: 'creatorflow', glass: false, sidebarPinned: false, font: 'geist', scale: 100 });
+    expect((await patch(s, '/me', { themePref: 'system', appearance: { darkPalette: 'orchid', glass: true } })).status).toBe(200);
+    const r = await patch(s, '/me', { appearance: { scale: 110 } });
+    expect(r.status).toBe(200);
+    expect(r.body.themePref).toBe('system');
+    expect(r.body.appearance).toMatchObject({ darkPalette: 'orchid', glass: true, scale: 110, lightPalette: 'creatorflow' });
+    for (const bad of [{ scale: 105 }, { lightPalette: 'neon' }, { font: 'comic' }, { glass: 'yes' }, { extra: 1 }]) {
+      expect((await patch(s, '/me', { appearance: bad })).status).toBe(400);
+    }
+  });
 });
 
 describe('CSRF', () => {

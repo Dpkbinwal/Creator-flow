@@ -364,8 +364,11 @@ const SB_MAX = 420;
 export const SB_RAIL = 64;
 const SB_SNAP = 150; // dragged narrower than this → collapse to the icon rail
 
-/** Sidebar width and collapsed state, remembered in this browser. Ctrl+B / ⌘B toggles collapse. */
-export function useSidebar() {
+/**
+ * Sidebar width and collapsed state, remembered in this browser. Ctrl+B / ⌘B toggles collapse.
+ * `pinned` (Settings → Appearance → Don't collapse the sidebar) keeps it open: toggles and drag-to-rail do nothing.
+ */
+export function useSidebar(pinned = false) {
   const [width, setWidth] = useState(SB_DEFAULT);
   const [collapsed, setCollapsed] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -379,12 +382,15 @@ export function useSidebar() {
   const save = (w: number, c: boolean) => { try { localStorage.setItem(SB_KEY, JSON.stringify({ width: w, collapsed: c })); } catch { /* private mode */ } };
   const state = useRef({ width, collapsed });
   state.current = { width, collapsed };
+  const pinnedRef = useRef(pinned);
+  pinnedRef.current = pinned;
 
-  const toggle = () => { const c = !state.current.collapsed; setCollapsed(c); save(state.current.width, c); };
+  const toggle = () => { if (pinnedRef.current) return; const c = !state.current.collapsed; setCollapsed(c); save(state.current.width, c); };
   const reset = () => { setWidth(SB_DEFAULT); setCollapsed(false); save(SB_DEFAULT, false); };
   const nudge = (d: number) => {
-    if (state.current.collapsed) { if (d > 0) toggle(); return; }
+    if (state.current.collapsed && !pinnedRef.current) { if (d > 0) toggle(); return; }
     const w = state.current.width + d;
+    if (w < SB_MIN && pinnedRef.current) { setWidth(SB_MIN); save(SB_MIN, false); return; }
     if (w < SB_MIN) { setCollapsed(true); save(state.current.width, true); return; }
     const nw = Math.min(SB_MAX, w); setWidth(nw); save(nw, false);
   };
@@ -417,7 +423,7 @@ export function useSidebar() {
     let c = state.current.collapsed;
     const move = (ev: PointerEvent) => {
       const x = ev.clientX;
-      if (x < SB_SNAP) { c = true; w = start; setCollapsed(true); setWidth(start); return; }
+      if (x < SB_SNAP && !pinnedRef.current) { c = true; w = start; setCollapsed(true); setWidth(start); return; }
       c = false;
       w = Math.min(SB_MAX, Math.max(SB_MIN, x));
       setCollapsed(false);
@@ -437,7 +443,8 @@ export function useSidebar() {
     el.addEventListener('pointercancel', up);
   };
 
-  return { width: collapsed ? SB_RAIL : width, collapsed, dragging, toggle, reset, nudge, startDrag };
+  const isRail = collapsed && !pinned;
+  return { width: isRail ? SB_RAIL : width, collapsed: isRail, pinned, dragging, toggle, reset, nudge, startDrag };
 }
 
 export function SidebarResizer({ sb }: { sb: ReturnType<typeof useSidebar> }) {

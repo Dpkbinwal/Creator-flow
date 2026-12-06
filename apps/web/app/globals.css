@@ -2,26 +2,28 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Design tokens from prototype v2 (docs/18 §5). Light on :root; dark via system preference
-   unless the user forced light, or via data-theme="dark". */
+/* Design tokens from prototype v2 (docs/18 §5). Light on :root; dark via system preference unless the user forced
+   light, or via data-theme="dark". Settings → Appearance adds, on <html>:
+     data-palette  one of the palettes below (the default CreatorFlow palette is the base tokens),
+     data-glass    translucent surfaces over a tinted backdrop,
+     data-font / data-scale  UI font and size.
+   Every appearance rule also requires data-theme, so public pages that clear it (review links) stay neutral.
+   Palettes only change neutrals and the accent; status colours (ok/warn/bad/info) stay readable everywhere. */
 :root {
-  --bg: #fafafa; --surface: #ffffff; --surface-2: #f5f5f6; --surface-3: #ededef; --line: #ececee; --line-2: #dddde1;
+  --bg: #fafafa; --surface-base: #ffffff; --surface-2: #f5f5f6; --surface-3: #ededef; --line: #ececee; --line-2: #dddde1;
   --fg: #111113; --fg-2: #56575f; --fg-3: #696a72;
-  --ink: #111113; --ink-fg: #ffffff;
-  --accent: #5a46d4; --accent-soft: rgba(90, 70, 212, 0.08);
+  --accent: #5a46d4;
   --ok: #12733a; --ok-soft: rgba(18, 115, 58, 0.07); --warn: #965a06; --warn-soft: rgba(202, 138, 4, 0.09);
   --bad: #c42f3c; --bad-soft: rgba(196, 47, 60, 0.06); --info: #2f62c9; --info-soft: rgba(47, 98, 201, 0.07);
   --shadow: 0 1px 2px rgba(17, 17, 19, 0.04), 0 12px 32px rgba(17, 17, 19, 0.08);
-  /* Platform marks (prototype --s1..--s4): YouTube, Instagram, Facebook, Threads. */
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --bg: #0c0c0e; --surface: #131315; --surface-2: #19191c; --surface-3: #222226; --line: #202024; --line-2: #2d2d32;
+    --bg: #0c0c0e; --surface-base: #131315; --surface-2: #19191c; --surface-3: #222226; --line: #202024; --line-2: #2d2d32;
     --fg: #ededef; --fg-2: #a1a2a9; --fg-3: #8b8c94;
-    --ink: #ededef; --ink-fg: #111113;
-    --accent: #9e91f7; --accent-soft: rgba(158, 145, 247, 0.11);
+    --accent: #9e91f7;
     --ok: #47c47c; --ok-soft: rgba(71, 196, 124, 0.09); --warn: #e3ad4b; --warn-soft: rgba(227, 173, 75, 0.09);
     --bad: #ef6672; --bad-soft: rgba(239, 102, 114, 0.09); --info: #78a3f4; --info-soft: rgba(120, 163, 244, 0.09);
     --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
@@ -30,10 +32,9 @@
   }
 }
 :root[data-theme='dark'] {
-  --bg: #0c0c0e; --surface: #131315; --surface-2: #19191c; --surface-3: #222226; --line: #202024; --line-2: #2d2d32;
+  --bg: #0c0c0e; --surface-base: #131315; --surface-2: #19191c; --surface-3: #222226; --line: #202024; --line-2: #2d2d32;
   --fg: #ededef; --fg-2: #a1a2a9; --fg-3: #8b8c94;
-  --ink: #ededef; --ink-fg: #111113;
-  --accent: #9e91f7; --accent-soft: rgba(158, 145, 247, 0.11);
+  --accent: #9e91f7;
   --ok: #47c47c; --ok-soft: rgba(71, 196, 124, 0.09); --warn: #e3ad4b; --warn-soft: rgba(227, 173, 75, 0.09);
   --bad: #ef6672; --bad-soft: rgba(239, 102, 114, 0.09); --info: #78a3f4; --info-soft: rgba(120, 163, 244, 0.09);
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
@@ -41,8 +42,49 @@
   color-scheme: dark;
 }
 
+/* Palettes (light and dark variant each; contrast checked by scripts/check-palettes.mjs). */
+:root[data-theme='light'][data-palette='studio'] { --bg: #f7f8fa; --surface-base: #ffffff; --surface-2: #f1f3f6; --surface-3: #e7eaf0; --line: #e6e9ef; --line-2: #d6dbe4; --fg: #0f1420; --fg-2: #4f5868; --fg-3: #5f6877; --accent: #2558d9; }
+:root[data-theme='dark'][data-palette='studio'] { --bg: #0b0d12; --surface-base: #11141b; --surface-2: #171b24; --surface-3: #20252f; --line: #1e222b; --line-2: #2b313c; --fg: #e9ecf2; --fg-2: #a0a8b6; --fg-3: #8a92a0; --accent: #6f9bff; }
+:root[data-theme='light'][data-palette='canopy'] { --bg: #f9f8f4; --surface-base: #fffefb; --surface-2: #f3f1ea; --surface-3: #e9e6dc; --line: #e8e5da; --line-2: #d9d4c6; --fg: #1a1912; --fg-2: #57544a; --fg-3: #67635a; --accent: #7a6512; }
+:root[data-theme='dark'][data-palette='canopy'] { --bg: #0f0e0a; --surface-base: #16150f; --surface-2: #1d1b14; --surface-3: #27241b; --line: #24221a; --line-2: #343026; --fg: #efece2; --fg-2: #aba596; --fg-3: #958f80; --accent: #d9b648; }
+:root[data-theme='light'][data-palette='current'] { --bg: #f6f9f9; --surface-base: #ffffff; --surface-2: #eff4f4; --surface-3: #e3ebeb; --line: #e2eaea; --line-2: #d0dcdc; --fg: #0e1a1a; --fg-2: #4d5d5d; --fg-3: #5d6d6d; --accent: #0f766e; }
+:root[data-theme='dark'][data-palette='current'] { --bg: #0a0f10; --surface-base: #101718; --surface-2: #161e1f; --surface-3: #1f2a2b; --line: #1c2627; --line-2: #2a3638; --fg: #e6efef; --fg-2: #9cadad; --fg-3: #869898; --accent: #3cc9bb; }
+:root[data-theme='light'][data-palette='hearth'] { --bg: #f8f9f6; --surface-base: #ffffff; --surface-2: #f1f3ee; --surface-3: #e6eae0; --line: #e5e9df; --line-2: #d4dacb; --fg: #141a10; --fg-2: #525a4b; --fg-3: #626b5b; --accent: #3f7a1f; }
+:root[data-theme='dark'][data-palette='hearth'] { --bg: #0c0f0a; --surface-base: #131711; --surface-2: #191e16; --surface-3: #23291f; --line: #20261c; --line-2: #2e3529; --fg: #e9eee4; --fg-2: #a3ad9a; --fg-3: #8d9784; --accent: #7fc955; }
+:root[data-theme='light'][data-palette='orchid'] { --bg: #fbf7fa; --surface-base: #ffffff; --surface-2: #f6eff4; --surface-3: #eee3eb; --line: #eee4ec; --line-2: #e0d2dc; --fg: #1c1219; --fg-2: #5e4f59; --fg-3: #6f5e69; --accent: #b42a7a; }
+:root[data-theme='dark'][data-palette='orchid'] { --bg: #100b0f; --surface-base: #171116; --surface-2: #1e161c; --surface-3: #291f27; --line: #261c24; --line-2: #362a33; --fg: #f1e8ee; --fg-2: #b3a0ad; --fg-3: #9c8996; --accent: #f07ac0; }
+
+/* Derived tokens: one place, so palettes stay short. */
+:root {
+  --surface: var(--surface-base);
+  --accent-soft: color-mix(in srgb, var(--accent) 9%, transparent);
+  --ink: var(--fg); --ink-fg: var(--surface-base);
+  --font-ui: var(--font-geist-sans);
+  --glass-backdrop: none;
+}
+
+/* Glass mode: surfaces become translucent and blur what is behind them, over a soft accent-tinted backdrop. */
+:root[data-theme][data-glass] {
+  --surface: color-mix(in srgb, var(--surface-base) 68%, transparent);
+  --glass-backdrop: radial-gradient(1200px 700px at 0% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%),
+    radial-gradient(900px 600px at 100% 100%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%);
+}
+:root[data-theme][data-glass] body { background-image: var(--glass-backdrop); background-attachment: fixed; }
+:root[data-theme][data-glass] .bg-surface { -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%); }
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-theme][data-glass] { --surface: var(--surface-base); }
+  :root[data-theme][data-glass] .bg-surface { backdrop-filter: none; -webkit-backdrop-filter: none; }
+}
+
+/* Font and UI scale. Type sizes and Tailwind spacing are rem, so the root size scales the whole UI. */
+:root[data-theme][data-font='inter'] { --font-ui: var(--font-inter), var(--font-geist-sans); }
+:root[data-theme][data-font='system'] { --font-ui: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+:root[data-theme][data-scale='90'] { font-size: 90%; }
+:root[data-theme][data-scale='110'] { font-size: 110%; }
+:root[data-theme][data-scale='125'] { font-size: 125%; }
+
 html, body { background: var(--bg); color: var(--fg); }
-body { font-size: 14px; line-height: 20px; -webkit-font-smoothing: antialiased; }
+body { font-size: 0.875rem; line-height: 1.25rem; -webkit-font-smoothing: antialiased; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Sidebar: a thin scrollbar that only shows on hover, so it never covers the resize edge. */

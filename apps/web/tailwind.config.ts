@@ -18,7 +18,7 @@ export default {
         bad: v('bad'), 'bad-soft': v('bad-soft'), info: v('info'), 'info-soft': v('info-soft'),
       },
       borderRadius: { DEFAULT: '10px', card: '10px', ctl: '8px' },
-      fontFamily: { sans: ['var(--font-geist-sans)', 'ui-sans-serif', 'system-ui', 'sans-serif'], mono: ['var(--font-geist-mono)', 'ui-monospace', 'monospace'] },
+      fontFamily: { sans: ['var(--font-ui)', 'ui-sans-serif', 'system-ui', 'sans-serif'], mono: ['var(--font-geist-mono)', 'ui-monospace', 'monospace'] },
       keyframes: {
         indeterminate: { '0%': { transform: 'translateX(-100%)' }, '100%': { transform: 'translateX(260%)' } },
         'fade-in': { from: { opacity: '0' }, to: { opacity: '1' } },
@@ -44,7 +44,8 @@ export default {
         'flow-y': 'flow-y 0.6s linear infinite',
         'flow-x-rev': 'flow-x-rev 0.6s linear infinite',
       },
-      fontSize: { xs: ['12px', '16px'], sm: ['13px', '18px'], base: ['14px', '20px'], md: ['16px', '22px'], lg: ['20px', '26px'], xl: ['26px', '32px'] },
+      // rem (16px base), so Settings → Appearance → UI scale resizes text with the spacing scale.
+      fontSize: { xs: ['0.75rem', '1rem'], sm: ['0.8125rem', '1.125rem'], base: ['0.875rem', '1.25rem'], md: ['1rem', '1.375rem'], lg: ['1.25rem', '1.625rem'], xl: ['1.625rem', '2rem'] },
     },
   },
   plugins: [],

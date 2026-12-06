@@ -29,8 +29,26 @@ const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'must be a #RRGGBB colour');
 
 // ---------- auth & team ----------
 export const LoginBody = z.object({ email, password: z.string().min(1).max(200) });
+/** Appearance (Settings → Appearance). A palette has a light and a dark variant; the user picks one for each mode. */
+export const PALETTES = ['creatorflow', 'studio', 'canopy', 'current', 'hearth', 'orchid'] as const;
+export const UI_FONTS = ['geist', 'inter', 'system'] as const;
+export const UI_SCALES = [90, 100, 110, 125] as const;
+export const AppearancePrefs = z
+  .object({
+    lightPalette: z.enum(PALETTES),
+    darkPalette: z.enum(PALETTES),
+    glass: z.boolean(),
+    sidebarPinned: z.boolean(),
+    font: z.enum(UI_FONTS),
+    scale: z.union([z.literal(90), z.literal(100), z.literal(110), z.literal(125)]),
+  })
+  .strict();
+export type AppearancePrefs = z.infer<typeof AppearancePrefs>;
+export const DEFAULT_APPEARANCE: AppearancePrefs = {
+  lightPalette: 'creatorflow', darkPalette: 'creatorflow', glass: false, sidebarPinned: false, font: 'geist', scale: 100,
+};
 export const UpdateMeBody = z
-  .object({ name: name.optional(), locale: lang.optional(), themePref: z.enum(THEME_PREFS).optional() })
+  .object({ name: name.optional(), locale: lang.optional(), themePref: z.enum(THEME_PREFS).optional(), appearance: AppearancePrefs.partial().strict().optional() })
   .strict();
 export const InviteBody = z.object({ email, name: name.optional(), role: z.enum(ASSIGNABLE_ROLES) }).strict();
 export const UpdateMemberBody = z

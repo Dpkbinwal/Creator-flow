@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import type { SignupBody, UpdateMeBody } from '@cf/shared';
+import { AppearancePrefs, DEFAULT_APPEARANCE, type SignupBody, type UpdateMeBody } from '@cf/shared';
 import { config, webPublicUrl } from '../../../platform/config';
 import { randomToken, sha256 } from '../../../platform/crypto';
 import { Errors } from '../../../platform/errors';
@@ -147,6 +147,7 @@ export class AuthService {
       name: u.name,
       locale: u.locale,
       themePref: u.themePref,
+      appearance: readAppearance(u.appearance),
       role,
       workspace: currentWs,
       workspaces,
@@ -158,8 +159,11 @@ export class AuthService {
   }
 
   async updateMe(a: AuthContext, input: z.output<typeof UpdateMeBody>) {
-    const before = await this.prisma.user.findUniqueOrThrow({ where: { id: a.userId }, select: { name: true, locale: true, themePref: true } });
-    await this.prisma.user.update({ where: { id: a.userId }, data: input });
+    const before = await this.prisma.user.findUniqueOrThrow({ where: { id: a.userId }, select: { name: true, locale: true, themePref: true, appearance: true } });
+    const { appearance, ...rest } = input;
+    // Partial appearance updates merge onto what is stored, so two toggles in quick succession never drop each other.
+    const data = appearance ? { ...rest, appearance: { ...readAppearance(before.appearance), ...appearance } } : rest;
+    await this.prisma.user.update({ where: { id: a.userId }, data });
     await this.audit.record({ workspaceId: a.workspaceId || null, actorKind: 'user', actorId: a.userId, action: 'user.update_self', targetType: 'user', targetId: a.userId, before, after: input, ip: a.ip });
     return this.profile(a);
   }
@@ -297,4 +301,15 @@ export class AuthService {
     });
     return this.switchWorkspace(a, ws.id);
   }
+}
+
+/** Stored appearance with defaults for missing or invalid keys (rows from before 0044 hold `{}`). */
+export function readAppearance(raw: unknown): AppearancePrefs {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const out: Record<string, unknown> = { ...DEFAULT_APPEARANCE };
+  for (const k of Object.keys(DEFAULT_APPEARANCE) as (keyof AppearancePrefs)[]) {
+    const one = AppearancePrefs.shape[k].safeParse(src[k]);
+    if (one.success) out[k] = one.data;
+  }
+  return out as AppearancePrefs;
 }
