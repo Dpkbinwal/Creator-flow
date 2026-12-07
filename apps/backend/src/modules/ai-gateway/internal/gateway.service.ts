@@ -74,10 +74,18 @@ export class AiGatewayService {
 
   // ───────────────────────── availability ─────────────────────────
 
+  /** Local providers backed by a real engine in this process (the voice worker), only when it runs for real. */
+  private hasLocalEngine(id: string): boolean {
+    return (id === 'kokoro' || id === 'whisper-cpp') && config.LOCAL_VOICE === 'real';
+  }
+
   private async availability(ws: string, def: ProviderDef, key?: KeyState, fault?: SimFault): Promise<Availability> {
     fault ??= await this.sim.fault(ws, def.id);
     if (def.tier === 'local') {
       if (def.needsGpu && !localGpu) return { ok: false, status: 'unavailable', reason: 'needs an NVIDIA GPU (none on this machine)', incident: false };
+      // docs/29 B9: live mode never answers with simulated output. A local provider needs a real engine on this
+      // machine (Kokoro and Whisper today); Ollama/ComfyUI have none yet and would fall into the simulator.
+      if (!aiSimulation && !this.hasLocalEngine(def.id)) return { ok: false, status: 'not_configured', reason: 'local engine not built yet', incident: false };
       if (fault === 'down') return { ok: false, status: 'down', reason: 'local engine not responding', incident: true };
       return { ok: true, status: fault === 'slow' ? 'degraded' : 'up', reason: fault === 'slow' ? 'slow responses' : null, incident: false };
     }
@@ -239,6 +247,7 @@ export class AiGatewayService {
       // Live mode must never answer with simulated output; the router moves on to the next provider.
       throw PermanentError(`${def.label} has no live adapter for ${request.kind} requests.`);
     }
+    if (!aiSimulation && def.tier === 'local' && !this.hasLocalEngine(def.id)) throw PermanentError(`${def.label} has no local engine yet (docs/29 B9).`);
     const fault = await this.sim.fault(ws, def.id);
     const pace = (fault === 'slow' ? 6 : 1) * config.FAKE_SPEED * def.speed * 1000;
 

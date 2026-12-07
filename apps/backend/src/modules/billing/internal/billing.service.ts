@@ -60,8 +60,9 @@ interface Quote {
 }
 type StoredQuote = Omit<Quote, 'periodStart' | 'periodEnd' | 'coupon'> & { periodStart: string; periodEnd: string; couponId: string | null };
 /**
- * A checkout in progress (Redis). The quote is fixed when the checkout starts: the customer pays exactly that, on our
- * simulated page within 30 minutes or on the provider's page possibly hours later, and the invoice records it.
+ * A checkout in progress (Postgres `checkout_sessions`, docs/29 B7; it was Redis). The quote is fixed when the checkout
+ * starts: the customer pays exactly that, on our simulated page within 30 minutes or on the provider's page possibly
+ * hours later, and the invoice records it. The session is consumed in the transaction that applies the payment.
  */
 interface CheckoutSession { workspaceId: string; userId: string; mode: 'plan' | 'card'; planId?: PlanId; interval?: BillingInterval; quote?: StoredQuote; amount?: number; currency?: Currency; quotedAt?: string; linkId?: string }
 /** Pay-by-link sessions live as long as the link (24 h) plus a margin for the webhook. */
@@ -356,8 +357,28 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     }
     const token = randomToken(24);
     if (this.payments.createLink) return this.hostedCheckout(a, s, token);
-    await this.redis.set(`cf:checkout:${token}`, JSON.stringify(s), 'EX', CHECKOUT_TTL_S);
+    await this.saveSession(token, s, CHECKOUT_TTL_S * 1000);
     return { url: `/api/v1/billing/sim-checkout/${token}` };
+  }
+
+  // ───────────── checkout sessions (Postgres, docs/29 B7) ─────────────
+
+  private async saveSession(token: string, s: CheckoutSession, ttlMs: number) {
+    await this.prisma.checkoutSession.create({ data: { token, workspaceId: s.workspaceId, data: s as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + ttlMs) } });
+  }
+
+  /** The session if it exists and is unused; `anyAge` ignores expiry (money already captured must still be applied). */
+  private async readSession(token: string, anyAge = false): Promise<{ s: CheckoutSession; consumed: boolean } | null> {
+    if (!/^[\w-]{20,64}$/.test(token)) return null;
+    const row = await this.prisma.checkoutSession.findUnique({ where: { token } });
+    if (!row || (!anyAge && row.expiresAt <= new Date())) return null;
+    return { s: row.data as unknown as CheckoutSession, consumed: !!row.consumedAt };
+  }
+
+  /** Marks the session used, once. Inside the applying transaction: a rollback leaves it for the next try. */
+  private async consumeSession(db: Tx | PrismaService, token: string, anyAge = false): Promise<boolean> {
+    const r = await db.checkoutSession.updateMany({ where: { token, consumedAt: null, ...(anyAge ? {} : { expiresAt: { gt: new Date() } }) }, data: { consumedAt: new Date() } });
+    return r.count === 1;
   }
 
   /** The rules a new plan or an upgrade must meet (checkout and the price preview). */
@@ -415,7 +436,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       expiresAt: new Date(now.getTime() + LINK_TTL_MS),
     });
     const stored: CheckoutSession = { ...s, amount, currency, quotedAt: now.toISOString(), linkId: link.id };
-    await this.redis.set(`cf:checkout:${token}`, JSON.stringify(stored), 'PX', LINK_TTL_MS + 3_600_000);
+    await this.saveSession(token, stored, LINK_TTL_MS + 3_600_000);
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'billing.payment_link', targetType: 'workspace', targetId: a.workspaceId, after: { mode: s.mode, planId: s.planId ?? null, amount, currency, linkId: link.id }, ip: a.ip });
     return { url: link.url };
   }
@@ -526,7 +547,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
 
   /** Simulation only: the stand-in for the provider's hosted checkout (test cards, Pay / Cancel). */
   async checkoutPage(token: string): Promise<string> {
-    const raw = /^[\w-]{20,64}$/.test(token) ? await this.redis.get(`cf:checkout:${token}`) : null;
+    const open = await this.readSession(token);
+    const raw = open && !open.consumed ? open.s : null;
     const esc = (t: string) => t.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
     const page = (body: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Checkout (simulated)</title><style>
       :root{color-scheme:light dark;--bg:#f6f6f7;--card:#fff;--fg:#111113;--fg2:#56575f;--line:#e3e3e6;--acc:#5a46d4}
@@ -541,7 +563,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       .row{display:flex;gap:10px;margin-top:16px}a.btn{flex:1;text-align:center;padding:11px;border-radius:9px;text-decoration:none;font-weight:600}
       .pay{background:var(--acc);color:#fff}.cancel{border:1px solid var(--line);color:var(--fg)}</style></head><body><main>${body}</main></body></html>`;
     if (!raw) return page('<span class="sim">Simulated checkout</span><h1>This checkout has expired</h1><p>Checkout links work once and for 30 minutes. Go back to Billing and start again.</p><div class="row"><a class="btn cancel" href="/billing">Back to Billing</a></div>');
-    const s = JSON.parse(raw) as CheckoutSession;
+    const s = raw;
     const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: s.workspaceId }, select: { name: true } });
     const q = s.quote;
     const money = (n: number) => fmtMoney(n, q?.currency ?? 'USD');
@@ -562,16 +584,20 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
   /** Step 2: the provider sends the browser back. Applies the purchase (or the card) and answers where to go next. */
   async complete(a: AuthContext, q: Record<string, string | undefined>): Promise<string> {
     if (this.payments.verifyReturn) return this.completeHosted(a, q);
-    const raw = q.session && /^[\w-]{20,64}$/.test(q.session) ? await this.redis.getdel(`cf:checkout:${q.session}`) : null;
-    if (!raw) return '/billing?checkout=expired';
-    const s = JSON.parse(raw) as CheckoutSession;
+    const open = q.session ? await this.readSession(q.session) : null;
+    if (!open || open.consumed) return '/billing?checkout=expired';
+    const s = open.s;
     if (s.workspaceId !== a.workspaceId) throw Errors.forbidden('This checkout belongs to another workspace.');
-    if (q.cancel) return '/billing?checkout=canceled';
     const sim = SIM_CARDS[q.card as SimCard];
-    if (!sim) return '/billing?checkout=canceled';
+    if (q.cancel || !sim) {
+      await this.consumeSession(this.prisma, q.session!);
+      return '/billing?checkout=canceled';
+    }
     const card: Card = { brand: sim.brand, last4: q.card! };
 
     const result = await this.prisma.$transaction(async (tx) => {
+      // Used once, in this transaction: a failure below rolls back and the session can be completed again.
+      if (!(await this.consumeSession(tx, q.session!))) return { status: 'expired' as const, invoiceId: null };
       const sub = await this.locked(tx, a.workspaceId);
       if (s.mode === 'card') {
         // A declined card is not saved; a good one is, and every unpaid invoice is retried with it.
@@ -586,6 +612,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       const inv = await this.applyPaidQuote(tx, s, `checkout:${q.session}`, { ref: charge.ref, card, saveCard: true });
       return { status: 'paid' as const, invoiceId: inv.id, before: sub.planId };
     });
+    if (result.status === 'expired') return '/billing?checkout=expired'; // a second tab used it first
 
     await this.audit.record({
       workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId,
@@ -623,12 +650,14 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
    * - card (pay now): every unpaid invoice is marked paid and a past-due subscription is active again.
    */
   private async applyHostedPayment(token: string, paymentId: string, actor: { kind: 'user' | 'system'; userId?: string; ip?: string | null; workspaceId?: string }, paidMinor?: number) {
-    const raw = await this.redis.getdel(`cf:checkout:${token}`);
-    if (!raw) {
+    const already = async () => {
       const done = await this.prisma.invoice.findUnique({ where: { idempotencyKey: `checkout:${token}` }, select: { id: true } });
       return done ? { status: 'paid' as const, invoiceId: done.id } : { status: 'expired' as const, invoiceId: null };
-    }
-    const s = JSON.parse(raw) as CheckoutSession;
+    };
+    // docs/29 B7: the money is captured, so an old session still applies (anyAge); only "never existed" is expired.
+    const open = await this.readSession(token, true);
+    if (!open || open.consumed) return already();
+    const s = open.s;
     if (actor.workspaceId && s.workspaceId !== actor.workspaceId) throw Errors.forbidden('This checkout belongs to another workspace.');
     if (paidMinor !== undefined && this.payments.minorUnits && paidMinor !== this.payments.minorUnits(s.amount ?? 0)) {
       // The amount paid is not the amount quoted: never apply it silently.
@@ -638,6 +667,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     }
     const brand = this.payments.id === 'razorpay' ? 'Razorpay' : 'Card';
     const result = await this.prisma.$transaction(async (tx) => {
+      // Consumed with the payment applied, or not at all (rollback → the webhook retry applies it).
+      if (!(await this.consumeSession(tx, token, true))) return null;
       const sub = await this.locked(tx, s.workspaceId);
       if (s.mode === 'card') {
         const unpaid = await tx.invoice.findMany({ where: { workspaceId: s.workspaceId, status: { in: ['open', 'failed'] } }, select: { id: true } });
@@ -648,6 +679,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       const inv = await this.applyPaidQuote(tx, s, `checkout:${token}`, { ref: paymentId, card: { brand, last4: '' }, saveCard: false });
       return { status: 'paid' as const, invoiceId: inv.id };
     });
+    if (!result) return already(); // the return and the webhook raced; the other one applied it
     await this.audit.record({
       workspaceId: s.workspaceId, actorKind: actor.kind, actorId: actor.userId ?? null, action: s.mode === 'card' ? 'billing.invoices_paid' : 'billing.checkout',
       targetType: 'workspace', targetId: s.workspaceId, after: { provider: this.payments.id, paymentId, planId: s.planId ?? null, amount: s.amount, currency: s.currency, invoiceId: result.invoiceId, via: actor.kind === 'system' ? 'webhook' : 'return' }, ip: actor.ip ?? null,

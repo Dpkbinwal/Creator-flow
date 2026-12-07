@@ -170,6 +170,17 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 1 batch 2 (money + honesty): B6, B7, B9 ✅ (docs/29)
+- **B6 plan limits under concurrency:**
+  - `EntitlementsService.assert(…, tx)` now runs inside the caller's transaction and takes `pg_advisory_xact_lock(hashtext('cf:limit:<ws>:<resource>'))`, so two parallel requests cannot both pass the last free slot.
+  - Used by run start (video), client create and team invite.
+  - The video count now also includes videos with an active run (running / paused / waiting) this period, not only rendered versions.
+- **B7 Razorpay checkout sessions in Postgres:**
+  - Migration **0045** `checkout_sessions` replaces the Redis keys.
+  - The session is consumed *inside* the payment transaction. If applying the payment fails, the session stays unconsumed and a retry works. A replay after success returns "expired". A late webhook still applies with `anyAge`.
+- **B9 local engines in live mode:** with `AI_SIMULATE=false`, Ollama and ComfyUI (no engine built yet) are `not_configured` and `invoke()` throws a permanent error, instead of quietly returning simulated output. Kokoro and whisper.cpp stay available only with `LOCAL_VOICE=real`.
+- **Tests:** new `stage1-live-local.spec.ts`. B6 races (5 parallel run starts on a 2-video plan give exactly 2 successes, 4 parallel client creates on a 1-client plan give 1) in `phase11-entitlements`. B7 retry-after-failure in `billing`. Thirteen suites, 154 tests green.
+
 ### 2026-12-08 — Stage 1 batch 1 (security): B1, B2, B8, B11 ✅ (docs/29)
 - **B1 real client IP:**
   - `TRUST_PROXY` (Express trust value; default `loopback`) and optional `CLIENT_IP_HEADER` (e.g. `cf-connecting-ip`). The header is read only when the direct peer is a trusted proxy.

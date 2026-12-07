@@ -286,3 +286,30 @@ describe('client cost statements', () => {
     expect((await get(other, `/billing/statements?month=${month}`)).body.rows).toEqual([]);
   });
 });
+
+describe('docs/29 B7: checkout sessions live in Postgres and are used once, with the payment', () => {
+  it('a failure while applying the payment leaves the session usable; the retry applies it exactly once', async () => {
+    const s = await login('b7', 'admin');
+    const c = await post(s, '/billing/checkout', { mode: 'plan', planId: 'starter' });
+    expect(c.status).toBe(200);
+    const token = c.body.url.split('/').pop() as string;
+    // Stored in Postgres, not Redis.
+    expect(await prisma.checkoutSession.findUnique({ where: { token } })).toMatchObject({ workspaceId: s.workspaceId, consumedAt: null });
+
+    // The database fails half-way through applying the purchase (after the charge, before the invoice).
+    const spy = jest.spyOn(billing as unknown as { applyPaidQuote: () => Promise<unknown> }, 'applyPaidQuote').mockRejectedValueOnce(new Error('connection lost'));
+    const failed = await get(s, `/billing/checkout/return?session=${token}&card=4242`);
+    spy.mockRestore();
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+    expect((await prisma.checkoutSession.findUniqueOrThrow({ where: { token } })).consumedAt).toBeNull(); // rolled back with it
+    expect(await invoices(s.workspaceId)).toHaveLength(0);
+
+    const ok = await get(s, `/billing/checkout/return?session=${token}&card=4242`);
+    expect(ok.headers.location).toMatch(/checkout=paid/);
+    expect((await prisma.checkoutSession.findUniqueOrThrow({ where: { token } })).consumedAt).not.toBeNull();
+    expect((await sub(s.workspaceId)).planId).toBe('starter');
+    // Used once: a replay of the same return is "expired" and adds nothing.
+    expect((await get(s, `/billing/checkout/return?session=${token}&card=4242`)).headers.location).toMatch(/checkout=expired/);
+    expect((await invoices(s.workspaceId)).filter((i) => i.idempotencyKey === `checkout:${token}`)).toHaveLength(1);
+  });
+});

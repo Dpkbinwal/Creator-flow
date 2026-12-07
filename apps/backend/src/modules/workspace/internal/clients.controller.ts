@@ -43,8 +43,8 @@ export class ClientsController {
   @Post()
   async create(@CurrentAuth() a: AuthContext, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
     const input = parse(CreateClientBody, body);
-    await this.entitlements.assert(a.workspaceId, 'client'); // Phase C: 402 PLAN_LIMIT at 100%
     const c = await this.prisma.$transaction(async (tx) => {
+      await this.entitlements.assert(a.workspaceId, 'client', {}, tx); // Phase C: 402 at 100%; serialised (docs/29 B6)
       const created = await tx.client.create({ data: { ...input, workspaceId: a.workspaceId } });
       await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.create', targetType: 'client', targetId: created.id, after: created, ip: a.ip }, tx);
       return created;

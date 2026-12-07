@@ -3,12 +3,17 @@ import {
   LimitOverrides, MAX_VIDEOS_PER_CLIENT_PER_DAY, PAST_DUE_GRACE_DAYS, PLANS, SELF_SERVE_PLANS, TRIAL_PLAN,
   type EffectiveLimits, type LimitResource, type LimitsView, type PlanDef, type PlanId, type PlanLimitDetails,
 } from '@cf/shared';
+import type { Prisma } from '@prisma/client';
 import { Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
 
 const DAY = 86_400_000;
 const KEY: Record<LimitResource, 'videos' | 'clients' | 'socialAccounts' | 'seats'> = { video: 'videos', client: 'clients', social_account: 'socialAccounts', seat: 'seats' };
+/** Prisma client or an open transaction: limit checks run inside the transaction that creates the resource. */
+type Db = PrismaService | Prisma.TransactionClient;
+/** Run states that use up a video right now (a run that failed or stopped before any render does not). */
+const ACTIVE_RUN = ['running', 'paused', 'waiting'];
 const NOUN: Record<LimitResource, string> = { video: 'videos this period', client: 'clients', social_account: 'connected social accounts', seat: 'team seats' };
 
 export interface AssertOptions {
@@ -33,10 +38,10 @@ export class EntitlementsService {
   constructor(private readonly prisma: PrismaService) {}
 
   /** The workspace's plan and period (a workspace that never opened Billing is on its trial plan). */
-  private async state(workspaceId: string) {
+  private async state(workspaceId: string, db: Db = this.prisma) {
     const [sub, ws] = await Promise.all([
-      this.prisma.subscription.findUnique({ where: { workspaceId } }),
-      this.prisma.workspace.findUnique({ where: { id: workspaceId }, select: { createdAt: true, limitOverrides: true } }),
+      db.subscription.findUnique({ where: { workspaceId } }),
+      db.workspace.findUnique({ where: { id: workspaceId }, select: { createdAt: true, limitOverrides: true } }),
     ]);
     if (!ws) throw Errors.notFound('Workspace');
     const planId = (sub?.planId ?? TRIAL_PLAN) as PlanId;
@@ -68,27 +73,33 @@ export class EntitlementsService {
   }
 
   /** Current use of one resource, counted the same way Billing shows it. */
-  async usage(workspaceId: string, resource: LimitResource, opts: AssertOptions = {}, period?: { start: Date; end: Date }): Promise<number> {
+  async usage(workspaceId: string, resource: LimitResource, opts: AssertOptions = {}, period?: { start: Date; end: Date }, db: Db = this.prisma): Promise<number> {
     const ws = workspaceId;
     switch (resource) {
       case 'video': {
         let start: Date;
         let end: Date;
         if (period) ({ start, end } = period);
-        else { const s = await this.state(ws); start = s.periodStart; end = s.periodEnd; }
-        const r = await this.prisma.$queryRaw<{ n: number }[]>`
-          SELECT count(DISTINCT video_id)::int AS n FROM media_versions
-          WHERE workspace_id = ${ws}::uuid AND created_at >= ${start} AND created_at < ${end}`;
+        else { const s = await this.state(ws, db); start = s.periodStart; end = s.periodEnd; }
+        // docs/29 B6: a video counts from the moment a run for it is active, not only once it has rendered; otherwise
+        // any number of runs started before the first render all pass the limit.
+        const r = await db.$queryRaw<{ n: number }[]>`
+          SELECT count(DISTINCT video_id)::int AS n FROM (
+            SELECT video_id FROM media_versions WHERE workspace_id = ${ws}::uuid AND created_at >= ${start} AND created_at < ${end}
+            UNION
+            SELECT video_id FROM workflow_runs WHERE workspace_id = ${ws}::uuid AND created_at >= ${start} AND created_at < ${end}
+              AND status::text = ANY(${ACTIVE_RUN})
+          ) v`;
         return r[0]?.n ?? 0;
       }
       case 'client':
-        return this.prisma.client.count({ where: { workspaceId: ws, archivedAt: null } });
+        return db.client.count({ where: { workspaceId: ws, archivedAt: null } });
       case 'social_account':
-        return this.prisma.socialAccount.count({ where: { workspaceId: ws, status: { not: 'disconnected' } } });
+        return db.socialAccount.count({ where: { workspaceId: ws, status: { not: 'disconnected' } } });
       case 'seat': {
         const [members, invites] = await Promise.all([
-          this.prisma.workspaceMember.count({ where: { workspaceId: ws, deactivatedAt: null } }),
-          this.prisma.invite.count({ where: { workspaceId: ws, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() }, ...(opts.email ? { NOT: { email: opts.email.toLowerCase() } } : {}) } }),
+          db.workspaceMember.count({ where: { workspaceId: ws, deactivatedAt: null } }),
+          db.invite.count({ where: { workspaceId: ws, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() }, ...(opts.email ? { NOT: { email: opts.email.toLowerCase() } } : {}) } }),
         ]);
         return members + invites;
       }
@@ -111,12 +122,16 @@ export class EntitlementsService {
    * Throws 402 PLAN_LIMIT if creating one more `resource` would go over the plan (or, for runs, if the subscription has
    * been past due for more than the grace period). Call it before the work is created; never for work in flight.
    */
-  async assert(workspaceId: string, resource: LimitResource, opts: AssertOptions = {}): Promise<void> {
-    const s = await this.state(workspaceId);
+  async assert(workspaceId: string, resource: LimitResource, opts: AssertOptions = {}, tx?: Prisma.TransactionClient): Promise<void> {
+    // docs/29 B6: called inside the creating transaction, checks are serialised per workspace + resource. The lock is
+    // held until commit, so the next request's count already includes this one (check-then-insert can't be raced).
+    const db: Db = tx ?? this.prisma;
+    if (tx) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`cf:limit:${workspaceId}:${resource}`}))`;
+    const s = await this.state(workspaceId, db);
     const lim = this.merge(PLANS[s.planId], s.overrides);
 
     if (resource === 'video' && s.sub?.status === 'past_due') {
-      const oldest = await this.prisma.invoice.findFirst({ where: { workspaceId, status: { in: ['open', 'failed'] } }, orderBy: { issuedAt: 'asc' }, select: { issuedAt: true } });
+      const oldest = await db.invoice.findFirst({ where: { workspaceId, status: { in: ['open', 'failed'] } }, orderBy: { issuedAt: 'asc' }, select: { issuedAt: true } });
       const since = oldest?.issuedAt ?? s.sub.updatedAt;
       const days = Math.floor((Date.now() - since.getTime()) / DAY);
       if (days >= PAST_DUE_GRACE_DAYS) {
@@ -128,12 +143,12 @@ export class EntitlementsService {
     const limit = lim[KEY[resource]];
     if (limit === null) return;
     // docs/23 / ADR-013: charged per video — one video counts once a period however often it is re-rendered.
-    const videoId = opts.videoId ?? (opts.projectId ? (await this.prisma.video.findFirst({ where: { projectId: opts.projectId }, orderBy: { seq: 'desc' }, select: { id: true } }))?.id : undefined);
+    const videoId = opts.videoId ?? (opts.projectId ? (await db.video.findFirst({ where: { projectId: opts.projectId }, orderBy: { seq: 'desc' }, select: { id: true } }))?.id : undefined);
     if (resource === 'video' && videoId) {
-      const again = await this.prisma.mediaVersion.findFirst({ where: { workspaceId, videoId, createdAt: { gte: s.periodStart, lt: s.periodEnd } }, select: { id: true } });
+      const again = await db.mediaVersion.findFirst({ where: { workspaceId, videoId, createdAt: { gte: s.periodStart, lt: s.periodEnd } }, select: { id: true } });
       if (again) return; // this video is already counted this period
     }
-    const used = await this.usage(workspaceId, resource, opts, { start: s.periodStart, end: s.periodEnd });
+    const used = await this.usage(workspaceId, resource, opts, { start: s.periodStart, end: s.periodEnd }, db);
     if (used < limit) return;
     const upgradeTo = this.upgradeTo(resource, limit, s.planId);
     const details: PlanLimitDetails = { resource, used, limit, plan: s.planId, upgradeTo };

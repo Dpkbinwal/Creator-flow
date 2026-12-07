@@ -92,8 +92,7 @@ export class RunsService implements OnModuleInit {
     const projectId = project.id;
     if (project.status === 'archived') throw conflict('INVALID_TRANSITION', 'This project is archived.');
     if (video.status === 'cancelled' || video.status === 'skipped') throw conflict('INVALID_TRANSITION', `This video is ${video.status}.`);
-    await this.entitlements.assert(a.workspaceId, 'video', { projectId, videoId: video.id }); // Phase C: 402 PLAN_LIMIT at 100%
-    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
+    const ws =await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
     const enabled = new Set(resolveEnabledNodes(input.templateKey, input.nodes));
     // FR-NIC-02: the client locked its niche, so there is nothing to discover: the Niche step is skipped.
     const lock = (await this.prisma.client.findUnique({ where: { id: project.clientId }, select: { lockedNiche: true } }))?.lockedNiche as { title?: string } | null | undefined;
@@ -102,6 +101,9 @@ export class RunsService implements OnModuleInit {
 
     try {
       const run = await this.prisma.$transaction(async (tx) => {
+        // Phase C: 402 PLAN_LIMIT at 100%. Checked in this transaction under a per-workspace lock (docs/29 B6), so
+        // starts that arrive together are counted one after another, including runs that haven't rendered yet.
+        await this.entitlements.assert(a.workspaceId, 'video', { projectId, videoId: video.id }, tx);
         const r = await tx.workflowRun.create({
           data: {
             workspaceId: a.workspaceId, projectId, videoId: video.id, templateKey: input.templateKey, runMode: ws.defaultRunMode,

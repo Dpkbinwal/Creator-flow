@@ -196,3 +196,32 @@ describe('fairness (maxConcurrentRuns per workspace)', () => {
     await stop(b, rb);
   });
 });
+
+describe('docs/29 B6: limits hold under concurrent requests', () => {
+  const until = async (fn: () => Promise<boolean>, ms = 20_000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 200)); }
+    return false;
+  };
+  it('videos: 5 runs started at once on a 2-video limit, before anything renders: exactly 2 start', async () => {
+    const s = await tenant('race-v', 'agency', { videos: 2, maxConcurrentRuns: 10 });
+    const projects = await Promise.all([1, 2, 3, 4, 5].map(() => project(s.workspaceId)));
+    const res = await Promise.all(projects.map((p) => run(s, p.projectId, true)));
+    const ok = res.filter((r) => r.status === 201 || r.status === 200);
+    expect(ok).toHaveLength(2);
+    expect(res.filter((r) => r.status === 402)).toHaveLength(3);
+    expect(res.find((r) => r.status === 402)!.body.error.details).toMatchObject({ resource: 'video', used: 2, limit: 2 });
+    // Active runs count without any render; stopping one gives its slot back (a failed or stopped run used nothing).
+    await stop(s, ok[0]!.body.runId);
+    expect(await until(async () => (await run(s, projects[4]!.projectId, true)).status !== 402, 5_000)).toBe(true);
+    for (const r of await prisma.workflowRun.findMany({ where: { workspaceId: s.workspaceId, status: { in: ['running', 'waiting', 'paused'] } } })) await stop(s, r.id);
+  });
+
+  it('clients: 4 created at once on a 1-client limit: exactly 1 is created', async () => {
+    const s = await tenant('race-c', 'agency', { clients: 1 });
+    const res = await Promise.all([1, 2, 3, 4].map((i) => post(s, '/clients', { name: `Race ${i}` })));
+    expect(res.filter((r) => r.status === 201)).toHaveLength(1);
+    expect(res.filter((r) => r.status === 402)).toHaveLength(3);
+    expect(await prisma.client.count({ where: { workspaceId: s.workspaceId } })).toBe(1);
+  });
+});

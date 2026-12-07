@@ -49,9 +49,9 @@ export class InvitesService {
   async create(workspaceId: string, input: { email: string; name?: string | null; role: MemberRole }, actor: InviteActor) {
     const existing = await this.prisma.workspaceMember.findFirst({ where: { workspaceId, user: { email: input.email } }, select: { deactivatedAt: true } });
     if (existing && !existing.deactivatedAt) throw Errors.conflict('This person is already a member of the workspace.');
-    if (actor.kind !== 'platform') await this.entitlements.assert(workspaceId, 'seat', { email: input.email }); // Phase C
     const token = randomToken(32);
     const invite = await this.prisma.$transaction(async (tx) => {
+      if (actor.kind !== 'platform') await this.entitlements.assert(workspaceId, 'seat', { email: input.email }, tx); // Phase C; serialised (docs/29 B6)
       // One live invite per email per workspace: re-inviting replaces the old link.
       await tx.invite.updateMany({ where: { workspaceId, email: input.email, acceptedAt: null, revokedAt: null }, data: { revokedAt: new Date() } });
       const inv = await tx.invite.create({

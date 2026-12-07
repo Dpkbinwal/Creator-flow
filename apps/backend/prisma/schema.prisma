@@ -141,6 +141,7 @@ model Workspace {
   creditNotes           CreditNote[]
   couponRedemptions     CouponRedemption[]
   invoices              Invoice[]
+  checkoutSessions      CheckoutSession[]
   invites               Invite[]
 
   lifecycleEmails        LifecycleEmail[]
@@ -1486,6 +1487,22 @@ model Invoice {
 
   @@index([workspaceId, issuedAt])
   @@map("invoices")
+}
+
+/// docs/29 B7 (migration 0045): a checkout in progress (what was quoted, for whom). Consumed in the same transaction
+/// that applies the payment, so a captured payment is never lost to a Redis wipe or a failed transaction.
+model CheckoutSession {
+  token       String    @id
+  workspaceId String    @map("workspace_id") @db.Uuid
+  data        Json
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  consumedAt  DateTime? @map("consumed_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@index([expiresAt])
+  @@map("checkout_sessions")
 }
 
 /// GA: go-live checklist sign-offs (manual items) and the go-live decision (key "go_live"), per workspace.
