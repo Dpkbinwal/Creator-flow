@@ -170,6 +170,17 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 2 batch 5: execution lanes (docs/29 §4.1) ✅
+- **Lanes:**
+  - `NODES` carries a `lane`: `edit` and `qc` go to a new **`render`** queue, every other step stays on `orchestration`, and scene tasks on `ai-cloud`. `laneOf()` lives in `@cf/shared`.
+  - The outbox row records the lane.
+  - The reconciler checks a lost job in the queue its outbox row was relayed to, so steps already in flight at deploy time are still found.
+- **`WORKER_QUEUES`:** a comma list per process (empty = all). For example, a render box runs `WORKER_QUEUES=render` and scales on that queue's age. The `system` (periodic) queue follows the same switch. `RENDER_LANE_CONCURRENCY` defaults to 4; the render semaphore still bounds the heavy work.
+- **Scheduler fix:**
+  - BullMQ fires an `every` scheduler at once. The first iteration is now skipped (like `setInterval`), and an existing scheduler with the same interval is not re-created at boot.
+  - The planner's Redis lock is now per environment (`<QUEUE_PREFIX>:schedule:planner`) and lasts at most 10 min. A pass killed mid-way had left the shared `cf:schedule:planner` lock for a whole hour (it was 1 h in tests), silencing the planner. The stale lock was removed from the dev Redis.
+- **Tests:** new `stage2-lanes.spec.ts`. The full suite found the planner-lock problem (8 failures in multi-video p4/p6/e2e); after the fix those suites pass 10/10, and the rest of the run was green (555).
+
 ### 2026-12-08 — Stage 2 batch 4: one scheduler (B10), indexes, pruning, worker shutdown ✅ (docs/29 §4.2–4.5)
 - **One scheduler (`platform/scheduler.ts`, `PeriodicJobs`):**
   - Eleven singleton loops are now BullMQ Job Schedulers on a new `system` queue. They run once per tick across all worker replicas and show in Bull Board. The loops: analytics catch-up, approval reminders, billing, lifecycle, alert scan, alert delivery, backups, retention, posting schedule, purge, offboarding.

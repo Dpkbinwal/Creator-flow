@@ -2,7 +2,7 @@ import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/com
 import { DelayedError, Job, Worker } from 'bullmq';
 import Redis from 'ioredis';
 import { nodeDef, StepError, TransientError, type NodeId } from '@cf/shared';
-import { config, runsWorker } from '../../../platform/config';
+import { config, runsWorker, servesQueue } from '../../../platform/config';
 import { sha256 } from '../../../platform/crypto';
 import { addLogContext, withLogContext } from '../../../platform/log-context';
 import { logger } from '../../../platform/logger';
@@ -89,11 +89,17 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
       },
     };
     const conn = () => { const c = bullRedis(); this.connections.push(c); return c; };
-    this.workers.push(
-      // NFR-OBS-01: every log line written while a job runs carries its identity (platform/log-context.ts).
-      new Worker('orchestration', (job, token) => withLogContext(jobLogFields('orchestration', job), () => this.processStep(job, token)), { ...common, connection: conn(), concurrency: config.ORCH_CONCURRENCY }),
-      new Worker('ai-cloud', (job, token) => withLogContext(jobLogFields('ai-cloud', job), () => this.processTask(job, token)), { ...common, connection: conn(), concurrency: config.AI_CLOUD_CONCURRENCY }),
-    );
+    // docs/29 §4.1: one queue per kind of work. A process serves only the lanes in WORKER_QUEUES (default: all), so
+    // render workers can run on big nodes and scale on their own queue's age.
+    // NFR-OBS-01: every log line written while a job runs carries its identity (platform/log-context.ts).
+    const lanes: { queue: 'orchestration' | 'render' | 'ai-cloud'; run: (job: Job<Envelope>, token?: string) => Promise<unknown>; concurrency: number }[] = [
+      { queue: 'orchestration', run: (job, token) => this.processStep(job, token), concurrency: config.ORCH_CONCURRENCY },
+      { queue: 'render', run: (job, token) => this.processStep(job, token), concurrency: config.RENDER_LANE_CONCURRENCY },
+      { queue: 'ai-cloud', run: (job, token) => this.processTask(job, token), concurrency: config.AI_CLOUD_CONCURRENCY },
+    ];
+    for (const l of lanes.filter((x) => servesQueue(x.queue))) {
+      this.workers.push(new Worker(l.queue, (job, token) => withLogContext(jobLogFields(l.queue, job), () => l.run(job, token)), { ...common, connection: conn(), concurrency: l.concurrency }));
+    }
     for (const w of this.workers) w.on('error', (e) => logger.warn({ err: e.message }, 'bullmq worker error'));
 
     this.loop('relay', config.RELAY_MS, () => this.relayOnce());
@@ -320,7 +326,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
       if (nodeDef(s.node)?.fanOut && s.status === 'running' && s._count.tasks) continue; // its tasks are reconciled below
       const ob = await this.prisma.outboxEvent.findUnique({ where: { id: s.jobId! } });
       if (!ob?.sentAt || ob.sentAt > grace) continue;
-      const state = await this.jobState('orchestration', s.jobId!);
+      const state = await this.jobState(ob.queue as QueueName, s.jobId!); // the lane it was relayed to
       if (!lost.includes(state)) continue;
       await this.engine.tx(s.runId, s.workspaceId, async (tx, emit) => {
         if (await this.engine.enqueueStep(tx, emit, s, [s.status], s.jobId!)) {
@@ -336,7 +342,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     for (const t of tasks) {
       const ob = await this.prisma.outboxEvent.findUnique({ where: { id: t.jobId! } });
       if (!ob?.sentAt || ob.sentAt > grace) continue;
-      const state = await this.jobState('ai-cloud', t.jobId!);
+      const state = await this.jobState(ob.queue as QueueName, t.jobId!);
       if (!lost.includes(state)) continue;
       await this.engine.tx(t.runId, t.workspaceId, async (tx, emit) => {
         if (await this.engine.enqueueTask(tx, emit, t, [t.status], t.jobId!)) {

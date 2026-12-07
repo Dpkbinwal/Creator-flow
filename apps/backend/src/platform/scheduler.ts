@@ -2,7 +2,7 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Queue, Worker } from 'bullmq';
 import type Redis from 'ioredis';
 import { randomBytes } from 'crypto';
-import { config, runsWorker } from './config';
+import { config, servesQueue } from './config';
 import { logger } from './logger';
 import { bullRedis } from './queues';
 
@@ -18,7 +18,7 @@ export const SYSTEM_QUEUE = 'system';
  * - `SCHEDULER=local`: the old in-process timer, for a single-process setup without Redis persistence.
  *
  * Either way a run never overlaps itself: a Redis lease (`cf:periodic:<name>`) is held while it runs, and a tick that
- * finds the lease taken is skipped. Only worker processes (ROLE=worker|all) run periodic jobs.
+ * finds the lease taken is skipped. Only worker processes that serve the `system` queue (WORKER_QUEUES) run them.
  */
 @Injectable()
 export class PeriodicJobs implements OnModuleDestroy {
@@ -34,15 +34,21 @@ export class PeriodicJobs implements OnModuleDestroy {
   names() { return [...this.handlers.keys()]; }
 
   every(name: string, everyMs: number, fn: () => Promise<unknown>) {
-    if (!runsWorker || this.closed) return;
+    if (!servesQueue(SYSTEM_QUEUE) || this.closed) return;
     this.handlers.set(name, { everyMs, fn });
     if (config.SCHEDULER === 'local') {
       this.timers.push(setInterval(() => void this.run(name), everyMs));
       return;
     }
     const q = this.ensure();
-    void q.upsertJobScheduler(name, { every: everyMs }, { name, opts: { removeOnComplete: 50, removeOnFail: 50 } })
-      .catch((e) => logger.warn({ job: name, err: (e as Error).message }, 'could not register periodic job'));
+    // Like setInterval, the first run is one interval after registration: BullMQ fires an `every` scheduler at once,
+    // so the worker skips iteration 1 (jobs that must run at boot say so with run()). A scheduler that already exists with the same interval is left alone, so restarts do not keep pushing
+    // a 6-hour job into the future; a Redis wipe or a new interval (re)creates it.
+    void (async () => {
+      const existing = await q.getJobScheduler(name);
+      if (existing && Number(existing.every) === everyMs) return;
+      await q.upsertJobScheduler(name, { every: everyMs }, { name, opts: { removeOnComplete: 50, removeOnFail: 50 } });
+    })().catch((e) => logger.warn({ job: name, err: (e as Error).message }, 'could not register periodic job'));
   }
 
   /** Runs a registered job now in this process (still under its lease). Returns false when it was skipped. */
@@ -80,7 +86,10 @@ export class PeriodicJobs implements OnModuleDestroy {
     const conn = () => { const c = bullRedis(); this.conns.push(c); return c; };
     this.queue = new Queue(SYSTEM_QUEUE, { connection: conn(), prefix: config.QUEUE_PREFIX });
     this.queue.on('error', () => {});
-    this.worker = new Worker(SYSTEM_QUEUE, async (job) => ({ ran: await this.run(job.name) }), {
+    this.worker = new Worker(SYSTEM_QUEUE, async (job) => {
+      if ((job.opts.repeat?.count ?? 2) <= 1) return { ran: false, first: true };
+      return { ran: await this.run(job.name) };
+    }, {
       connection: conn(), prefix: config.QUEUE_PREFIX, concurrency: config.SYSTEM_CONCURRENCY,
     });
     this.worker.on('error', (e) => logger.warn({ err: e.message }, 'system queue worker error'));

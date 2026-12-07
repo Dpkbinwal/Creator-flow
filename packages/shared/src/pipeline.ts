@@ -10,20 +10,28 @@ export const NODES = [
   { id: 'voice', label: 'Voice generation' },
   { id: 'image', label: 'Image generation', fanOut: true },
   { id: 'video', label: 'AI video generation', fanOut: true },
-  { id: 'edit', label: 'Auto edit & render' },
-  { id: 'qc', label: 'Quality control' },
+  { id: 'edit', label: 'Auto edit & render', lane: 'render' },
+  { id: 'qc', label: 'Quality control', lane: 'render' },
   { id: 'approval', label: 'Client approval', gate: 'client_approval' },
   { id: 'publish', label: 'Publish everywhere' },
   { id: 'analytics', label: 'Track performance' },
-] as const satisfies readonly { id: string; label: string; gate?: string; fanOut?: boolean }[];
+] as const satisfies readonly { id: string; label: string; gate?: string; fanOut?: boolean; lane?: StepLane }[];
 
 export type NodeId = (typeof NODES)[number]['id'];
+
+/**
+ * Execution lanes for steps (docs/29 §4.1): one BullMQ queue per kind of work, so a 15-minute render never blocks a
+ * 3-second script step, and each lane scales on its own (WORKER_QUEUES). Scene tasks run on `ai-cloud`.
+ */
+export const STEP_LANES = ['orchestration', 'render'] as const;
+export type StepLane = (typeof STEP_LANES)[number];
+export const laneOf = (id: string): StepLane => (NODES.find((n) => n.id === id) as { lane?: StepLane } | undefined)?.lane ?? 'orchestration';
 
 /** Why a run is waiting. no_provider / budget_reached come from the AI gateway (docs/07 §7.2, FR-BUD-02). */
 export const GATE_REASONS = ['pick_niche', 'client_approval', 'changes_requested', 'no_provider', 'budget_reached', 'qc_review'] as const;
 export type GateReason = (typeof GATE_REASONS)[number];
 export const NODE_IDS = NODES.map((n) => n.id) as [NodeId, ...NodeId[]];
-export const nodeDef = (id: string) => NODES.find((n) => n.id === id) as { id: NodeId; label: string; gate?: string; fanOut?: boolean } | undefined;
+export const nodeDef = (id: string) => NODES.find((n) => n.id === id) as { id: NodeId; label: string; gate?: string; fanOut?: boolean; lane?: StepLane } | undefined;
 
 export const TEMPLATES = {
   full: { label: 'Full pipeline (13 steps)', off: [] as NodeId[] },

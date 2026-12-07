@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, type StepStatus, type TaskStatus, type WorkflowStep, type StepTask } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { nodeDef, type StepError } from '@cf/shared';
+import { laneOf, nodeDef, type StepError } from '@cf/shared';
 import { sha256 } from '../../../platform/crypto';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher, type RealtimeEvent } from '../../../platform/realtime';
@@ -110,7 +110,7 @@ export class EngineService {
       data: { status: 'queued', jobId, errorClass: null, errorMessage: null, version: { increment: 1 } },
     });
     if (!r.count) return false;
-    await tx.outboxEvent.create({ data: { id: jobId, queue: 'orchestration', name: 'step.execute', payload: this.envelope('step.execute', step, step.id, null, { node: step.node }) } });
+    await tx.outboxEvent.create({ data: { id: jobId, queue: laneOf(step.node), name: 'step.execute', payload: this.envelope('step.execute', step, step.id, null, { node: step.node }) } });
     this.stepStatus(emit, step, 'queued');
     return true;
   }

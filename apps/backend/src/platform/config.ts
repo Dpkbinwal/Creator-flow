@@ -35,6 +35,10 @@ const schema = z.object({
   // docs/29 §4.2: periodic singleton jobs. bullmq = one run per tick across replicas (Job Schedulers on the `system` queue);
   // local = the old per-process timers (single process only).
   SCHEDULER: z.enum(['bullmq', 'local']).default('bullmq'),
+  // docs/29 §4.1: comma list of queues this worker serves (orchestration, render, ai-cloud, system). Empty = all.
+  WORKER_QUEUES: z.string().regex(/^[a-z,s-]*$/).default(''),
+  // Render lane jobs at once per process; the render semaphore (RENDER_CONCURRENCY) still bounds the heavy work.
+  RENDER_LANE_CONCURRENCY: z.coerce.number().int().positive().default(4),
   SYSTEM_CONCURRENCY: z.coerce.number().int().positive().default(4),
   RELAY_MS: z.coerce.number().int().positive().default(1_000),
   RECONCILE_MS: z.coerce.number().int().positive().default(60_000),
@@ -217,6 +221,9 @@ export const aiSimulation = config.AI_SIMULATE === 'true';
 export const localGpu = config.LOCAL_GPU === 'true';
 export const runsApi =config.ROLE === 'api' || config.ROLE === 'all';
 export const runsWorker = config.ROLE === 'worker' || config.ROLE === 'all';
+const servedQueues = config.WORKER_QUEUES.split(',').map((q) => q.trim()).filter(Boolean);
+/** Whether this worker process serves a queue (WORKER_QUEUES; empty = every queue). */
+export const servesQueue = (q: string) => runsWorker && (!servedQueues.length || servedQueues.includes(q));
 
 /** Shared Hugging Face model cache (Kokoro, Whisper), downloaded once. Relative values resolve against the repo root. */
 export const hfCacheDir = path.resolve(__dirname, '../../../..', config.HF_CACHE_DIR ?? '.cache/hf');

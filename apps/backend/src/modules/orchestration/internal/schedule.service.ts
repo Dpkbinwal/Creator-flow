@@ -255,8 +255,10 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
   async tick(now = new Date()) {
     if (this.ticking) return;
     this.ticking = true;
-    const lock = 'cf:schedule:planner';
-    const got = (await this.redis.set(lock, '1', 'PX', Math.max(30_000, config.SCHEDULE_TICK_MS), 'NX').catch(() => 'OK')) === 'OK';
+    // Per environment (tests use their own prefix), and never held longer than 10 min: a pass killed mid-way must not
+    // silence the planner for a whole tick interval.
+    const lock = `${config.QUEUE_PREFIX}:schedule:planner`;
+    const got = (await this.redis.set(lock, '1', 'PX', Math.min(600_000, Math.max(30_000, config.SCHEDULE_TICK_MS)), 'NX').catch(() => 'OK')) === 'OK';
     try {
       if (!got) return;
       await this.plan(now);

@@ -1,6 +1,6 @@
 # 29 — Scale and Extensibility Plan: from a working pilot to a platform (Plan)
 
-Status: **Stage 1 built on 2026-12-08** (B1–B13; B11 config only, container recreate is the owner's step). **Stage 2 in progress:** scheduler, indexes, pruning and worker shutdown done. See the Progress Log.
+Status: **Stage 1 built on 2026-12-08** (B1–B13; B11 config only, container recreate is the owner's step). **Stage 2 in progress:** scheduler, indexes, pruning, worker shutdown and execution lanes done. See the Progress Log.
 
 | Field | Value |
 |---|---|
