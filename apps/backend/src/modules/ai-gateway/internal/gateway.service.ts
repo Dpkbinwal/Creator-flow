@@ -6,6 +6,7 @@ import {
 import { aiSimulation, config, localGpu } from '../../../platform/config';
 import { addLogContext } from '../../../platform/log-context';
 import { logger } from '../../../platform/logger';
+import { metrics } from '../../../platform/metrics';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
 import { LIVE_ADAPTERS } from './adapters';
@@ -178,6 +179,9 @@ export class AiGatewayService {
         await Promise.all([this.breaker.success(ws, id), this.breaker.setLatency(ws, id, latencyMs), this.quota.count(ws, def)]);
         // The hold covered the worst case; the charge is the actual usage (never above the hold for text: max_tokens).
         const costUsd = Math.min(round6(costOf(def.price, units)), estimate || Infinity);
+        metrics.providerCalls.inc({ provider: id, capability, outcome: 'ok' });
+        metrics.providerSeconds.observe({ provider: id }, latencyMs / 1000);
+        if (costUsd > 0) metrics.aiCostUsd.inc({ provider: id }, costUsd);
         return {
           data: data as T, capability, providerId: id, model: def.model, costUsd, latencyMs, units, holdId, simulated,
           notes: incidents.length ? [`${stepLabel}: used backup provider ${def.label} (${incidents.join('; ')})`] : [],
@@ -187,6 +191,7 @@ export class AiGatewayService {
         if (signal.aborted) throw e;
         if (e instanceof ContentFailure) throw e.inner;
         const err = e instanceof StepError ? e : TransientError((e as Error).message);
+        metrics.providerCalls.inc({ provider: id, capability, outcome: 'error' });
         failures.push(err);
         const opened = await this.breaker.failure(ws, id);
         await this.breaker.setLatency(ws, id, Date.now() - t0);

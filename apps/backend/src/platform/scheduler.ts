@@ -4,6 +4,7 @@ import type Redis from 'ioredis';
 import { randomBytes } from 'crypto';
 import { config, servesQueue } from './config';
 import { logger } from './logger';
+import { metrics } from './metrics';
 import { bullRedis } from './queues';
 
 /** BullMQ queue that carries every singleton periodic job (docs/29 §4.2). */
@@ -65,10 +66,12 @@ export class PeriodicJobs implements OnModuleDestroy {
     } catch {
       held = true; // Redis is down: run anyway (the jobs are idempotent); the BullMQ path cannot reach here without Redis
     }
-    if (!held) return false;
+    if (!held) { metrics.periodic.inc({ job: name, outcome: 'skipped' }); return false; }
     try {
       await h.fn();
+      metrics.periodic.inc({ job: name, outcome: 'ran' });
     } catch (e) {
+      metrics.periodic.inc({ job: name, outcome: 'failed' });
       logger.warn({ job: name, err: (e as Error).message }, 'periodic job failed');
     } finally {
       await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", 1, key, token).catch(() => 0);

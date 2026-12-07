@@ -6,6 +6,7 @@ import { configureHttp } from './bootstrap';
 import { startChaosHooks } from './platform/chaos';
 import { config } from './platform/config';
 import { logger } from './platform/logger';
+import { startMetricsServer } from './platform/metrics';
 import { assertProductionReady, buildInfo } from './platform/production';
 
 // NFR-OBS-04: errors are tagged with the release (the deployed commit), so a regression points at its deploy.
@@ -30,6 +31,8 @@ async function bootstrap() {
     const ctx = await NestFactory.createApplicationContext(AppModule, { logger: ['error', 'warn'] });
     ctx.enableShutdownHooks();
   }
+  // docs/29 §4.4: queue depth/age, step and provider timings, AI spend, event-loop lag (each process its own).
+  if (config.METRICS_PORT) { startMetricsServer(config.METRICS_PORT, config.METRICS_TOKEN); logger.info(`[metrics] :${config.METRICS_PORT}/metrics`); }
   if (runWorker) logger.info('[worker] processors, relay, reconciler and periodic jobs started');
 }
 bootstrap();

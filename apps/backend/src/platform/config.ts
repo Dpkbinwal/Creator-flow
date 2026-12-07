@@ -35,6 +35,9 @@ const schema = z.object({
   // docs/29 §4.2: periodic singleton jobs. bullmq = one run per tick across replicas (Job Schedulers on the `system` queue);
   // local = the old per-process timers (single process only).
   SCHEDULER: z.enum(['bullmq', 'local']).default('bullmq'),
+  // docs/29 §4.4: Prometheus metrics on their own port (unset = off). Optional bearer token for the scrape.
+  METRICS_PORT: z.coerce.number().int().positive().optional(),
+  METRICS_TOKEN: z.string().min(16).optional(),
   // docs/29 §4.1: comma list of queues this worker serves (orchestration, render, ai-cloud, system). Empty = all.
   WORKER_QUEUES: z.string().regex(/^[a-z,s-]*$/).default(''),
   // Render lane jobs at once per process; the render semaphore (RENDER_CONCURRENCY) still bounds the heavy work.

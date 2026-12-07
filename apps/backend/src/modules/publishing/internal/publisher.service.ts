@@ -6,6 +6,7 @@ import { PLATFORM_RULES, type PostSimulate, type SocialPlatform } from '@cf/shar
 import { config, runsWorker } from '../../../platform/config';
 import { AppError } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
+import { metrics } from '../../../platform/metrics';
 import { PrismaService } from '../../../platform/platform.module';
 import { AuditService } from '../../audit/public';
 import { MediaService } from '../../media/public';
@@ -256,6 +257,7 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
       await tx.publishAttempt.update({ where: { id: attempt.id }, data: { state: 'published', externalPostId: externalId, errorClass: null, error: null, events: events as Prisma.InputJsonValue } });
       await tx.post.update({ where: { id: p.id }, data: { status: 'published', externalPostId: externalId, permalink, publishedAt: new Date(), error: null, holdReason: null, nextTryAt: null, leaseUntil: null, leaseOwner: null, dispatchSeq: 0, version: { increment: 1 } } });
     });
+    metrics.posts.inc({ platform, outcome: 'published' });
     await this.audit.record({ workspaceId: p.workspaceId, actorKind: 'system', action: 'post.published', targetType: 'post', targetId: p.id, after: { platform, externalId, mediaVersionId: p.mediaVersionId, accountId: p.accountId } });
     this.posts.changed({ id: p.id, workspaceId: p.workspaceId, status: 'published' });
   }
@@ -272,6 +274,7 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
     const next = giveUp ? null : new Date(Date.now() + config.PUBLISH_BACKOFF_MS * 2 ** (failures - 1));
     await this.release(id, { ...(giveUp ? { status: 'failed' } : {}), error: message, nextTryAt: next, dispatchSeq: failures, version: { increment: 1 } });
     if (giveUp) {
+      metrics.posts.inc({ platform: p.platform, outcome: 'failed' });
       await this.audit.record({ workspaceId: p.workspaceId, actorKind: 'system', action: 'post.failed', targetType: 'post', targetId: id, after: { errorClass, error: message } });
       this.posts.changed({ id, workspaceId: p.workspaceId, status: 'failed' });
     }

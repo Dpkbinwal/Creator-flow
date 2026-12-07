@@ -170,6 +170,18 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 2 batch 6: Prometheus metrics (docs/29 §4.4) ✅
+- **`platform/metrics.ts`:**
+  - A small registry in the Prometheus text format, with no new dependency. It is served on `METRICS_PORT` by each process, so worker-only processes have metrics too. An optional `METRICS_TOKEN` bearer protects the scrape.
+  - **Queue gauges:** `cf_queue_jobs{queue,state}` and **`cf_queue_oldest_waiting_seconds{queue}`**, the signal to autoscale each lane on (ADR-009 #4).
+  - **Histograms:** `cf_step_duration_seconds{lane,node,outcome}` and `cf_task_duration_seconds`.
+  - **Counters:** `cf_provider_calls_total{provider,capability,outcome}`, `cf_provider_call_seconds`, `cf_ai_cost_usd_total{provider}` (cost per video = this ÷ finished `edit` steps), `cf_posts_total{platform,outcome}`, `cf_periodic_runs_total{job,outcome}`.
+  - **Process:** `cf_event_loop_lag_seconds` (p99), resident and heap memory.
+- **Not done yet:**
+  - OpenTelemetry traces (HTTP → outbox → job → provider). They need the OTel SDK packages (a dependency change), so they are left for a later batch.
+  - The dashboard itself (Grafana), which belongs with hosting decision D3.
+- **Tests:** new `stage2-metrics.spec.ts` (3). Related suites green: phase2, phase3, phase7, phase9, claude-adapter, stage2-*; 82 tests.
+
 ### 2026-12-08 — Stage 2 batch 5: execution lanes (docs/29 §4.1) ✅
 - **Lanes:**
   - `NODES` carries a `lane`: `edit` and `qc` go to a new **`render`** queue, every other step stays on `orchestration`, and scene tasks on `ai-cloud`. `laneOf()` lives in `@cf/shared`.

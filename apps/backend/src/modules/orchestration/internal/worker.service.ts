@@ -6,6 +6,7 @@ import { config, runsWorker, servesQueue } from '../../../platform/config';
 import { sha256 } from '../../../platform/crypto';
 import { addLogContext, withLogContext } from '../../../platform/log-context';
 import { logger } from '../../../platform/logger';
+import { metrics } from '../../../platform/metrics';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
 import { bullRedis, channel, QueueService, type QueueName } from '../../../platform/queues';
@@ -98,7 +99,16 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
       { queue: 'ai-cloud', run: (job, token) => this.processTask(job, token), concurrency: config.AI_CLOUD_CONCURRENCY },
     ];
     for (const l of lanes.filter((x) => servesQueue(x.queue))) {
-      this.workers.push(new Worker(l.queue, (job, token) => withLogContext(jobLogFields(l.queue, job), () => l.run(job, token)), { ...common, connection: conn(), concurrency: l.concurrency }));
+      const timed = async (job: Job<Envelope>, token?: string) => {
+        const t0 = performance.now();
+        let outcome = 'ok';
+        try { return await l.run(job, token); } catch (e) { outcome = 'error'; throw e; } finally {
+          // docs/29 §4.4: step p50/p95 per node and lane (scene tasks: per lane).
+          const node = String((job.data?.data as { node?: string } | undefined)?.node ?? 'scene');
+          (l.queue === 'ai-cloud' ? metrics.taskSeconds : metrics.stepSeconds).observe({ lane: l.queue, node, outcome }, (performance.now() - t0) / 1000);
+        }
+      };
+      this.workers.push(new Worker(l.queue, (job, token) => withLogContext(jobLogFields(l.queue, job), () => timed(job, token)), { ...common, connection: conn(), concurrency: l.concurrency }));
     }
     for (const w of this.workers) w.on('error', (e) => logger.warn({ err: e.message }, 'bullmq worker error'));
 
