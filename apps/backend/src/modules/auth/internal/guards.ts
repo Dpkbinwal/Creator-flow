@@ -3,8 +3,11 @@ import { Reflector } from '@nestjs/core';
 import { timingSafeEqual } from 'crypto';
 import type { MemberRole, PlatformRole } from '@cf/shared';
 import { platformAdminIps, platformTotpRequired } from '../../../platform/config';
-import { Errors } from '../../../platform/errors';
+import { AppError, Errors } from '../../../platform/errors';
+import { ApiKeysService } from './api-keys.service';
 import {
+  API_KEY_SCOPE_KEY,
+  type ApiScope,
   AuthedRequest,
   clientIp,
   MFA_EXEMPT_KEY,
@@ -42,6 +45,7 @@ export class SessionGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly sessions: SessionsService,
+    private readonly apiKeys: ApiKeysService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -50,7 +54,11 @@ export class SessionGuard implements CanActivate {
     if (meta<boolean>(PUBLIC_KEY)) return true;
 
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
-    const s = await this.sessions.resolve(req.cookies?.[SESSION_COOKIE]);
+    const cookie = req.cookies?.[SESSION_COOKIE];
+    // docs/29 §6.1: automation authenticates with an API key instead of a session (no cookie, so no CSRF to check).
+    const bearer = /^Bearer\s+(cfk_[\w-]+)$/.exec(req.header('authorization') ?? '')?.[1];
+    if (!cookie && bearer) return this.viaApiKey(req, bearer, meta);
+    const s = await this.sessions.resolve(cookie);
     if (!s) throw Errors.unauthenticated();
 
     const mutating = !SAFE_METHODS.has(req.method);
@@ -86,6 +94,29 @@ export class SessionGuard implements CanActivate {
       sessionId: s.sessionId,
       csrfToken: s.csrfToken,
       ip: clientIp(req),
+      actorKind: 'user',
+    };
+    return true;
+  }
+
+  /**
+   * API key path. Deny by default: only routes marked @ApiKeyAllowed(scope) accept keys, and the key must hold that
+   * scope. Platform routes, approvals, billing, members, keys and social connections never carry the marker.
+   */
+  private async viaApiKey(req: AuthedRequest, token: string, meta: <T>(key: string) => T): Promise<boolean> {
+    const need = meta<ApiScope | undefined>(API_KEY_SCOPE_KEY);
+    const k = await this.apiKeys.resolve(token);
+    if (!k) throw Errors.unauthenticated('This API key is invalid, revoked or expired.');
+    if (!need || meta<unknown>(PLATFORM_KEY)) throw Errors.forbidden('This endpoint is not available to API keys.');
+    if (!k.scopes.includes(need)) throw new AppError(403, 'INSUFFICIENT_SCOPE', `This API key needs the "${need}" scope for this call.`, { required: [need], granted: k.scopes });
+    await this.apiKeys.rateLimit(k.apiKeyId);
+    const roles = meta<MemberRole[] | undefined>(ROLES_KEY);
+    if (roles?.length && ROLE_RANK[k.role] < Math.min(...roles.map((r) => ROLE_RANK[r]))) throw Errors.forbidden('The person who made this key does not have the role this call needs.');
+    if (meta<boolean>(VERIFIED_KEY) && !k.emailVerified) throw Errors.emailUnverified();
+    req.auth = {
+      userId: k.userId, workspaceId: k.workspaceId, role: k.role, platformRole: 'none', emailVerified: k.emailVerified,
+      impersonatorUserId: null, readOnly: false, sessionId: '', csrfToken: '', ip: clientIp(req),
+      actorKind: 'api_key', apiKeyId: k.apiKeyId, scopes: k.scopes,
     };
     return true;
   }

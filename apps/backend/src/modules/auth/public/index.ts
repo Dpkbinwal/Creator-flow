@@ -10,7 +10,10 @@ export {
   ReadOnlyAllowed,
   MfaExempt,
   roleAtLeast,
+  ApiKeyAllowed,
+  API_SCOPES,
 } from '../internal/context';
+export type { ApiScope } from '../internal/context';
 export type { AuthContext } from '../internal/context';
 export { hashPassword } from '../internal/password';
 export { SessionsService } from '../internal/sessions.service';

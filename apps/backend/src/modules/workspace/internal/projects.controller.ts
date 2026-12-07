@@ -6,7 +6,7 @@ import { Errors } from '../../../platform/errors';
 import { page, parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
 import { AuditService } from '../../audit/public';
-import { AuthContext, CurrentAuth } from '../../auth/public';
+import { ApiKeyAllowed, AuthContext, CurrentAuth } from '../../auth/public';
 
 const view = (p: Project & { client?: { name: string } }) => ({
   ...p,
@@ -28,6 +28,7 @@ export class ProjectsController {
     return p;
   }
 
+  @ApiKeyAllowed('read')
   @Get()
   async list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     const { cursor, limit, clientId } = parse(ListQuery, q);
@@ -49,6 +50,7 @@ export class ProjectsController {
     return { ...r, items: r.items.map((p) => ({ ...view(p), videos: counts(p.id) })) };
   }
 
+  @ApiKeyAllowed('write')
   @Post()
   async create(@CurrentAuth() a: AuthContext, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
     const input = parse(CreateProjectBody, body);
@@ -88,6 +90,7 @@ export class ProjectsController {
     return view(p);
   }
 
+  @ApiKeyAllowed('read')
   @Get(':id')
   async get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
     const p = await this.find(a.workspaceId, id);

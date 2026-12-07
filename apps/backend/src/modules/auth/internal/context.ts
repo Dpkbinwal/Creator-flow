@@ -20,7 +20,19 @@ export interface AuthContext {
   sessionId: string;
   csrfToken: string;
   ip: string | null;
+  /** docs/29 §5.1: who is acting. Absent = a signed-in person (the web app). */
+  actorKind?: 'user' | 'api_key';
+  /** API key calls: the key and its scopes. */
+  apiKeyId?: string | null;
+  scopes?: ApiScope[];
 }
+
+/**
+ * API key scopes (docs/29 §6.1). read: look; write: create and edit; spend: anything that costs AI budget (starting
+ * runs); publish: scheduling posts. Approvals, billing, members, keys and social connections are never open to keys.
+ */
+export const API_SCOPES = ['read', 'write', 'spend', 'publish'] as const;
+export type ApiScope = (typeof API_SCOPES)[number];
 
 export type AuthedRequest = Request & { auth?: AuthContext; id?: string };
 
@@ -31,6 +43,7 @@ export const PLATFORM_KEY = 'cf:platform';
 export const VERIFIED_KEY = 'cf:verified';
 export const READONLY_OK_KEY = 'cf:readonly-ok';
 export const MFA_EXEMPT_KEY = 'cf:mfa-exempt';
+export const API_KEY_SCOPE_KEY = 'cf:api-key-scope';
 
 /** Rank of each workspace role: a route's @Roles(x) admits x and every higher role. */
 export const ROLE_RANK: Record<MemberRole, number> = { editor: 1, admin: 2, owner: 3 };
@@ -51,6 +64,12 @@ export const RequireVerifiedEmail = () => SetMetadata(VERIFIED_KEY, true);
 export const ReadOnlyAllowed = () => SetMetadata(READONLY_OK_KEY, true);
 /** Platform route reachable before the TOTP check (setting up / entering the code). */
 export const MfaExempt = () => SetMetadata(MFA_EXEMPT_KEY, true);
+
+/**
+ * docs/29 §6.1: this route also accepts an API key (Bearer cfk_…) that has `scope`. Routes without it are closed to
+ * keys (deny by default), so a new route is never reachable by automation until someone decides it should be.
+ */
+export const ApiKeyAllowed = (scope: ApiScope) => SetMetadata(API_KEY_SCOPE_KEY, scope);
 
 export const CurrentAuth = createParamDecorator((_: unknown, ctx: ExecutionContext): AuthContext => {
   const req = ctx.switchToHttp().getRequest<AuthedRequest>();

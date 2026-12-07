@@ -170,6 +170,23 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 7: API keys (docs/29 §6.1, first part of §5.1) ✅
+- **Migration 0047 `api_keys`:** a `cfk_<random>` key. Only its SHA-256 is stored, and the key is shown once. Each key has scopes (`read`, `write`, `spend`, `publish`), an optional expiry, `last_used_at`, and can be revoked. 0047 is in the Stage 1/2 range on purpose: the other session uses 0050+.
+- **Guard:**
+  - `Authorization: Bearer cfk_…` with no session cookie takes the key path, with no CSRF.
+  - **Deny by default:** only routes marked `@ApiKeyAllowed(scope)` accept keys, and the key must hold that scope (`403 INSUFFICIENT_SCOPE` with `required`/`granted`).
+  - The key acts as its maker with the maker's **current** role. A removed or deactivated member's keys stop working, as do keys in a suspended workspace.
+  - Rate limit: 240 calls a minute per key.
+  - `AuthContext.actorKind` is `'user' | 'api_key'`, the start of the policy layer (§5.1).
+- **Open to keys:**
+  - read: clients, projects, videos, runs (list/get/events), templates, estimates, analytics.
+  - write: create project.
+  - spend: start a run (project or video).
+- **Never open to keys:** approvals and gates, team, billing, key management (a leaked key cannot mint keys), social accounts, platform routes.
+- **UI:** Settings → **Developers** (admins). Create a key with a name, scopes and expiry; copy it once; see prefix, scopes and last use; revoke. Create and revoke are audited.
+- **Tests:** new `stage4-api-keys.spec.ts` (7). Covered: hash-only storage, validation, editors refused, tenant isolation, each scope, closed routes, revoked/expired/unknown/orphaned keys, and CSRF still enforced for cookies. Green with phase1, phase10-tenancy and g3 (53).
+- **Next:** MCP server v1 (read tools over API keys, §6.3).
+
 ### 2026-12-08 — Stage 2 batch 6: Prometheus metrics (docs/29 §4.4) ✅
 - **`platform/metrics.ts`:**
   - A small registry in the Prometheus text format, with no new dependency. It is served on `METRICS_PORT` by each process, so worker-only processes have metrics too. An optional `METRICS_TOKEN` bearer protects the scrape.

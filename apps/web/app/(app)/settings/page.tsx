@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Icon, type IconName } from '../../../components/icons';
+import { ApiKeysCard } from '../../../components/api-keys-card';
 import { AppearanceSettings } from '../../../components/appearance-settings';
 import { HelpCard } from '../../../components/help-card';
 import { NotificationSettingsCard } from '../../../components/notification-settings';
@@ -19,6 +20,7 @@ const SECTIONS: { id: string; label: string; icon: IconName; admin?: boolean }[]
   { id: 'appearance', label: 'Appearance', icon: 'palette' },
   { id: 'workspace', label: 'Workspace', icon: 'building' },
   { id: 'notifications', label: 'Notifications', icon: 'bell', admin: true },
+  { id: 'developers', label: 'Developers', icon: 'code', admin: true },
   { id: 'help', label: 'Help', icon: 'compass' },
 ];
 
@@ -164,6 +166,12 @@ export default function SettingsPage() {
           {isAdmin && (
             <Section id="notifications" title="Notifications" desc="Who hears about failed runs, approvals and publishing problems.">
               <NotificationSettingsCard />
+            </Section>
+          )}
+
+          {isAdmin && (
+            <Section id="developers" title="Developers" desc="API keys for automation tools (n8n, Zapier, scripts). Each key acts as you, only within its scopes.">
+              <ApiKeysCard />
             </Section>
           )}
 

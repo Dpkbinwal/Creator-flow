@@ -82,6 +82,7 @@ model User {
   updatedAt        DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
   memberships      WorkspaceMember[]
   sessions         Session[]
+  apiKeys          ApiKey[]
   authTokens       AuthToken[]
 
   @@map("users")
@@ -143,6 +144,7 @@ model Workspace {
   couponRedemptions     CouponRedemption[]
   invoices              Invoice[]
   checkoutSessions      CheckoutSession[]
+  apiKeys               ApiKey[]
   invites               Invite[]
 
   lifecycleEmails        LifecycleEmail[]
@@ -1799,4 +1801,24 @@ model WorkspaceNote {
 
   @@index([workspaceId, createdAt])
   @@map("workspace_notes")
+}
+
+/// docs/29 §6.1: API keys (Bearer cfk_…). Only the SHA-256 is stored; the key acts as its creator within its scopes.
+model ApiKey {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  createdBy   String    @map("created_by") @db.Uuid
+  name        String
+  prefix      String
+  tokenHash   String    @unique @map("token_hash")
+  scopes      String[]  @default([])
+  expiresAt   DateTime? @map("expires_at") @db.Timestamptz(3)
+  lastUsedAt  DateTime? @map("last_used_at") @db.Timestamptz(3)
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  creator     User      @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+  @@map("api_keys")
 }

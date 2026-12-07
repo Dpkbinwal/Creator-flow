@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res
 import type { Response } from 'express';
 import { AnalyticsQuery, PullBody } from '@cf/shared';
 import { parse } from '../../../platform/http';
-import { AuthContext, CurrentAuth, Roles } from '../../auth/public';
+import { ApiKeyAllowed, AuthContext, CurrentAuth, Roles } from '../../auth/public';
 import { AnalyticsService } from './analytics.service';
 
 /** Analytics (FR-ANL-01..03). Reading: any workspace member. "Sync now": admins. */
@@ -10,6 +10,7 @@ import { AnalyticsService } from './analytics.service';
 export class AnalyticsController {
   constructor(private readonly analytics: AnalyticsService) {}
 
+  @ApiKeyAllowed('read')
   @Get('analytics/summary')
   summary(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     return this.analytics.summary(a, parse(AnalyticsQuery, q));
@@ -28,11 +29,13 @@ export class AnalyticsController {
     return this.analytics.pull(a, parse(PullBody, body ?? {}).day);
   }
 
+  @ApiKeyAllowed('read')
   @Get('posts/:id/analytics')
   post(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.analytics.post(a, id);
   }
 
+  @ApiKeyAllowed('read')
   @Get('projects/:id/analytics')
   project(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.analytics.project(a, id);

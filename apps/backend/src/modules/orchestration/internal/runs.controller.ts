@@ -5,7 +5,7 @@ import { ApprovalGateBody, NicheGateBody, QcOverrideBody, RunCommandBody, StartR
 import { internalApprovalAllowed } from '../../../platform/config';
 import { Errors } from '../../../platform/errors';
 import { parse } from '../../../platform/http';
-import { AuthContext, CurrentAuth, RequireVerifiedEmail, Roles } from '../../auth/public';
+import { ApiKeyAllowed, AuthContext, CurrentAuth, RequireVerifiedEmail, Roles } from '../../auth/public';
 import { RunsService } from './runs.service';
 
 const ListRunsQuery = z.object({ projectId: z.string().uuid().optional(), videoId: z.string().uuid().optional(), status: z.enum(['active']).optional() });
@@ -17,11 +17,13 @@ const EstimateQuery = z.object({ templateKey: z.enum(['full', 'scriptvoice', 'to
 export class RunsController {
   constructor(private readonly runs: RunsService) {}
 
+  @ApiKeyAllowed('read')
   @Get('templates')
   templates() {
     return { items: this.runs.templates() };
   }
 
+  @ApiKeyAllowed('read')
   @Get('runs/estimate')
   estimate(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     const { templateKey, nodes, projectId, videoId, videoMode } = parse(EstimateQuery, q);
@@ -29,6 +31,7 @@ export class RunsController {
     return this.runs.estimate(a, resolveEnabledNodes(templateKey, custom), projectId, videoMode, videoId);
   }
 
+  @ApiKeyAllowed('spend')
   @Post('projects/:id/runs')
   @RequireVerifiedEmail() // unverified sign-ups can look around but not spend (ADR-010)
   async start(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) projectId: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
@@ -38,6 +41,7 @@ export class RunsController {
   }
 
   /** docs/23: start a run for one video of the project. */
+  @ApiKeyAllowed('spend')
   @Post('videos/:videoId/runs')
   @RequireVerifiedEmail()
   async startVideo(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
@@ -46,27 +50,32 @@ export class RunsController {
     return r;
   }
 
+  @ApiKeyAllowed('read')
   @Get('projects/:id/runs')
   projectRuns(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) projectId: string) {
     return this.runs.list(a, { projectId });
   }
 
+  @ApiKeyAllowed('read')
   @Get('videos/:videoId/runs')
   videoRuns(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string) {
     return this.runs.list(a, { videoId });
   }
 
+  @ApiKeyAllowed('read')
   @Get('runs')
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     const { projectId, videoId, status } = parse(ListRunsQuery, q);
     return this.runs.list(a, { projectId, videoId, active: status === 'active' });
   }
 
+  @ApiKeyAllowed('read')
   @Get('runs/:id')
   get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.runs.get(a, id);
   }
 
+  @ApiKeyAllowed('read')
   @Get('runs/:id/events')
   events(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Query() q: unknown) {
     const { cursor, limit } = parse(EventsQuery, q);
