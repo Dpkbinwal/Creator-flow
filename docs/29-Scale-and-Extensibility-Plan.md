@@ -1,6 +1,6 @@
 # 29 — Scale and Extensibility Plan: from a working pilot to a platform (Plan)
 
-Status: **Plan, not started** (2026-12-06). Nothing in this document is built yet.
+Status: **Stage 1 in progress.** Batch 1 (B1, B2, B8, B11 config) built on 2026-12-08; see the Progress Log.
 
 | Field | Value |
 |---|---|

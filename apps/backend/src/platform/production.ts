@@ -44,7 +44,20 @@ export function productionChecks(): ConfigCheck[] {
       detail: sims.length ? `Simulated: ${sims.join(', ')}${allowSim ? ' (allowed: staging)' : ''}. Set AI_SIMULATE=false / PUBLISH_SIMULATE=false with real keys` : 'AI and publishing use real providers',
     },
     previewOriginCheck(),
+    clientIpCheck(),
   ];
+}
+
+/**
+ * docs/29 B1: in production the API sits behind the web container (and an edge such as Cloudflare), so trusting only
+ * loopback makes every user the same IP: login and review rate limits become platform-wide and audit IPs are useless.
+ */
+export function clientIpCheck(trustProxy = config.TRUST_PROXY): ConfigCheck {
+  const v = trustProxy.trim().toLowerCase();
+  return {
+    key: 'client_ip', label: 'Real client IPs', ok: v !== 'loopback' && v !== 'false' && v !== '',
+    detail: `TRUST_PROXY is "${trustProxy}". Set it to the proxy network in front of the API (Docker: "loopback, linklocal, uniquelocal") and CLIENT_IP_HEADER=cf-connecting-ip behind Cloudflare`,
+  };
 }
 
 /** Called at start-up: in production, any failed check stops the process with the list of problems. */

@@ -62,6 +62,10 @@
    - path `^/ws` → `http://backend:4000` (live updates over WebSocket);
    - everything else → `http://web:3000`.
    Copy the token into `TUNNEL_TOKEN`. `WEB_PUBLIC_URL` must be the same https hostname, because the web image is built with it as the WebSocket address.
+   Add a **second hostname** for Motion previews (`MOTION_PREVIEW_ORIGIN`, e.g. `preview.<domain>`) with exactly two rules (docs/29 B11):
+   - path `^/media/ws/` → `http://storage:9000` (signed preview URLs only; use your `S3_BUCKET` name if it isn't `media`);
+   - catch-all → `http_status:404`. Never route the whole preview hostname to storage: that puts the full S3 API, including the `backups` bucket, on the internet.
+   Keep `TRUST_PROXY` and `CLIENT_IP_HEADER` as in `.env.production.example`, or every user shares one IP for rate limits (docs/29 B1).
 3. Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` for the first start only.
 4. Run `docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build`.
 5. Sign in, change the password, then remove the two seed lines.
@@ -70,7 +74,8 @@
 - the URL is not HTTPS;
 - a database, Redis or storage password is a default or shorter than 16 characters;
 - internal approval is allowed;
-- AI or publishing is simulated.
+- AI or publishing is simulated;
+- `TRUST_PROXY` trusts only loopback (every user would share the web container's IP).
 
 It prints the list of problems (`docker compose logs backend`). For a staging stack only, `ALLOW_SIMULATION_IN_PRODUCTION=true` lets simulated providers run. The same checks appear on Admin › Launch.
 

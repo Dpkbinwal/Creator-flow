@@ -7,6 +7,7 @@ import { PrismaService } from '../../../platform/platform.module';
 import { AuditService } from '../../audit/public';
 import { AuthContext, CurrentAuth } from '../../auth/public';
 import { MediaService } from './media.service';
+import { matchesMime, peek } from './sniff';
 
 const EXT: Record<string, string> = { 'video/mp4': 'mp4', 'text/html': 'html', 'audio/wav': 'wav', 'image/png': 'png', 'image/jpeg': 'jpg', 'application/json': 'json', 'text/x-ssa': 'ass', 'application/zip': 'zip' };
 
@@ -77,7 +78,9 @@ export class MediaController {
     if (!Number.isInteger(bytes) || bytes <= 0) throw new AppError(411, 'VALIDATION_FAILED', 'Content-Length is required.');
     if (bytes > UPLOAD_MAX_BYTES) throw new AppError(413, 'VALIDATION_FAILED', 'Files can be up to 500 MB.');
     if (projectId && !(await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: a.workspaceId }, select: { id: true } }))) throw Errors.notFound('Project');
-    const asset = await this.media.putStream({ workspaceId: a.workspaceId, projectId: projectId ?? null, mime, bytes, name: filename, stream: req, idempotencyKey: `upload:${a.workspaceId}:${Date.now()}:${Math.random().toString(36).slice(2)}` });
+    const { head, stream } = await peek(req);
+    if (!matchesMime(head, mime)) throw new AppError(415, 'VALIDATION_FAILED', `The file's contents are not ${mime}. Upload the original file, not a renamed one.`);
+    const asset = await this.media.putStream({ workspaceId: a.workspaceId, projectId: projectId ?? null, mime, bytes, name: filename, stream, idempotencyKey: `upload:${a.workspaceId}:${Date.now()}:${Math.random().toString(36).slice(2)}` });
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'media.upload', targetType: 'media', targetId: asset.id, after: { filename, mime, bytes, sha256: asset.sha256 }, ip: a.ip });
     return { id: asset.id, sha256: asset.sha256, bytes: asset.bytes, url: this.media.fileUrl(asset.id) };
   }

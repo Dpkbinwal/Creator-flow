@@ -65,8 +65,46 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
       : await this.prisma.alert.create({ data: { workspaceId: i.workspaceId, kind: i.kind, severity, title: i.title, message: i.message, link: i.link ?? null, dedupeKey: i.dedupeKey } });
     const payload = { alertId: row.id, kind: i.kind, severity, title: i.title, at: new Date().toISOString() };
     if (row.workspaceId) this.realtime.workspace(row.workspaceId, { type: 'alert.raised', payload });
-    else for (const w of await this.prisma.workspace.findMany({ select: { id: true } })) this.realtime.workspace(w.id, { type: 'alert.raised', payload });
+    // System alerts belong to the platform operator (docs/29 B2): only workspaces where platform staff are members
+    // get the live nudge, never every tenant.
+    else for (const w of await this.staffWorkspaces()) this.realtime.workspace(w, { type: 'alert.raised', payload });
     return row;
+  }
+
+  /** Active platform staff (support + super admins). */
+  private staff() {
+    return this.prisma.user.findMany({ where: { platformRole: { not: 'none' }, deactivatedAt: null }, select: { id: true, email: true } });
+  }
+
+  private async staffWorkspaces(): Promise<string[]> {
+    const ids = (await this.staff()).map((u) => u.id);
+    if (!ids.length) return [];
+    const m = await this.prisma.workspaceMember.findMany({ where: { userId: { in: ids }, deactivatedAt: null }, select: { workspaceId: true }, distinct: ['workspaceId'] });
+    return m.map((x) => x.workspaceId);
+  }
+
+  /** System alerts: email the operator list (or every staff user) and the operator Telegram chat. No tenant is told. */
+  private async deliverPlatform(view: OpsAlertView, force: boolean, out: Delivery[]) {
+    const now = () => new Date().toISOString();
+    if (!force && RANK[view.severity] < RANK[DEFAULT_NOTIFICATION_SETTINGS.minSeverity]) {
+      out.push({ channel: 'email', status: 'skipped', at: now(), detail: `below the ${DEFAULT_NOTIFICATION_SETTINGS.minSeverity} threshold` });
+      return;
+    }
+    const tpl = {
+      template: 'alert', kind: `alert.${view.kind}`,
+      vars: { severity: view.severity, title: view.title, message: view.message, runbook: view.runbook, link: view.link ? (view.link.startsWith('/') ? `${webPublicUrl}${view.link}` : view.link) : '', firstSeen: view.firstAt, count: view.count > 1 ? view.count : '' },
+    };
+    const listed = (config.PLATFORM_ALERT_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const to = listed.length ? listed : (await this.staff()).map((u) => u.email);
+    if (!to.length) out.push({ channel: 'email', status: 'skipped', at: now(), detail: 'no platform staff or PLATFORM_ALERT_EMAILS' });
+    for (const addr of to) {
+      const m = await this.messages.send({ workspaceId: null, channel: 'email', to: addr, ...tpl });
+      out.push({ channel: 'email', status: m.status, at: now(), detail: `${addr}${m.error ? `: ${m.error}` : ''}` });
+    }
+    if (config.PLATFORM_ALERT_TELEGRAM_CHAT) {
+      const m = await this.messages.send({ workspaceId: null, channel: 'telegram', to: config.PLATFORM_ALERT_TELEGRAM_CHAT, ...tpl });
+      out.push({ channel: 'telegram', status: m.status, at: now(), detail: m.error });
+    }
   }
 
   private async resolveWhere(where: Prisma.AlertWhereInput) {
@@ -166,9 +204,13 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
     const claimed = await this.prisma.alert.updateMany({ where: { id: r.id, deliveredAt: null }, data: { deliveredAt: new Date() } });
     if (!claimed.count && !force) return;
     const view = (await this.view([r]))[0]!;
-    const workspaces = r.workspaceId ? [r.workspaceId] : (await this.prisma.workspace.findMany({ select: { id: true } })).map((w) => w.id);
     const out: Delivery[] = [{ channel: 'in_app', status: 'sent', at: new Date().toISOString(), detail: null }];
-    for (const ws of workspaces) {
+    if (!r.workspaceId) {
+      await this.deliverPlatform(view, force, out);
+      await this.prisma.alert.update({ where: { id: r.id }, data: { deliveries: out as unknown as Prisma.InputJsonValue } });
+      return;
+    }
+    for (const ws of [r.workspaceId]) {
       const s = await this.settings(ws);
       const skip = (why: string, channel: Channel) => out.push({ channel, status: 'skipped', at: new Date().toISOString(), detail: why });
       if (!force && s.muted.includes(view.kind)) { skip('muted in settings', 'email'); continue; }

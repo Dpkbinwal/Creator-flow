@@ -38,6 +38,13 @@ const schema = z.object({
   BACKOFF_SCALE: z.coerce.number().positive().default(1), // scales the 10s/30s/2m/10m/30m retry schedule
   STEP_TIMEOUT_SCALE: z.coerce.number().positive().default(1), // scales per-step timeouts
   FAKE_SPEED: z.coerce.number().positive().default(1), // multiplier on fake provider durations
+  // Client IP (docs/29 B1). Express "trust proxy" value: which hops in front of the API may set X-Forwarded-For.
+  // Laptop: the Next dev proxy on loopback. Docker/hosted: web → backend crosses the bridge network, so trust the
+  // private ranges too ("loopback, linklocal, uniquelocal"), or every user looks like the web container's IP.
+  TRUST_PROXY: z.string().default('loopback'),
+  // Optional header set by the edge with the real client IP (e.g. cf-connecting-ip behind Cloudflare). Only read
+  // when the request arrives from a trusted proxy, so a client can't forge it.
+  CLIENT_IP_HEADER: z.preprocess(emptyToUndefined, z.string().regex(/^[a-z0-9-]+$/i).optional()),
   WEB_ORIGINS: z.string().default('http://localhost:3000'), // allowed Origin for the WebSocket (CSWSH guard)
   WEB_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().url().optional()), // base URL in client review links; default: first WEB_ORIGINS entry
   REVIEW_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(60), // per review token (docs/09 §6)
@@ -178,6 +185,10 @@ const schema = z.object({
   // optional comma-separated IP allowlist for /platform routes.
   PLATFORM_TOTP: z.preprocess(emptyToUndefined, z.enum(['required', 'optional']).optional()),
   PLATFORM_ADMIN_IPS: z.preprocess(emptyToUndefined, z.string().optional()),
+  // System alerts (disk, backups, queues; no workspace) go to the platform operator only (docs/29 B2). Default: every
+  // active platform staff user's email. Optional Telegram chat for the operator.
+  PLATFORM_ALERT_EMAILS: z.preprocess(emptyToUndefined, z.string().optional()),
+  PLATFORM_ALERT_TELEGRAM_CHAT: z.preprocess(emptyToUndefined, z.string().optional()),
   CHAOS_FREEZE_FILE: z.preprocess(emptyToUndefined, z.string().optional()), // chaos harness only (CH-03): see platform/chaos.ts
 });
 

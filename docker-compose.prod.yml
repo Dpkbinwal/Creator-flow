@@ -73,6 +73,9 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       S3_ENDPOINT: ${S3_ENDPOINT:-http://storage:9000}
       GIT_SHA: ${GIT_SHA:-}
+      # Cloudflare → cloudflared → web → backend all cross private Docker networks; the edge sends the real client IP.
+      TRUST_PROXY: ${TRUST_PROXY:-loopback, linklocal, uniquelocal}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-cf-connecting-ip}
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -103,6 +106,9 @@ services:
       # Public hostname rules (Cloudflare Zero Trust → Tunnels): path ^/ws → http://backend:4000 (live updates), then
       # everything else → http://web:3000. A SECOND hostname (MOTION_PREVIEW_ORIGIN, e.g. preview.example.com) →
       # http://storage:9000, so AI-written Motion previews never run on the app's hostname (FR-MOT-04).
+      # docs/29 B11: give that hostname a PATH rule, ^/media/ws/ (S3_BUCKET/ws/…: the only thing previews read, always
+      # through signed GET URLs), and add a catch-all http_status:404 for the hostname. Without the path rule the whole
+      # S3 API is on the internet: bucket listing attempts, the backups bucket, and every RustFS endpoint.
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN}
     depends_on: [web]
 

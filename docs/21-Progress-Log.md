@@ -170,6 +170,19 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 1 batch 1 (security): B1, B2, B8, B11 ✅ (docs/29)
+- **B1 real client IP:**
+  - `TRUST_PROXY` (Express trust value; default `loopback`) and optional `CLIENT_IP_HEADER` (e.g. `cf-connecting-ip`). The header is read only when the direct peer is a trusted proxy.
+  - `docker-compose.prod.yml` sets `loopback, linklocal, uniquelocal` + `cf-connecting-ip`.
+  - New production start-up check `client_ip` refuses loopback-only trust.
+- **B2 system alerts:** alerts with no workspace (disk, backups, queues) are emailed only to `PLATFORM_ALERT_EMAILS`, or to every active platform staff user, plus an optional `PLATFORM_ALERT_TELEGRAM_CHAT`. The live nudge goes only to workspaces with staff members. Tenants no longer receive them.
+- **B8 untrusted media:**
+  - Every FFmpeg `-i` gets `-protocol_whitelist file,pipe,fd`. Newer FFmpeg reads stdin through `fd`; without it the Motion render broke.
+  - Uploads are checked by file signature (`media/internal/sniff.ts`) before streaming to storage. A renamed file gets 415.
+- **B11:** compose already binds to 127.0.0.1 with a Redis password. **Recreating the dev containers is still the owner's step.** The runbook (docs/15) now says the preview hostname must route only `^/media/ws/` with a 404 catch-all, never the whole S3 API.
+- **Tests:** new `test/stage1-security.spec.ts` (15). It covers the old bug, forged X-Forwarded-For, the edge header from an untrusted peer, platform alert recipients, renamed uploads, and FFmpeg refusing an HLS playlist with an http segment. Re-run green: launch, preview-origin, phase9, phase5, render, media, g2-stock, style-score, style-references.
+- **Next:** batch 2 (B6 plan limits, B7 Razorpay checkout in Postgres, B9 local engines in live mode). Migrations 0045–0049 are reserved.
+
 ### 2026-12-06 — Plan: scale and extensibility (docs/29)
 - **What:** a code-level audit of the whole repo against an external architecture review and reference projects (Postiz clone, MCP and Agent Skills specs, Activepieces, Dify, ComfyUI, Remotion, LangGraph), plus current platform API rules. Result: [29-Scale-and-Extensibility-Plan](29-Scale-and-Extensibility-Plan.md).
 - **Verified bugs found (Stage 1, not fixed yet):**

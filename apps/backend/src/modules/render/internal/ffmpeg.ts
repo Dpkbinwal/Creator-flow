@@ -33,6 +33,20 @@ export interface FfmpegProc {
 
 const TAIL = 16_384;
 
+/**
+ * docs/29 B8: every input may only be read from local files, pipes or the process's own stdin (fd). Uploaded media is untrusted: an HLS playlist or
+ * a crafted container could otherwise make FFmpeg fetch URLs (SSRF) or pull in other protocols. Applied to each `-i`.
+ */
+export const INPUT_PROTOCOLS = 'file,pipe,fd'; // fd: newer FFmpeg reads `-i -` (stdin) through it
+export function hardenInputs(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '-i' && out[out.length - 2] !== '-protocol_whitelist') out.push('-protocol_whitelist', INPUT_PROTOCOLS);
+    out.push(args[i]!);
+  }
+  return out;
+}
+
 /** Spawns ffmpeg. `done` settles after the process has exited (also after a kill), so temp files can be removed. */
 export function spawnFfmpeg(args: string[], opts: FfmpegOptions): FfmpegProc {
   if (opts.signal.aborted) {
@@ -42,7 +56,7 @@ export function spawnFfmpeg(args: string[], opts: FfmpegOptions): FfmpegProc {
     p.catch(() => {});
     return { child, stdin: null as unknown as Writable, done: p };
   }
-  const child = spawn(FFMPEG_PATH, ['-hide_banner', ...args], {
+  const child = spawn(FFMPEG_PATH, ['-hide_banner', ...hardenInputs(args)], {
     cwd: opts.cwd,
     windowsHide: true,
     stdio: ['pipe', opts.stdout ? 'pipe' : 'ignore', 'pipe'],
