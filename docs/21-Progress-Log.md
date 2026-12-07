@@ -170,6 +170,52 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 5 batch 17: content intelligence, part 1 (docs/29 §8) ✅
+- **Migration `0061_intel`:**
+  - `intel_sources` (RSS/Atom feed or web page per client, fetch interval, ETag / Last-Modified, failure count, lease);
+  - `intel_items` (exact `content_hash` unique per client, 64-bit `simhash`, keywords, `duplicate_of`, generated full-text `tsv` + GIN);
+  - `intel_chunks` (paragraph-packed passages of each item with their own `tsv`; `model_id` / `dimension` columns ready for embeddings);
+  - `intel_opportunities` (score, its four factors, hooks, format, length, platform, citations, status).
+- **No pgvector yet:** the Postgres image is `postgres:16-alpine`, which does not ship the `vector` extension, and the dev containers must not be recreated (B11). Search uses Postgres full-text search for now. **Owner step:** switch the image to `pgvector/pgvector:pg16` at the next planned container change; a later migration then adds the `embedding` column and HNSW index.
+- **SSRF-safe fetcher (`platform/ssrf.ts` `safeGet`):**
+  - every redirect hop is resolved and checked, so a public page cannot bounce us to an internal address;
+  - the connection is pinned to the checked address;
+  - at most 3 redirects, a byte cap (the read stops), and a 10 s deadline.
+  - Webhooks share the same guard; its error text is now generic.
+- **New `intel` module** (worker job `intel.fetch`, every `INTEL_TICK_MS`, default 5 min; due sources are claimed with SKIP LOCKED and a lease):
+  - `robots.txt` is honoured. Our own group overrides `*`, and the longest matching rule wins.
+  - Conditional GET (304 = nothing new).
+  - RSS 2.0 / RDF / Atom parsing, plus a light Readability for pages (drops nav, header, footer, scripts and forms; prefers `<article>` / `<main>`).
+  - Thin feed entries (under 600 characters) get their article page fetched, at most 5 per run.
+  - **Dedupe:** an exact copy is skipped. A SimHash near-copy (≤ 3 bits) from the **same** source is an edit and is skipped. From **another** source it is kept as a mention (the story is spreading) but not chunked.
+  - **Failures** back off exponentially (capped at 24 h) and stop the source after 5 in a row; Resume clears the error.
+- **Opportunities:** recent items (14 days) are clustered by keyword overlap; a near-copy joins its original's cluster, and the oldest item is the stable key. The score is 0–100: **relevance × velocity × novelty × prior**.
+  - **Relevance:** the full-text rank against the client's niche lock and recent project titles, topics and briefs.
+  - **Velocity:** mentions in the last 3 days and the number of sources.
+  - **Novelty:** 1 minus the highest keyword overlap with the client's past videos and decided ideas.
+  - **Prior:** overlap with videos whose posts scored above +0.5σ in the learning loop.
+  - **What each one carries:** 3 hooks (the playbook's Thompson-sampled hook type first), a format, the best-performing length from the playbook, and the client's first platform.
+  - **Citations** are only stored chunks of fetched items (URL, title, the chunk's opening as the quote).
+  - Dismissed and used ideas keep their status across rescoring; undecided ideas that fall away are removed.
+- **API:** `GET/POST /clients/:id/sources`, `PATCH/DELETE /intel/sources/:id`, `POST /intel/sources/:id/fetch`, `GET /clients/:id/opportunities` (read, also for keys and apps), `PATCH /intel/opportunities/:id`. Adding a source fetches it at once, so a bad URL, a robots.txt block, a non-feed or a 4xx/5xx is a readable field error. Audited.
+- **Limits:** 25 sources per client, 2 MB feeds, 1 MB pages, 50 entries per fetch. The pruner deletes items after 90 days, and undecided ideas after 28 days.
+- **MCP:** new `list_opportunities` read tool (it tells the model to cite only the given sources).
+- **Web:** an "Ideas from sources" card on the client page:
+  - each idea shows its score badge, four factor meters (Fit, Momentum, New, Track record), hooks, and source links (`noopener noreferrer nofollow`) with quotes;
+  - Dismiss;
+  - "Use for a project" opens New project prefilled with the idea's title and topic and marks the idea used;
+  - the source list shows status, last check and last error, with Check now, Pause/Resume and Remove.
+  - Browser check `e2e/intel.mjs`: 8/8 (mocked routes; no dev data written, no outside site fetched).
+- **Tests:** `stage5-intel.spec.ts` 7/7, covering:
+  - parsing, readability, SimHash, robots.txt and chunking;
+  - the fetcher's private-address refusal, redirects and byte cap;
+  - a feed plus a thin article, a cross-source near-duplicate, niche relevance ranking, citations matching stored chunks, ETag 304, and dismiss surviving rescoring;
+  - web pages and Atom through a redirect; robots.txt, non-feed, 404 and duplicate refusals; tenant 404s;
+  - backoff to "error" after 5 failures, then resume and the worker tick;
+  - MCP with a read key (keys cannot add sources).
+  - Regression: webhooks, learning, MCP and scheduler 33/33.
+- **Next (§8.3):** research grounded on retrieved chunks with checked citations, and the fact-check skill with the `fact_review` gate.
+
 ### 2026-12-08 — Stage 5 batch 16: performance learning loop, part 1 (docs/29 §9) ✅
 - **Migration numbers:** this session now uses **0060 and up**; 0050–0059 are left for the parallel session (docs/28 work) so the two never collide.
 - **Migration `0060_learning_loop`:**

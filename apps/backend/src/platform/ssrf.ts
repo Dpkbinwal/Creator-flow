@@ -1,4 +1,4 @@
-// SSRF protection for webhook destinations (docs/29 §6.4). A URL must be https (http only when private addresses
+// SSRF protection for outbound requests to user-given URLs: webhook destinations (docs/29 §6.4) and intel sources (§8.1). A URL must be https (http only when private addresses
 // are allowed, i.e. tests / on-prem), and its host must resolve ONLY to public addresses. The check runs when the
 // endpoint is saved and again at every send; the send connects to the exact address that was checked (pinned
 // lookup), so a DNS answer that changes between check and connect (rebinding) cannot reach an internal service.
@@ -41,7 +41,62 @@ export async function resolveTarget(raw: string, allowPrivate: boolean): Promise
   const host = url.hostname.replace(/^\[|\]$/g, '');
   const addrs = isIP(host) ? [{ address: host, family: isIP(host) as 4 | 6 }] : await lookup(host, { all: true, verbatim: true }).catch(() => []);
   if (!addrs.length) throw new Error(`${host} does not resolve.`);
-  if (!allowPrivate && addrs.some((a) => !isPublicAddress(a.address))) throw new Error(`${host} points to a private or internal address; webhooks only go to public internet addresses.`);
+  if (!allowPrivate && addrs.some((a) => !isPublicAddress(a.address))) throw new Error(`${host} points to a private or internal address; only public internet addresses are allowed.`);
   const a = addrs[0]!;
   return { url, address: a.address, family: a.family === 6 ? 6 : 4 };
+}
+
+export interface SafeGetOptions {
+  allowPrivate: boolean;
+  maxBytes?: number;
+  timeoutMs?: number;
+  maxRedirects?: number;
+  headers?: Record<string, string>;
+}
+export interface SafeGetResult { status: number; url: string; headers: Record<string, string | string[] | undefined>; body: Buffer; truncated: boolean }
+
+/**
+ * GET a user-given URL safely (docs/29 §8.1): every hop is resolved and checked (a public page cannot redirect us to an
+ * internal one), the connection is pinned to the checked address, redirects are capped, the body is capped (read stops
+ * at maxBytes) and the whole request has a deadline.
+ */
+export async function safeGet(raw: string, o: SafeGetOptions): Promise<SafeGetResult> {
+  const maxBytes = o.maxBytes ?? 2_000_000;
+  const timeoutMs = o.timeoutMs ?? 10_000;
+  let current = raw;
+  for (let hop = 0; hop <= (o.maxRedirects ?? 3); hop++) {
+    const t = await resolveTarget(current, o.allowPrivate);
+    const { default: mod } = t.url.protocol === 'https:' ? await import('https') : await import('http');
+    const r = await new Promise<SafeGetResult>((resolve, reject) => {
+      const req = mod.request(t.url, {
+        method: 'GET',
+        headers: { 'user-agent': 'CreatorFlowBot/1.0 (+https://creatorflow.ai/bot)', accept: '*/*', ...(o.headers ?? {}) },
+        timeout: timeoutMs,
+        lookup: (_host: string, _opts: unknown, cb: (e: Error | null, a: string, f: number) => void) => cb(null, t.address, t.family),
+      } as never, (res) => {
+        const chunks: Buffer[] = [];
+        let n = 0;
+        let truncated = false;
+        res.on('data', (c: Buffer) => {
+          if (truncated) return;
+          n += c.length;
+          if (n > maxBytes) { truncated = true; chunks.push(c.subarray(0, c.length - (n - maxBytes))); res.destroy(); return; }
+          chunks.push(c);
+        });
+        const done = () => resolve({ status: res.statusCode ?? 0, url: t.url.toString(), headers: res.headers, body: Buffer.concat(chunks), truncated });
+        res.on('end', done);
+        res.on('close', done);
+        res.on('error', done);
+      });
+      const deadline = setTimeout(() => req.destroy(new Error(`no answer within ${timeoutMs / 1000} s`)), timeoutMs);
+      req.on('close', () => clearTimeout(deadline));
+      req.on('timeout', () => req.destroy(new Error(`no answer within ${timeoutMs / 1000} s`)));
+      req.on('error', reject);
+      req.end();
+    });
+    const loc = r.headers.location;
+    if (r.status >= 300 && r.status < 400 && typeof loc === 'string') { current = new URL(loc, t.url).toString(); continue; }
+    return r;
+  }
+  throw new Error('Too many redirects.');
 }

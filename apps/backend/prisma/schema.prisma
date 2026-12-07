@@ -2029,3 +2029,107 @@ model ClientPlaybook {
   @@index([workspaceId])
   @@map("client_playbooks")
 }
+
+// ───────────────────────── docs/29 §8: content intelligence (0061) ─────────────────────────
+
+/// A client's source: an RSS/Atom feed or a web page, fetched by workers through the SSRF-safe fetcher.
+model IntelSource {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  workspaceId   String    @map("workspace_id") @db.Uuid
+  clientId      String    @map("client_id") @db.Uuid
+  kind          String // rss | web
+  url           String
+  title         String
+  status        String    @default("active") // active | paused | error
+  lastError     String?   @map("last_error")
+  failCount     Int       @default(0) @map("fail_count")
+  etag          String?
+  lastModified  String?   @map("last_modified")
+  fetchEveryMin Int       @default(180) @map("fetch_every_min")
+  nextFetchAt   DateTime? @default(now()) @map("next_fetch_at") @db.Timestamptz(3)
+  lastFetchedAt DateTime? @map("last_fetched_at") @db.Timestamptz(3)
+  leaseUntil    DateTime? @map("lease_until") @db.Timestamptz(3)
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  items         IntelItem[]
+
+  @@unique([clientId, url])
+  @@index([status, nextFetchAt])
+  @@index([workspaceId])
+  @@map("intel_sources")
+}
+
+/// One article / page version. content_hash = exact dedupe; simhash = near-duplicate check within the client.
+model IntelItem {
+  id          String                    @id @default(uuid(7)) @db.Uuid
+  workspaceId String                    @map("workspace_id") @db.Uuid
+  clientId    String                    @map("client_id") @db.Uuid
+  sourceId    String                    @map("source_id") @db.Uuid
+  url         String
+  title       String
+  author      String?
+  publishedAt DateTime?                 @map("published_at") @db.Timestamptz(3)
+  text        String
+  contentHash String                    @map("content_hash")
+  simhash     BigInt
+  keywords    String[]
+  duplicateOf String?                   @map("duplicate_of") @db.Uuid
+  fetchedAt   DateTime                  @default(now()) @map("fetched_at") @db.Timestamptz(3)
+  tsv         Unsupported("tsvector")?
+  source      IntelSource               @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  chunks      IntelChunk[]
+
+  @@unique([clientId, contentHash])
+  @@index([clientId, fetchedAt])
+  @@map("intel_items")
+}
+
+/// A passage of an item (parent = the item). Searched with full-text search; embeddings come in a later migration.
+model IntelChunk {
+  id          String                   @id @default(uuid(7)) @db.Uuid
+  workspaceId String                   @map("workspace_id") @db.Uuid
+  clientId    String                   @map("client_id") @db.Uuid
+  itemId      String                   @map("item_id") @db.Uuid
+  seq         Int
+  text        String
+  modelId     String?                  @map("model_id")
+  dimension   Int?
+  tsv         Unsupported("tsvector")?
+  item        IntelItem                @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([itemId, seq])
+  @@index([clientId])
+  @@map("intel_chunks")
+}
+
+/// A ranked, cited idea for a client's next video, built from a cluster of related items.
+model IntelOpportunity {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  clientId    String   @map("client_id") @db.Uuid
+  clusterKey  String   @map("cluster_key")
+  title       String
+  angle       String
+  hooks       Json     @default("[]")
+  format      String
+  lengthS     Int      @map("length_s")
+  platform    String?
+  score       Int
+  relevance   Float
+  velocity    Float
+  novelty     Float
+  prior       Float
+  mentions    Int
+  sources     Int
+  itemIds     String[] @map("item_ids") @db.Uuid
+  citations   Json     @default("[]")
+  status      String   @default("new") // new | used | dismissed
+  statusBy    String?  @map("status_by") @db.Uuid
+  firstSeenAt DateTime @default(now()) @map("first_seen_at") @db.Timestamptz(3)
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+
+  @@unique([clientId, clusterKey])
+  @@index([clientId, status, score])
+  @@map("intel_opportunities")
+}

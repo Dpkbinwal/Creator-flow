@@ -95,6 +95,16 @@ export const TOOLS: ToolDef[] = [
     path: (a) => `/clients/${a.clientId}/playbook`,
   },
   {
+    name: 'list_opportunities', title: 'List content opportunities', annotations: read, scope: 'read',
+    description: 'Ranked ideas for a client\'s next videos, found in the client\'s own sources (RSS feeds and web pages): a title, angle, suggested hooks, format and length, a 0–100 score with its factors (relevance, velocity, novelty, prior), and citations to the fetched articles. Cite those sources; do not invent others.',
+    inputSchema: {
+      type: 'object',
+      properties: { clientId: id('The client'), status: { type: 'string', enum: ['new', 'used', 'dismissed', 'all'], description: 'Default: new' }, limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Default 20' } },
+      required: ['clientId'], additionalProperties: false,
+    },
+    path: (a) => `/clients/${a.clientId}/opportunities${q({ status: a.status, limit: a.limit })}`,
+  },
+  {
     name: 'estimate_run', title: 'Estimate a run', annotations: read, scope: 'read',
     description: 'What a pipeline run would cost before starting it: AI spend per step and whether the plan and budget allow it. Give a project or a video.',
     inputSchema: {

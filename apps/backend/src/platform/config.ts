@@ -58,6 +58,8 @@ const schema = z.object({
   // docs/29 §6.4 outbound webhooks: delivery loop, and (tests / on-prem only) allowing private destination addresses.
   WEBHOOK_TICK_MS: z.coerce.number().int().positive().default(2000),
   WEBHOOK_ALLOW_PRIVATE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
+  INTEL_ALLOW_PRIVATE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()), // docs/29 §8: tests / on-prem only; sources must be public otherwise
+  INTEL_TICK_MS: z.coerce.number().int().positive().default(300_000), // how often workers look for due sources
   METRICS_TOKEN: z.string().min(16).optional(),
   // docs/29 §4.1: comma list of queues this worker serves (orchestration, render, ai-cloud, system). Empty = all.
   WORKER_QUEUES: z.string().regex(/^[a-z,s-]*$/).default(''),

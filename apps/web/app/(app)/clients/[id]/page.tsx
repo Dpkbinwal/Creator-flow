@@ -13,6 +13,7 @@ import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Field, Input, MODE_LABEL
 import { BrandLogoField } from '../../../../components/brand-logo';
 import { ClientOffboardingCard } from '../../../../components/client-offboarding';
 import { PlaybookCard } from '../../../../components/playbook-card';
+import { IntelCard } from '../../../../components/intel-card';
 import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Project, type RunSummary } from '../../../../lib/api';
 import { useNicheLock } from '../../../../lib/niche-lock';
 import { useMe } from '../../../../lib/session';
@@ -46,7 +47,7 @@ export default function ClientDetail() {
   const [form, setForm] = useState<DetailsForm>({ name: '', contactEmail: '', language: 'en', timezone: 'UTC', defaultPlatforms: [] });
   const [kitForm, setKitForm] = useState<KitForm>({ primary: '', accent: '', background: '', tone: '', bannedWords: '', defaultVoice: '', musicStyle: '', captionStyle: '', logoAssetId: '', introOutro: false, font: '' });
   const [newOpen, setNewOpen] = useState(false);
-  const [np, setNp] = useState({ title: '', videoMode: '' });
+  const [np, setNp] = useState<{ title: string; videoMode: string; topic?: string; opportunityId?: string }>({ title: '', videoMode: '' });
 
   const c0 = client.data?.data;
   const baseForm: DetailsForm | null = c0 ? { name: c0.name, contactEmail: c0.contactEmail ?? '', language: c0.language, timezone: c0.timezone, defaultPlatforms: c0.defaultPlatforms } : null;
@@ -81,8 +82,13 @@ export default function ClientDetail() {
     onSuccess: (r) => qc.setQueryData(['brand-kit', id], r),
   });
   const createProject = useMutation({
-    mutationFn: () => api<Project>('/projects', { method: 'POST', body: { clientId: id, title: np.title.trim(), ...(np.videoMode ? { videoMode: np.videoMode } : {}) } }),
-    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ['projects'] }); router.push(`/projects/${r.data.id}`); },
+    mutationFn: () => api<Project>('/projects', { method: 'POST', body: { clientId: id, title: np.title.trim(), ...(np.videoMode ? { videoMode: np.videoMode } : {}), ...(np.topic ? { topic: np.topic } : {}) } }),
+    onSuccess: async (r) => {
+      // docs/29 §8: a project started from an idea marks the idea used.
+      if (np.opportunityId) await api(`/intel/opportunities/${np.opportunityId}`, { method: 'PATCH', body: { status: 'used' } }).catch(() => undefined);
+      qc.invalidateQueries({ queryKey: ['projects'] });
+      router.push(`/projects/${r.data.id}`);
+    },
   });
 
   const list = projects.data?.items ?? [];
@@ -186,6 +192,8 @@ export default function ClientDetail() {
               </ul>
             )}
           </Card>
+
+          <IntelCard clientId={c.id} onUse={(o) => { setNp({ title: o.title.slice(0, 120), videoMode: '', topic: o.title.slice(0, 300), opportunityId: o.id }); setNewOpen(true); }} />
 
           <PlaybookCard clientId={c.id} clientName={c.name} />
 
@@ -291,6 +299,7 @@ export default function ClientDetail() {
       <Dialog open={newOpen} onClose={closeNew} title={`New project for ${c.name}`}
         footer={<><Button variant="secondary" onClick={closeNew}>Cancel</Button><Button type="submit" form="client-new-project" disabled={createProject.isPending || !np.title.trim()}>{createProject.isPending ? 'Creating…' : 'Create project'}</Button></>}>
         <form id="client-new-project" className="grid gap-4" onSubmit={(e) => { e.preventDefault(); createProject.mutate(); }}>
+          {np.opportunityId && <p className="flex gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2 text-sm text-fg-2"><Icon name="compass" className="mt-0.5 h-4 w-4 shrink-0 text-accent" />From an idea in this client’s sources. Its topic goes to the script writer, and the idea is marked used.</p>}
           <Field label="Title" error={npfe.title} hint="Usually the video's working title"><Input autoFocus value={np.title} onChange={(e) => setNp({ ...np, title: e.target.value })} placeholder="e.g. 5 AI tools for café owners" required /></Field>
           <Field label="Video mode"><Select value={np.videoMode} onChange={(e) => setNp({ ...np, videoMode: e.target.value })}><option value="">Workspace default</option>{Object.entries(MODE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
           {!Object.keys(npfe).length && <ErrorBanner error={createProject.error} />}

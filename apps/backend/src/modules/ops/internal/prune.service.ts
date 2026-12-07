@@ -2,6 +2,7 @@
 // own retention; deletes run in small batches (by ctid) so no long lock is taken. Billing-relevant rows (ai_usage,
 // invoices, payments) and the audit log (2 years, RetentionService) are NOT pruned here.
 import { Inject, Injectable, OnApplicationBootstrap } from '@nestjs/common';
+import { INTEL_ITEM_DAYS, OPPORTUNITY_WINDOW_DAYS } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
@@ -39,6 +40,9 @@ export class PruneService implements OnApplicationBootstrap {
       { table: 'webhook_deliveries', where: "status <> 'pending' AND created_at < $1", before: ago(config.PRUNE_MESSAGES_DAYS) },
       { table: 'oauth_tokens', where: 'expires_at < $1', before: ago(1) },
       { table: 'oauth_codes', where: 'expires_at < $1', before: ago(1) },
+      // docs/29 §8: fetched articles (chunks go with them) older than the intel window; opportunities nobody decided on.
+      { table: 'intel_items', where: 'fetched_at < $1', before: ago(INTEL_ITEM_DAYS) },
+      { table: 'intel_opportunities', where: "status = 'new' AND last_seen_at < $1", before: ago(OPPORTUNITY_WINDOW_DAYS * 2) },
     ];
   }
 

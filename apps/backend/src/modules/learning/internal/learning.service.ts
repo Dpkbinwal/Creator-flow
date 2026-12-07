@@ -337,6 +337,14 @@ export class LearningService implements OnApplicationBootstrap {
    * docs/29 §9.3: the playbook as context for the script writer. Null when there is nothing to say yet. The lines are
    * advice only: brand rules, banned words and fact checks always win, and the writer is told so.
    */
+  /** docs/29 §8.2: the learning-loop prior for content intelligence (a suggested hook and the best-performing length). */
+  async hints(clientId: string, seed: string): Promise<{ hookType: HookType | null; lengthBucket: string | null }> {
+    const pb = await this.current(clientId);
+    if (!pb || pb.status !== 'ready') return { hookType: null, lengthBucket: null };
+    const best = (pb.insights as unknown as PlaybookInsight[]).filter((i) => i.platform === 'all' && i.feature === 'length' && i.effect > 0).sort((a, b) => b.effect - a.effect)[0];
+    return { hookType: suggest(pb.arms as unknown as Arm[], seed).hookType, lengthBucket: best?.value ?? null };
+  }
+
   async contextFor(clientId: string, seed: string): Promise<{ lines: string[]; hookType: HookType | null; experiment: boolean } | null> {
     const pb = await this.current(clientId);
     if (!pb) return null;
