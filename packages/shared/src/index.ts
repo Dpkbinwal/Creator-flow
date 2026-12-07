@@ -24,3 +24,4 @@ export * from './assistant';
 export * from './video';
 export * from './email';
 export * from './style';
+export * from './learning';

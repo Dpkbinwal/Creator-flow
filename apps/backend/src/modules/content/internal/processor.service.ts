@@ -5,6 +5,7 @@ import { BadOutputError, defaultVoice, estimateSpeechMs, isScriptLanguage, Niche
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
 import { AiGateway, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { LearningService } from '../../learning/public';
 import { MediaService } from '../../media/public';
 import { graphicScenes, lookRef, storyboardLookLines, storyboardStyle, StyleLookService } from '../../style/public';
 import { fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, storyboardPrompt, type Prompt } from './prompts';
@@ -37,6 +38,7 @@ export class ContentProcessor {
     private readonly gateway: AiGateway,
     private readonly media: MediaService,
     private readonly looks: StyleLookService,
+    private readonly learning: LearningService,
   ) {}
 
   handles(node: string) {
@@ -180,6 +182,8 @@ export class ContentProcessor {
     const { value, calls } = await this.structured(ctx, scriptPrompt, {
       topic, angle: idea?.angle ?? null, niche: idea?.niche ?? null, targetMs, language, tone: ctx.brand.tone, bannedWords: ctx.brand.bannedWords, guidance: ctx.guidance, seed: ctx.sourceKey,
       brief: ctx.project.brief,
+      // docs/29 §9.3: the client's playbook steers the hook; seeded by the step so a retry keeps the same pick.
+      playbook: await this.learning.contextFor(ctx.project.clientId, ctx.sourceKey).catch(() => null),
     }, signal);
     const narration = value.scenes.map((s) => s.text).join(' ');
     const estDurationMs = estimateSpeechMs(narration, language);
@@ -194,14 +198,14 @@ export class ContentProcessor {
     ].filter((x): x is string => !!x);
     const callsWithWarnings = warnings.length ? [{ ...calls[0], notes: [...calls[0].notes, ...warnings] }, ...calls.slice(1)] : calls;
     return this.result(
-      { ...value, scriptId: id, language, estDurationMs, targetMs, withinTarget, hookMs, bannedFound, ideaId: idea?.id ?? null, promptVersion: scriptPrompt.version },
+      { ...value, scriptId: id, language, estDurationMs, targetMs, withinTarget, hookMs, bannedFound, ideaId: idea?.id ?? null, promptVersion: scriptPrompt.version, hookType: value.hookType ?? null },
       callsWithWarnings,
       async (tx) => {
         const v = (await tx.script.aggregate({ where: { videoId: ctx.project.videoId, language }, _max: { version: true } }))._max.version ?? 0;
         await tx.script.createMany({
           data: [{
             id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, version: v + 1, language, title: value.title, hook: value.hook,
-            body: value.body, cta: value.cta, scenes: json(value.scenes), estDurationMs, targetMs, source: 'generated', bannedFound,
+            body: value.body, cta: value.cta, scenes: json(value.scenes), estDurationMs, targetMs, source: 'generated', bannedFound, hookType: value.hookType ?? null,
             promptVersion: scriptPrompt.version, providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
           }],
           skipDuplicates: true,

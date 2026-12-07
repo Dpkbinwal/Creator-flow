@@ -170,6 +170,32 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 5 batch 16: performance learning loop, part 1 (docs/29 §9) ✅
+- **Migration numbers:** this session now uses **0060 and up**; 0050–0059 are left for the parallel session (docs/28 work) so the two never collide.
+- **Migration `0060_learning_loop`:**
+  - `clients.content_goal` (`reach` | `community` | `conversion`, default `reach`);
+  - `scripts.hook_type` (the script step now reports it);
+  - `video_features` (one row per media version: hook type and text, hook length, duration, scene count, average shot, mode, caption style, voice, music, language, format, prompt version);
+  - `post_features` (local hour and weekday in the client's timezone, caption length, hashtag count, AI disclosure);
+  - `post_outcomes` (numbers frozen at **72 h, 7 d and 30 d**, unique per post and window);
+  - `client_playbooks` (versioned; notes, pin, editor).
+- **New `learning` module** (worker job `learning.nightly`, every `LEARNING_TICK_MS`, default 6 h):
+  - Freezes each published post's outcome from the snapshot nearest the window's end. Only posts that have numbers there are selected, so posts a platform never reported cannot crowd out the rest.
+  - Scores each outcome as a **composite z-score against the same account's last 20 posts**: log views, engagement per view, shares per view and watch time per view, weighted by the client's goal. Never views alone. Fewer than 3 earlier posts = no baseline, so the post is not learned from. Metric definitions are versioned (`m1`).
+  - Rebuilds the playbook of each client that got new outcomes: per-feature effects (hook type, length, caption style, music, mode, posting time, weekday, hashtags), overall and per platform, **shrunk toward zero** (n / (n + 4)). It needs at least 6 posts in total and 3 per value; below that it says "not enough data". A new version is written only when something changed.
+  - **Thompson sampling** over hook types picks the next video's hook. It is seeded by the step, so a retry keeps the same pick, and a less-proven pick is marked as an experiment.
+- **Feedback into generation:** the script step gets the playbook (top effects, the team's notes and the suggested hook type) as fenced advice placed after the brand tone and banned words, with "brand tone, banned words and facts always win". It now returns `hookType`; hand-written or older scripts get a classified guess, marked `guessed`.
+- **API:** `GET /clients/:id/playbook` (also for API keys and OAuth apps with `read`), `POST …/refresh`, `PATCH` (notes, pin, goal; a goal change re-scores past outcomes exactly from the stored rates). Edits and refreshes are audited.
+- **MCP:** new `get_playbook` read tool.
+- **Web:** a "What works for <client>" card on the client page:
+  - the next-video suggestion (marked when it is an experiment);
+  - diverging σ bars with platform and sample size;
+  - a progress bar while there is not enough data;
+  - the goal picker, team notes, Pin, and Recalculate.
+  - Browser check `e2e/playbook.mjs`: 7/7, light, dark and 390 px.
+- **Tests:** `stage5-learning.spec.ts` 8/8 (statistics, freezing and features, the minimum sample, effects with n, versioning, notes, pin, goal re-score, tenant 404, MCP, the script prompt). Regression: `phase4`, `phase8`, `stage4-mcp` and `analytics-retention` pass. The `phase4` "30 s → 4 scenes" check failed once and passed 3 of 3 alone; its simulator length varies with the random step id, so this flake predates this batch.
+- **Still open in Stage 5:** the richer platform metrics of §9.1 (retention, skip rate, `yt-analytics.readonly`), the prose summariser skill, and content intelligence (§8).
+
 ### 2026-12-08 — Stage 4 batch 15: MCP review and scheduling tools, publish scope (docs/29 §6.3) ✅
 - **New tools:**
   - `get_review_status` (read);

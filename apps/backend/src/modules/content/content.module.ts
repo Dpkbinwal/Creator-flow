@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AiGatewayModule } from '../ai-gateway/public';
 import { AuditModule } from '../audit/public';
+import { LearningModule } from '../learning/public';
 import { MediaModule } from '../media/public';
 import { RenderModule } from '../render/public';
 import { StyleModule } from '../style/public';
@@ -10,7 +11,7 @@ import { ContentProcessor } from './internal/processor.service';
 
 /** Phase 4: content steps (niche, research, script, storyboard, voice) and the project's content documents. */
 @Module({
-  imports: [AuditModule, AiGatewayModule, MediaModule, RenderModule, StyleModule],
+  imports: [AuditModule, AiGatewayModule, MediaModule, RenderModule, StyleModule, LearningModule],
   controllers: [ContentController],
   providers: [ContentProcessor, ContentService],
   exports: [ContentProcessor],

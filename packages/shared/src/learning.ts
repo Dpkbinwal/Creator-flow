@@ -1,0 +1,71 @@
+// The performance learning loop (docs/29 §9): frozen post outcomes, per-client playbooks and the next-video suggestion.
+import { z } from 'zod';
+import type { HookType } from './content';
+import type { SocialPlatform } from './publishing';
+
+/** What a client's videos are for. It sets the weights of the composite score (never views alone). */
+export const CONTENT_GOALS = ['reach', 'community', 'conversion'] as const;
+export type ContentGoal = (typeof CONTENT_GOALS)[number];
+
+/** Outcome windows: platform numbers arrive 48–72 h late, so outcomes are frozen at fixed ages. */
+export const OUTCOME_WINDOWS = { '72h': 72, '7d': 168, '30d': 720 } as const;
+export type OutcomeWindow = keyof typeof OUTCOME_WINDOWS;
+
+/** Version of the metric definitions behind a frozen outcome; bump when a formula or a platform metric changes. */
+export const METRIC_DEF_VERSION = 'm1';
+
+/** Below these sample sizes the playbook says "not enough data" instead of guessing. */
+export const PLAYBOOK_MIN_POSTS = 6;
+export const PLAYBOOK_MIN_PER_VALUE = 3;
+
+/** Features the insight job compares (one value per video or post). */
+export const PLAYBOOK_FEATURES = ['hookType', 'length', 'captionStyle', 'music', 'videoMode', 'postHour', 'weekday', 'hashtags'] as const;
+export type PlaybookFeature = (typeof PLAYBOOK_FEATURES)[number];
+export const PLAYBOOK_FEATURE_LABELS: Record<PlaybookFeature, string> = {
+  hookType: 'Hook', length: 'Length', captionStyle: 'Caption style', music: 'Music', videoMode: 'Video type', postHour: 'Posting time', weekday: 'Posting day', hashtags: 'Hashtags',
+};
+
+export interface PlaybookInsight {
+  feature: PlaybookFeature;
+  value: string;
+  /** Human label, e.g. "Question hooks". */
+  label: string;
+  platform: SocialPlatform | 'all';
+  /** Shrunken mean of the composite score in standard deviations from the account's own baseline. */
+  effect: number;
+  n: number;
+  /** e.g. "Question hooks: +0.4σ on Instagram (n=23)". */
+  text: string;
+}
+
+export interface PlaybookSuggestion {
+  hookType: HookType;
+  /** True when Thompson sampling picked a less-proven choice on purpose (about one video in five). */
+  experiment: boolean;
+  reason: string;
+}
+
+export interface PlaybookView {
+  clientId: string;
+  goal: ContentGoal;
+  status: 'not_enough_data' | 'ready';
+  version: number;
+  sampleSize: number;
+  /** Posts still waiting for their first frozen outcome (published under 72 h ago, or no numbers yet). */
+  pending: number;
+  insights: PlaybookInsight[];
+  suggestion: PlaybookSuggestion | null;
+  /** The team's own notes; shown to the writer next to the numbers. */
+  notes: string | null;
+  /** Pinned = the nightly job keeps this version (numbers and notes) until someone unpins it. */
+  pinned: boolean;
+  generatedAt: string | null;
+  editedAt: string | null;
+}
+
+export const PlaybookPatch = z.object({
+  notes: z.string().trim().max(2000).nullable().optional(),
+  pinned: z.boolean().optional(),
+  goal: z.enum(CONTENT_GOALS).optional(),
+}).strict().refine((v) => Object.keys(v).length > 0, { message: 'Change at least one field.' });
+export type PlaybookPatch = z.infer<typeof PlaybookPatch>;

@@ -56,7 +56,7 @@ export class McpController {
           protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'creatorflow', title: 'CreatorFlow', version: buildInfo().version },
-          instructions: 'CreatorFlow makes short videos for agencies. Use list_clients / list_projects to find work, get_run_status to see where a video pipeline is, get_video for review state and get_analytics for results. estimate_run shows the cost of a run; create_project and start_run (keys with the write / spend scopes) start new work. Approving and publishing always stay with people.',
+          instructions: 'CreatorFlow makes short videos for agencies. Use list_clients / list_projects to find work, get_run_status to see where a video pipeline is, get_video for review state and get_analytics for results and get_playbook for what has worked for a client. estimate_run shows the cost of a run; create_project and start_run (keys with the write / spend scopes) start new work. Approving and publishing always stay with people.',
         });
       }
       case 'ping':

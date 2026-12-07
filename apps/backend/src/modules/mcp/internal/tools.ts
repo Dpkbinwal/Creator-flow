@@ -89,6 +89,12 @@ export const TOOLS: ToolDef[] = [
     path: (a) => (a.projectId ? `/projects/${a.projectId}/analytics` : '/analytics/summary'),
   },
   {
+    name: 'get_playbook', title: 'Get a client playbook', annotations: read, scope: 'read',
+    description: 'What has worked for one client\'s videos, measured against the client\'s own earlier posts: per-feature effects in standard deviations with sample sizes (e.g. "Question hooks: +0.4σ (n=23)"), the suggested hook type for the next video, and the team\'s notes. Says "not_enough_data" until enough posts have results.',
+    inputSchema: { type: 'object', properties: { clientId: id('The client') }, required: ['clientId'], additionalProperties: false },
+    path: (a) => `/clients/${a.clientId}/playbook`,
+  },
+  {
     name: 'estimate_run', title: 'Estimate a run', annotations: read, scope: 'read',
     description: 'What a pipeline run would cost before starting it: AI spend per step and whether the plan and budget allow it. Give a project or a video.',
     inputSchema: {

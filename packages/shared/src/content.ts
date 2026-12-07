@@ -33,9 +33,27 @@ export const ScriptScene = z.object({
   text: z.string().trim().min(1).max(600), // narration for this scene
   caption: z.string().trim().min(1).max(60), // short on-screen caption
 });
+/** docs/29 §9.2: the kind of opening line. The script step reports it, so the learning loop compares like with like. */
+export const HOOK_TYPES = ['question', 'bold_claim', 'statistic', 'pattern_interrupt', 'story', 'how_to'] as const;
+export type HookType = (typeof HOOK_TYPES)[number];
+export const HOOK_TYPE_LABELS: Record<HookType, string> = {
+  question: 'Question hooks', bold_claim: 'Bold-claim hooks', statistic: 'Statistic hooks', pattern_interrupt: 'Pattern-interrupt hooks', story: 'Story hooks', how_to: 'How-to hooks',
+};
+/** A best guess for a hook written by hand (or by an older script step that did not report its type). */
+export function classifyHook(text: string): HookType {
+  const t = text.trim().toLowerCase();
+  if (/[?？]\s*$/.test(t)) return 'question';
+  if (/\d/.test(t) || /\bpercent\b/.test(t)) return 'statistic';
+  if (/^(how|here'?s how|the way to|try this|do this)\b/.test(t)) return 'how_to';
+  if (/^(stop|wait|don'?t|never|hold on|pause)\b/.test(t)) return 'pattern_interrupt';
+  if (/^(when i|i was|last (year|week|month)|once|yesterday|my )/.test(t)) return 'story';
+  return 'bold_claim';
+}
+
 export const ScriptBody = z.object({
   title: z.string().trim().min(3).max(120),
   hook: z.string().trim().min(3).max(200), // spoken in ≤ 3 s
+  hookType: z.enum(HOOK_TYPES).optional(),
   body: z.string().trim().min(10).max(4000),
   cta: z.string().trim().min(3).max(200),
   scenes: z.array(ScriptScene).min(3).max(20),

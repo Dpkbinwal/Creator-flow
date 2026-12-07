@@ -143,6 +143,7 @@ const schema = z.object({
   APPROVAL_REMINDER_TICK_MS: z.coerce.number().int().positive().default(3_600_000), // FR-APR-07 reminder check
   DB_POOL_SIZE: z.coerce.number().int().min(2).max(100).default(20), // Prisma connection pool
   ANALYTICS_TICK_MS: z.coerce.number().int().positive().default(600_000), // how often the daily-pull catch-up runs
+  LEARNING_TICK_MS: z.coerce.number().int().positive().default(21_600_000), // docs/29 §9: freeze outcomes + rebuild playbooks (6 h)
   STYLE_TICK_MS: z.coerce.number().int().positive().default(3000), // docs/27: style-reference analysis claim loop
   ALLOW_INTERNAL_APPROVAL: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
   // AI gateway (Phase 3). Simulation: every provider is simulated and a provider without a stored key uses an

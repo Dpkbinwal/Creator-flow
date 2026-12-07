@@ -12,6 +12,7 @@ import { RunStatusBadge } from '../../../../components/run';
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PLATFORM_LABEL, PlatformPicker, Select, Skeleton, Textarea } from '../../../../components/ui';
 import { BrandLogoField } from '../../../../components/brand-logo';
 import { ClientOffboardingCard } from '../../../../components/client-offboarding';
+import { PlaybookCard } from '../../../../components/playbook-card';
 import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Project, type RunSummary } from '../../../../lib/api';
 import { useNicheLock } from '../../../../lib/niche-lock';
 import { useMe } from '../../../../lib/session';
@@ -185,6 +186,8 @@ export default function ClientDetail() {
               </ul>
             )}
           </Card>
+
+          <PlaybookCard clientId={c.id} clientName={c.name} />
 
           {/* Brand kit */}
           <Card className="overflow-hidden">

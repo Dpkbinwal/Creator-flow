@@ -218,6 +218,7 @@ model Client {
   timezone         String     @default("UTC")
   defaultPlatforms Platform[] @map("default_platforms")
   aiMonthlyCap     Decimal?   @map("ai_monthly_cap") @db.Decimal(12, 2)
+  contentGoal      String     @default("reach") @map("content_goal") // docs/29 §9: reach | community | conversion
   lockedNiche      Json?      @map("locked_niche") // FR-NIC-02: {title, audience}; runs skip the Niche step
   archivedAt       DateTime?  @map("archived_at") @db.Timestamptz(3)
   version          Int        @default(1)
@@ -919,6 +920,7 @@ model Script {
   source         String // generated | edited | restored
   basedOnVersion Int?     @map("based_on_version")
   bannedFound    String[] @map("banned_found")
+  hookType       String?  @map("hook_type") // docs/29 §9.2
   promptVersion  String?  @map("prompt_version")
   providerId     String?  @map("provider_id")
   sourceKey      String?  @unique @map("source_key")
@@ -1927,4 +1929,103 @@ model OAuthToken {
   @@index([grantId])
   @@index([expiresAt])
   @@map("oauth_tokens")
+}
+
+// ───────────────────────── docs/29 §9: performance learning loop (0060) ─────────────────────────
+
+/// What was actually posted: one row per media version, written once from the stored script / storyboard / settings.
+model VideoFeature {
+  mediaVersionId String   @id @map("media_version_id") @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  clientId       String   @map("client_id") @db.Uuid
+  videoId        String   @map("video_id") @db.Uuid
+  hookType       String?  @map("hook_type")
+  hookTypeSource String   @default("script") @map("hook_type_source") // script | guessed
+  hookText       String?  @map("hook_text")
+  hookMs         Int?     @map("hook_ms")
+  durationMs     Int      @map("duration_ms")
+  sceneCount     Int?     @map("scene_count")
+  avgShotMs      Int?     @map("avg_shot_ms")
+  videoMode      String?  @map("video_mode")
+  captionStyle   String?  @map("caption_style")
+  voice          String?
+  music          String?
+  language       String?
+  format         String?
+  promptVersion  String?  @map("prompt_version")
+  providerId     String?  @map("provider_id")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([clientId])
+  @@map("video_features")
+}
+
+/// When and how a post went out (local time in the client's timezone).
+model PostFeature {
+  postId       String   @id @map("post_id") @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  clientId     String   @map("client_id") @db.Uuid
+  platform     String
+  localHour    Int      @map("local_hour")
+  weekday      Int // 0 = Sunday
+  timezone     String
+  captionLen   Int      @map("caption_len")
+  hashtagCount Int      @map("hashtag_count")
+  aiDisclosure Boolean  @map("ai_disclosure")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("post_features")
+}
+
+/// A post's numbers frozen at 72 h / 7 d / 30 d, scored against the same account's recent posts (z-scores).
+model PostOutcome {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  clientId       String   @map("client_id") @db.Uuid
+  accountId      String   @map("account_id") @db.Uuid
+  postId         String   @map("post_id") @db.Uuid
+  platform       String
+  window         String // 72h | 7d | 30d
+  asOfDay        DateTime @map("as_of_day") @db.Date
+  views          Int
+  likes          Int
+  comments       Int
+  shares         Int
+  watchTimeS     Int      @map("watch_time_s")
+  engagementRate Float    @map("engagement_rate")
+  shareRate      Float    @map("share_rate")
+  watchPerView   Float    @map("watch_per_view")
+  score          Float // composite, in standard deviations from the account's baseline
+  baselineN      Int      @map("baseline_n") // posts in the baseline; under 3 = score 0 (no baseline yet)
+  goal           String
+  metricDef      String   @map("metric_def")
+  frozenAt       DateTime @default(now()) @map("frozen_at") @db.Timestamptz(3)
+
+  @@unique([postId, window])
+  @@index([accountId, window, asOfDay])
+  @@index([clientId, window])
+  @@map("post_outcomes")
+}
+
+/// A client's playbook, one row per version; the newest is current. Pinned = the nightly job leaves it alone.
+model ClientPlaybook {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  clientId    String    @map("client_id") @db.Uuid
+  version     Int
+  status      String // not_enough_data | ready
+  goal        String
+  sampleSize  Int       @map("sample_size")
+  pending     Int       @default(0)
+  insights    Json      @default("[]")
+  arms        Json      @default("[]") // hook-type posteriors for Thompson sampling: [{hookType, mean, n}]
+  notes       String?
+  pinned      Boolean   @default(false)
+  editedBy    String?   @map("edited_by") @db.Uuid
+  editedAt    DateTime? @map("edited_at") @db.Timestamptz(3)
+  generatedAt DateTime  @default(now()) @map("generated_at") @db.Timestamptz(3)
+
+  @@unique([clientId, version])
+  @@index([workspaceId])
+  @@map("client_playbooks")
 }

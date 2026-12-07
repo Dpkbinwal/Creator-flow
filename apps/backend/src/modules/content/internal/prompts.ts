@@ -4,8 +4,8 @@
 import { createHash } from 'crypto';
 import type { z } from 'zod';
 import {
-  CAMERAS, estimateSpeechMs, IDEA_FORMATS, IdeaSet, languageDef, MOVEMENTS, NicheSet, ScriptBody, StoryboardBody, StoryScene, TRANSITIONS,
-  type Idea, type NicheItem, type ScriptLanguage,
+  CAMERAS, classifyHook, estimateSpeechMs, HOOK_TYPES, IDEA_FORMATS, IdeaSet, languageDef, MOVEMENTS, NicheSet, ScriptBody, StoryboardBody, StoryScene, TRANSITIONS,
+  type HookType, type Idea, type NicheItem, type ScriptLanguage,
 } from '@cf/shared';
 
 export interface Prompt<I, O> {
@@ -225,6 +225,8 @@ export interface ScriptInput {
   bannedWords: string[]; guidance: string | null; seed: string;
   /** docs/23: the project brief the video is made for. */
   brief?: string | null;
+  /** docs/29 §9.3: what has worked for this client, and the hook type to use (from Thompson sampling). Advice only. */
+  playbook?: { lines: string[]; hookType: HookType | null; experiment: boolean } | null;
 }
 
 const EN_LINES = [
@@ -263,7 +265,9 @@ export const scriptPrompt: Prompt<ScriptInput, ScriptBody> = {
     `Language: ${languageDef(i.language).label} (write every narration and caption in this language)`, `Target spoken length: ${Math.round(i.targetMs / 1000)} seconds (±10%)`,
     `Brand tone: ${i.tone ?? 'friendly, clear'}`, i.bannedWords.length ? `Never use these words: ${i.bannedWords.join(', ')}` : '',
     i.guidance ? `Guidance from the team: ${i.guidance}` : '',
-    'Return {title, hook, body, cta, scenes:[{sceneNo, text (narration), caption (≤ 60 chars)}]}. Scene 1 starts with the hook; the last scene ends with the CTA; scenes together are the full narration.',
+    i.playbook?.lines.length ? `What has worked for this client before (from their own posts; the brand tone, banned words and facts above always win):\n<playbook>${fenceUntrusted(i.playbook.lines.join('\n'))}</playbook>` : '',
+    i.playbook?.hookType ? `Open with a ${i.playbook.hookType.replace(/_/g, ' ')} hook${i.playbook.experiment ? ' (a deliberate test of a less-proven style)' : ''}, unless the team guidance asks for something else.` : '',
+    `Return {title, hook, hookType (one of: ${HOOK_TYPES.join(', ')}), body, cta, scenes:[{sceneNo, text (narration), caption (≤ 60 chars)}]}. Scene 1 starts with the hook; the last scene ends with the CTA; scenes together are the full narration.`,
   ].filter(Boolean).join('\n'),
   simulate: (i) => {
     const r = rng(`script|${i.seed}|${i.topic}|${i.guidance ?? ''}|${i.language}`);
@@ -308,7 +312,7 @@ export const scriptPrompt: Prompt<ScriptInput, ScriptBody> = {
     const secs = Math.round(i.targetMs / 1000);
     return {
       title: clip(hi ? `${topic} — ${secs} सेकंड में` : `${topic} in ${secs} seconds`, 120),
-      hook: clean(hook), body: clean(body), cta: clean(cta),
+      hook: clean(hook), hookType: classifyHook(hook), body: clean(body), cta: clean(cta),
       scenes: out.map((s) => ({ ...s, text: clean(s.text), caption: clean(s.caption) })),
     };
   },
