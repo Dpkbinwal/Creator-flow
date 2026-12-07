@@ -344,7 +344,12 @@ export class RunsService implements OnModuleInit {
       include: { steps: { orderBy: { position: 'asc' }, include: { tasks: { orderBy: { sceneNo: 'asc' } } } } },
     });
     if (!run) throw Errors.notFound('Run');
-    const outputs = await this.prisma.stepOutput.findMany({ where: { runId }, select: { id: true, stepId: true, version: true, data: true } });
+    // docs/29 §4.3: only each step's CURRENT output is loaded; older versions are only counted.
+    const currentIds = run.steps.map((s) => s.outputId).filter((x): x is string => !!x);
+    const outputs = currentIds.length ? await this.prisma.stepOutput.findMany({ where: { id: { in: currentIds } }, select: { id: true, data: true } }) : [];
+    const versions = await this.prisma.stepOutput.groupBy({ by: ['stepId'], where: { runId }, _count: { _all: true } });
+    const versionsByStep = new Map(versions.map((v) => [v.stepId, v._count._all]));
+    const outputById = new Map(outputs.map((o) => [o.id, o.data]));
     const project = await this.prisma.project.findUnique({ where: { id: run.projectId }, select: { title: true } });
     const video = await this.prisma.video.findUnique({ where: { id: run.videoId }, select: { title: true, seq: true } });
     // Actual spend per step, including every scene of a fan-out step (ai_usage is the ledger of record).
@@ -357,13 +362,12 @@ export class RunsService implements OnModuleInit {
       videoSeq: video?.seq ?? null,
       costActual: Number(run.costActual),
       steps: run.steps.map((s) => {
-        const mine = outputs.filter((o) => o.stepId === s.id);
         return {
           ...s,
           label: nodeDef(s.node)?.label ?? s.node,
           fanOut: !!nodeDef(s.node)?.fanOut,
-          output: mine.find((o) => o.id === s.outputId)?.data ?? null,
-          outputVersions: mine.length,
+          output: (s.outputId ? outputById.get(s.outputId) : null) ?? null,
+          outputVersions: versionsByStep.get(s.id) ?? 0,
           costUsd: Number((costByStep.get(s.id) ?? 0).toFixed(6)),
           tasks: s.tasks.map(({ output, ...t }) => ({ ...t, hasOutput: !!output })),
         };

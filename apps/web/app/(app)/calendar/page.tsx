@@ -310,6 +310,12 @@ function Calendar() {
             })}
           </ol>
           {posts.isLoading && <p className="border-t border-line px-4 py-3 text-sm text-fg-3">Loading posts…</p>}
+          {/* The API returns at most 500 posts for a date range (docs/29 §4.3); say so instead of silently hiding the rest. */}
+          {(posts.data?.length ?? 0) >= 500 && (
+            <p role="status" className="border-t border-line bg-warn-soft px-4 py-2 text-sm text-fg">
+              Showing the first 500 posts in this period. Pick a client, platform or status above, or switch to the week view, to see the rest.
+            </p>
+          )}
           {!posts.isLoading && !inRange.length && (
             <div className="flex flex-col items-center border-t border-line px-4 py-8 text-center">
               <span className="grid h-11 w-11 place-items-center rounded-[12px] border border-line bg-surface-2 text-accent"><Icon name="calendar" className="h-5 w-5" /></span>

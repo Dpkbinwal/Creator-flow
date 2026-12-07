@@ -70,19 +70,27 @@ export class PostsService {
   }
   async get(a: AuthContext, id: string) { return (await this.views([await this.findPost(a, id)]))[0]!; }
 
-  async list(a: AuthContext, q: { from?: string; to?: string; clientId?: string; projectId?: string; videoId?: string; platform?: SocialPlatform; status?: PostStatus }) {
+  async list(a: AuthContext, q: { from?: string; to?: string; clientId?: string; projectId?: string; videoId?: string; platform?: SocialPlatform; status?: PostStatus; cursor?: string; limit?: number }) {
     const range = q.from || q.to ? { gte: q.from ? new Date(q.from) : undefined, lt: q.to ? new Date(q.to) : undefined } : undefined;
+    const where = {
+      workspaceId: a.workspaceId, status: q.status ?? { not: 'cancelled' as const }, ...(q.clientId ? { clientId: q.clientId } : {}), ...(q.projectId ? { projectId: q.projectId } : {}), ...(q.videoId ? { videoId: q.videoId } : {}), ...(q.platform ? { platform: q.platform } : {}),
+      // A post sits on the calendar at its publish time, or when it was published / created.
+      ...(range ? { OR: [{ publishAt: range }, { publishedAt: range }, { publishAt: null, publishedAt: null, createdAt: range }] } : {}),
+    };
+    if (range || q.projectId || q.videoId) {
+      // Calendar / one project / one video: up to 500 in time order (NFR-PERF-02); `truncated` says there are more.
+      const rows = await this.prisma.post.findMany({ where, include: { attempt: true }, orderBy: [{ publishAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }, { id: 'asc' }], take: 501 });
+      return { items: await this.views(rows.slice(0, 500)), truncated: rows.length > 500, nextCursor: null };
+    }
+    // Most recent first, keyset-paged (docs/29 §4.3): the cursor is the last post of the previous page.
+    const limit = q.limit ?? 100;
+    if (q.cursor && !(await this.prisma.post.count({ where: { id: q.cursor, workspaceId: a.workspaceId } }))) throw Errors.validation([{ path: ['cursor'], message: 'Unknown cursor; start again without it.' }]);
     const rows = await this.prisma.post.findMany({
-      where: {
-        workspaceId: a.workspaceId, status: q.status ?? { not: 'cancelled' }, ...(q.clientId ? { clientId: q.clientId } : {}), ...(q.projectId ? { projectId: q.projectId } : {}), ...(q.videoId ? { videoId: q.videoId } : {}), ...(q.platform ? { platform: q.platform } : {}),
-        // A post sits on the calendar at its publish time, or when it was published / created.
-        ...(range ? { OR: [{ publishAt: range }, { publishedAt: range }, { publishAt: null, publishedAt: null, createdAt: range }] } : {}),
-      },
-      include: { attempt: true },
-      // With a date range (calendar) up to 500 in time order; without one, the 100 most recent (NFR-PERF-02).
-      orderBy: range || q.projectId || q.videoId ? [{ publishAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }] : [{ createdAt: 'desc' }], take: range || q.projectId || q.videoId ? 500 : 100,
+      where, include: { attempt: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: limit + 1,
+      ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
     });
-    return { items: await this.views(rows) };
+    const page = rows.slice(0, limit);
+    return { items: await this.views(page), truncated: false, nextCursor: rows.length > limit ? page[page.length - 1]!.id : null };
   }
 
   /** Script-based defaults for the publish form (and the run's Publish step), from the video's newest script. */

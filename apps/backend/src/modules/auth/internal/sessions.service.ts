@@ -68,7 +68,9 @@ export class SessionsService {
     if (!token || token.length > 200) return null;
     const s = await this.prisma.session.findUnique({
       where: { tokenHash: sha256(token) },
-      include: { user: { include: { memberships: true } }, workspace: { select: { status: true, suspendReason: true } } },
+      // docs/29 §4.3: no longer loads every membership of the user; only the current workspace's (one indexed lookup).
+      // Not cached on purpose: logout, removal, role changes and suspension must apply on the very next request.
+      include: { user: true, workspace: { select: { status: true, suspendReason: true } } },
     });
     if (!s) return null;
     const now = Date.now();
@@ -79,7 +81,9 @@ export class SessionsService {
     if (s.expiresAt.getTime() <= now || s.user.deactivatedAt) return drop();
 
     let role: MemberRole | null = null;
-    const member = s.workspaceId ? s.user.memberships.find((m) => m.workspaceId === s.workspaceId) : undefined;
+    const member = s.workspaceId && !s.impersonatorUserId
+      ? await this.prisma.workspaceMember.findUnique({ where: { workspaceId_userId: { workspaceId: s.workspaceId, userId: s.userId } } })
+      : null;
     if (s.impersonatorUserId) {
       // Support mode: the session's user IS the platform admin; losing the platform role ends it.
       if (s.user.platformRole === 'none' || !s.workspaceId) return drop();

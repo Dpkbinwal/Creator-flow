@@ -170,6 +170,23 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 2 batch 11: unbounded reads (docs/29 §4.3) ✅
+- **`/posts` paging:**
+  - The "most recent" list is now keyset-paged with `?limit=` (1 to 100, default 100) and `?cursor=` (the previous page's `nextCursor`). Ordering is `createdAt desc, id desc`, so there are no gaps or repeats when posts share a timestamp.
+  - A cursor from another workspace is a 400.
+  - Range, project and video lists keep their 500 cap in time order and now say `truncated: true` when there were more.
+  - The response is additive (`items`, `truncated`, `nextCursor`), so the web app is unchanged.
+- **`runs.get`:** it no longer loads every version of every step output. Only each step's current output is read, and versions are counted with `groupBy`.
+- **Session resolution:**
+  - It no longer loads all of a user's memberships on every request; it does one indexed lookup of the session workspace's membership.
+  - Decision: **no Redis session cache**. A 60 s cache would delay logout, removal, role changes and suspension by up to a minute. The two point lookups are cheap, and correctness of revocation wins.
+- **Tests:** new `stage2-reads.spec.ts` (5):
+  - paging through 7 posts at 3 per page, with shared timestamps, sees every post once, newest first;
+  - a foreign cursor and bad limits are refused;
+  - the project list reports `truncated: false`;
+  - promotion and removal apply on the very next request;
+  - a multi-workspace member gets the session workspace's role.
+
 ### 2026-12-08 — Stage 4 batch 10: MCP server v2, write tools (docs/29 §6.3) ✅
 - **New tools:**
   - `estimate_run` (read): cost per step and whether the plan and budget allow the run.

@@ -90,6 +90,9 @@ export const PostsQuery = z
     videoId: z.string().uuid().optional(),
     platform: z.enum(SOCIAL_PLATFORMS).optional(),
     status: z.enum(POST_STATUSES).optional(),
+    // docs/29 §4.3: keyset paging of the "most recent" list (no date range): pass the previous page's nextCursor.
+    cursor: z.string().uuid().optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
   })
   .strict();
 
