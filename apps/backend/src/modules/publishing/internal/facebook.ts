@@ -123,10 +123,11 @@ export class FacebookAdapter implements PlatformAdapter {
     return { externalId: handle.containerId };
   }
 
-  async findByTag(account: AccountRef, tag: string): Promise<string | null> {
-    const r = await this.graph.call<{ data?: { id: string; description?: string }[] }>(
-      'GET', `${account.externalId}/video_reels`, { fields: 'id,description', limit: 50 }, this.token(account), 'Facebook Reels');
-    return r.data?.find((v) => v.description?.includes(tag))?.id ?? null;
+  async findByTag(account: AccountRef, tag: string, since?: Date): Promise<string | null> {
+    const hit = await this.graph.scan<{ id: string; description?: string; created_time?: string }>(
+      `${account.externalId}/video_reels`, { fields: 'id,description,created_time' }, this.token(account), 'Facebook Reels',
+      (v) => !!v.description?.includes(tag), { since, time: (v) => v.created_time });
+    return hit?.id ?? null;
   }
 
   permalink(externalId: string) { return `https://www.facebook.com/reel/${externalId}`; }

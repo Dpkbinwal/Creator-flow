@@ -101,10 +101,10 @@ export class ThreadsAdapter implements PlatformAdapter {
     return { externalId: r.id };
   }
 
-  async findByTag(account: AccountRef, tag: string): Promise<string | null> {
-    const r = await this.graph.call<{ data?: { id: string; text?: string; permalink?: string }[] }>(
-      'GET', `${account.externalId}/threads`, { fields: 'id,text,permalink', limit: 50 }, this.token(account), 'Threads posts');
-    const hit = r.data?.find((t) => t.text?.includes(tag));
+  async findByTag(account: AccountRef, tag: string, since?: Date): Promise<string | null> {
+    const hit = await this.graph.scan<{ id: string; text?: string; permalink?: string; timestamp?: string }>(
+      `${account.externalId}/threads`, { fields: 'id,text,permalink,timestamp' }, this.token(account), 'Threads posts',
+      (t) => !!t.text?.includes(tag), { since, time: (t) => t.timestamp });
     if (hit?.permalink) this.links.set(hit.id, hit.permalink);
     return hit?.id ?? null;
   }

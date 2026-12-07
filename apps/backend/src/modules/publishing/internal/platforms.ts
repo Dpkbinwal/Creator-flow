@@ -32,7 +32,8 @@ export interface PlatformAdapter {
   publish(account: AccountRef, handle: Handle, opts: { timeoutAfterAccept?: boolean }, post?: Pick<UploadInput, 'caption'>): Promise<{ externalId: string }>;
   /** The platform's own consent screen (live adapters). Absent = the simulated consent page. */
   authorizeUrl?(state: string): string;
-  findByTag(account: AccountRef, tag: string): Promise<string | null>;
+  /** Our hidden tag in the caption → the live post id. `since` = when the attempt started (bounds the scan, docs/29 B12). */
+  findByTag(account: AccountRef, tag: string, since?: Date): Promise<string | null>;
   permalink(externalId: string): string;
   /** Lifetime totals of a live post as of the end of a UTC day (or now, for today). null = the post is gone. */
   metrics(account: AccountRef, externalId: string, dayEnd: Date): Promise<PostMetrics | null>;

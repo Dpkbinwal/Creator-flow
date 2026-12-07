@@ -13,6 +13,8 @@ import type { AuthContext } from '../../auth/public';
 import { AccountsService } from '../../publishing/public';
 
 const DAY = 86_400_000;
+/** A real post's snapshot for today is re-read at most this often by the background catch-up (API quotas). */
+const REAL_REFRESH_MS = 6 * 3600_000;
 /** Days a YouTube channel may stay disconnected before its statistics are deleted (policy limit: 30). */
 export const YOUTUBE_UNAUTHORIZED_GRACE_DAYS = 7;
 const dayStr = (d: Date) => d.toISOString().slice(0, 10);
@@ -104,7 +106,10 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
       WHERE a.id = x.id AND x.day >= ${day}::date`;
   }
 
-  /** Fill every missing finished day (publish day … yesterday) for tracked posts. Idempotent; safe after downtime. */
+  /**
+   * Simulated posts: fill every missing finished day (publish day … yesterday). Real posts: take today's snapshot
+   * (the platforms only report current totals). Idempotent; safe after downtime.
+   */
   async catchUp(workspaceId?: string) {
     if (this.running) return { snapshots: 0 };
     this.running = true;
@@ -114,11 +119,27 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
       const posts = await this.tracked(workspaceId);
       const yesterday = addDays(today(), -1);
       for (const p of posts) {
-        const have = new Set((await this.prisma.analyticsSnapshot.findMany({ where: { postId: p.id }, select: { day: true } })).map((s) => dayStr(s.day)));
-        const last = [addDays(dayStr(p.publishedAt!), ANALYTICS_TRACK_DAYS), yesterday].sort()[0]!;
-        for (let d = dayStr(p.publishedAt!); d <= last; d = addDays(d, 1)) {
-          if (have.has(d)) continue;
-          if (!(await this.pullOne(p, d))) snapshots++;
+        // One post's failure (a platform hiccup, a revoked token) never stops the others.
+        try {
+          const snaps = await this.prisma.analyticsSnapshot.findMany({ where: { postId: p.id }, select: { day: true, fetchedAt: true } });
+          if (!p.account.simulated) {
+            // docs/29 B3: real platforms only report current lifetime totals, so the catch-up takes TODAY's snapshot
+            // (refreshed at most every REAL_REFRESH_MS). Each day keeps the last totals read that day.
+            const d = today();
+            const mine = snaps.find((s) => dayStr(s.day) === d);
+            if (d > addDays(dayStr(p.publishedAt!), ANALYTICS_TRACK_DAYS)) continue;
+            if (mine && Date.now() - mine.fetchedAt.getTime() < REAL_REFRESH_MS) continue;
+            if (!(await this.pullOne(p, d))) snapshots++;
+            continue;
+          }
+          const have = new Set(snaps.map((s) => dayStr(s.day)));
+          const last = [addDays(dayStr(p.publishedAt!), ANALYTICS_TRACK_DAYS), yesterday].sort()[0]!;
+          for (let d = dayStr(p.publishedAt!); d <= last; d = addDays(d, 1)) {
+            if (have.has(d)) continue;
+            if (!(await this.pullOne(p, d))) snapshots++;
+          }
+        } catch (e) {
+          logger.warn({ postId: p.id, err: (e as Error).message }, 'analytics pull failed for one post');
         }
       }
       if (snapshots) this.invalidate();
@@ -155,7 +176,7 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     const skipped: PullResult['skipped'] = [];
     let snapshots = 0;
     for (const p of posts) {
-      const why = await this.pullOne(p, d);
+      const why = await this.pullOne(p, d).catch((e: Error) => `the platform did not answer (${e.message})`);
       if (why) skipped.push({ postId: p.id, reason: why }); else snapshots++;
     }
     this.invalidate(a.workspaceId);

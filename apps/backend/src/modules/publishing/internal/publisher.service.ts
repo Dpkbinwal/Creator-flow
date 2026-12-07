@@ -17,6 +17,8 @@ const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex')
 type Sim = PostSimulate & { crashed?: boolean; timedOut?: boolean; failedOnce?: boolean };
 type Full = Post & { attempt: PublishAttempt | null; account: SocialAccount };
 type Ev = { at: string; message: string };
+/** When this attempt began (its first event), so recovery scans stop at older posts. */
+const startedAt = (a: PublishAttempt) => { const t = Date.parse((a.events as Ev[] | null)?.[0]?.at ?? ''); return Number.isNaN(t) ? undefined : new Date(t); };
 
 /** Thrown by the chaos hook: behaves like the process dying (no state written, lease left to expire). */
 class SimulatedCrash extends Error {}
@@ -186,7 +188,7 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
     if (attempt.state === 'initiated') {
       // A previous try may have posted before it could save the handle: look for our tag first (docs/07 §7.3).
       if (attempt.attempts > 0 || attempt.containerId) {
-        const found = await adapter.findByTag(ref, attempt.tag);
+        const found = await adapter.findByTag(ref, attempt.tag, startedAt(attempt));
         if (found) return this.finish(p, await this.event(attempt, `Found the post on ${PLATFORM_RULES[platform].name} by its tag: no second upload`), found);
       }
       // FR-PUB-07 / TC-PUB-03: hold at the daily limit with the next slot.
@@ -217,7 +219,14 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
 
     if (attempt.state === 'processing') {
       const st = await adapter.status(ref, handle());
-      if (st.status === 'published') return this.finish(p, await this.event(attempt, 'The platform reports the post as already published (recovered)'), st.externalId!);
+      if (st.status === 'published') {
+        // docs/29 B4: Instagram / Threads report PUBLISHED on the container without the live media id. Find it by our
+        // tag; never finish without the real id, and never publish a second time.
+        const live = st.externalId ?? await adapter.findByTag(ref, attempt.tag, startedAt(attempt));
+        if (live) return this.finish(p, await this.event(attempt, 'The platform reports the post as already published (recovered)'), live);
+        await this.event(attempt, 'The platform says the post is live but has not listed it yet; checking again shortly');
+        return this.release(p.id, { nextTryAt: new Date(Date.now() + config.PUBLISH_POLL_MS) });
+      }
       if (st.status === 'expired' || st.status === 'missing') {
         attempt = await this.event(attempt, `Upload session ${st.status}; a new one will be created`, { state: 'initiated', containerId: null, uploadUri: null });
         return this.release(p.id, { status: 'queued', version: { increment: 1 } });

@@ -170,6 +170,23 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 1 batch 3 (publishing + analytics): B3, B4, B5, B12, B13 ✅ (docs/29)
+- **B3 real analytics:** the background catch-up now takes **today's** snapshot for real accounts, re-reading it at most every 6 h. Real platforms only report current totals, so no back-fill is invented. One post's failure no longer stops the others, and "Sync now" lists a failing post as skipped instead of erroring. Moving "Sync now" onto a queue is part of Stage 2 (lanes).
+- **B4 Instagram / Threads:** a container reported `PUBLISHED` without the media id is finished with the id found by our tag. If the platform has not listed the post yet, it checks again shortly. It is never finished with a null id and never published a second time.
+- **B5 token refresh:**
+  - Only a refusal (permanent error, `invalid_grant`, revoked, Graph code 190) marks an account `needs_reconnect`.
+  - A network blip, 5xx or rate limit keeps it connected: the current token is used while valid, otherwise a retryable error is thrown.
+  - There is a per-account Redis refresh lock: parallel refreshes call the platform once, which matters because Meta and Threads rotate tokens.
+  - The row is re-read before flagging.
+  - "Check connection" during an outage answers 503.
+- **B12 recovery scan:**
+  - `Graph.scan` and YouTube `pageToken` page back until posts are older than the attempt's start (with an hour of slack), up to 6 pages, instead of the newest 50 items.
+  - The tag stays in the caption: none of the four platforms has a hidden field that its list endpoints return. Documented here as a known trade-off.
+- **B13 post package:**
+  - Every post edit now records the whole package (title, caption, hashtags, visibility, first comment, AI label, time) before and after in the audit log.
+  - Re-approval of caption changes needs a product decision: the client review today shows the video only. Added to the decisions list.
+- **Tests:** new `stage1-publishing.spec.ts` (11). Regression green: phase7, phase8, phase9, g4-meta, youtube, live-adapters, connect-link, multi-video-p6, launch, analytics-retention (88).
+
 ### 2026-12-08 — Stage 1 batch 2 (money + honesty): B6, B7, B9 ✅ (docs/29)
 - **B6 plan limits under concurrency:**
   - `EntitlementsService.assert(…, tx)` now runs inside the caller's transaction and takes `pg_advisory_xact_lock(hashtext('cf:limit:<ws>:<resource>'))`, so two parallel requests cannot both pass the last free slot.

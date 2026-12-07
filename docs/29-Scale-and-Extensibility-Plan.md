@@ -1,6 +1,6 @@
 # 29 — Scale and Extensibility Plan: from a working pilot to a platform (Plan)
 
-Status: **Stage 1 in progress.** Batch 1 (B1, B2, B8, B11 config) and batch 2 (B6, B7, B9) built on 2026-12-08; see the Progress Log.
+Status: **Stage 1 built on 2026-12-08** (B1–B9, B12, B13; B11 config only, container recreate is the owner's step). B10 lands with the Stage 2 scheduler. See the Progress Log.
 
 | Field | Value |
 |---|---|
@@ -755,3 +755,4 @@ Stage 7  Growth                ─ partitions, read replica, autoscaling, tenant
 | D7 | Embedding provider (cloud vs local) | Cloud for quality; store `model_id` so it can change |
 | D8 | Telegram public-preview ingestion | Only after legal review; Bot API first |
 | D9 | TikTok and LinkedIn priority | TikTok after the pilot; LinkedIn only on client demand |
+| D10 | B13: should the client approve the post text (caption, title, hashtags) as well as the video, with re-approval when it changes? Today edits are fully audited but need no new approval | Yes for agency clients: show the post package on the review page and hash it into the approval |

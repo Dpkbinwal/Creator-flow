@@ -205,7 +205,10 @@ export class PostsService {
       data: { title: next.title ?? null, caption: next.caption, hashtags: next.hashtags.map((h) => (h.startsWith('#') ? h : `#${h}`)), visibility: next.visibility, firstComment: next.firstComment ?? null, ...(body.aiDisclosure !== undefined ? { aiDisclosure: body.aiDisclosure } : {}), publishAt, status, ...(status !== p.status ? { holdReason: null, nextTryAt: null, error: null } : {}), version: { increment: 1 } },
     });
     if (!r.count) throw conflict('The post changed meanwhile. Reload and try again.');
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'post.update', targetType: 'post', targetId: id, before: { publishAt: p.publishAt, status: p.status }, after: { publishAt, status }, ip: a.ip });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'post.update', targetType: 'post', targetId: id,
+      // docs/29 B13: the whole package, so any change after the video was approved is on record (who, what, when).
+      before: { publishAt: p.publishAt, status: p.status, title: p.title, caption: p.caption, hashtags: p.hashtags, visibility: p.visibility, firstComment: p.firstComment, aiDisclosure: p.aiDisclosure },
+      after: { publishAt, status, title: next.title ?? null, caption: next.caption, hashtags: next.hashtags, visibility: next.visibility, firstComment: next.firstComment ?? null, aiDisclosure: body.aiDisclosure ?? p.aiDisclosure }, ip: a.ip });
     const out = await this.get(a, id);
     this.changed({ id, workspaceId: a.workspaceId, status: out.status });
     return out;

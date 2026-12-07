@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { SocialAccount } from '@prisma/client';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
-import { PLATFORM_RULES, SOCIAL_PLATFORMS, type AccountStatus, type DataDeletionStatus, type SocialAccountView, type SocialPlatform } from '@cf/shared';
+import { PLATFORM_RULES, SOCIAL_PLATFORMS, TransientError, type AccountStatus, type DataDeletionStatus, type SocialAccountView, type SocialPlatform } from '@cf/shared';
 import { config, metaLive, publishSimulation, threadsLive, webPublicUrl, youtubeLive } from '../../../platform/config';
 import { decryptSecret, encryptSecret, randomToken } from '../../../platform/crypto';
 import { AppError, Errors } from '../../../platform/errors';
@@ -17,6 +17,14 @@ import { FacebookAdapter } from './facebook';
 import { InstagramAdapter } from './instagram';
 import { ThreadsAdapter } from './threads';
 import { MediaService } from '../../media/public';
+
+/** docs/29 B5: only a refusal by the platform means the person must reconnect; transient errors (network, 5xx, rate limit) do not. */
+const refusedByPlatform = (e: unknown) => {
+  const c = (e as { errorClass?: string }).errorClass;
+  if (c === 'TransientError' || c === 'ResourceError' || c === 'QuotaError') return false;
+  if (c === 'PermanentError' || c === 'AuthError') return true;
+  return /invalid_grant|revoked|unauthori[sz]ed|code 190/i.test((e as Error)?.message ?? '');
+};
 
 const OAUTH_TTL_S = 600;
 const LINK_TTL_S = 7 * 86_400; // client connect links last a week
@@ -331,30 +339,61 @@ ul{padding-left:18px;color:#3f3f46}</style></head><body><main class="c">
   async check(a: AuthContext, id: string) {
     const acc = await this.find(a, id);
     if (acc.status === 'disconnected') throw new AppError(409, 'INVALID_TRANSITION', 'This account is disconnected. Connect it again.');
-    await this.accessToken(acc, true);
+    await this.accessToken(acc, true).catch((e) => {
+      throw new AppError(503, 'DEPENDENCY_UNAVAILABLE', `${PLATFORM_RULES[acc.platform as SocialPlatform].name} did not answer: ${(e as Error).message} The account is still connected; try again in a minute.`);
+    });
     return (await this.views([await this.prisma.socialAccount.findUniqueOrThrow({ where: { id } })]))[0]!;
   }
 
   /**
-   * A usable access token, refreshing when it is close to expiry. A failed refresh marks the account
-   * `needs_reconnect` (only this account: others are unaffected, TC-PUB-05) and returns null.
+   * A usable access token, refreshing when it is close to expiry (docs/29 B5).
+   * - One refresh per account at a time (Redis lock): Threads and Meta rotate the token, so two parallel refreshes
+   *   would make the loser look revoked. A caller that finds the lock taken waits and reads the winner's token.
+   * - Only a refusal by the platform (permanent error: invalid_grant, revoked, code 190) marks the account
+   *   `needs_reconnect` (only this account, TC-PUB-05) and returns null. A network blip, 5xx or rate limit keeps the
+   *   account connected: the current token is used while it is still valid, otherwise the transient error is thrown
+   *   so the caller retries later.
+   * - Before flagging, the row is read again: if someone refreshed or reconnected meanwhile, their token wins.
    */
   async accessToken(acc: SocialAccount, force = false): Promise<string | null> {
     if (acc.status === 'needs_reconnect' || acc.status === 'disconnected' || !acc.accessTokenEnc) return null;
-    if (!force && acc.expiresAt && acc.expiresAt.getTime() - Date.now() > 5 * 60_000) return decryptSecret(acc.accessTokenEnc);
+    const fresh = (a: SocialAccount) => !!a.expiresAt && a.expiresAt.getTime() - Date.now() > 5 * 60_000;
+    if (!force && fresh(acc)) return decryptSecret(acc.accessTokenEnc);
+    const lockKey = `cf:token-refresh:${acc.id}`;
+    const lock = randomToken(12);
+    if ((await this.redis.set(lockKey, lock, 'PX', 45_000, 'NX')) !== 'OK') {
+      // Another worker is refreshing this account: wait for it (up to ~15 s), then use what it saved.
+      for (let i = 0; i < 30 && (await this.redis.get(lockKey)); i++) await new Promise((r) => setTimeout(r, 500));
+      const now = await this.prisma.socialAccount.findUnique({ where: { id: acc.id } });
+      if (!now?.accessTokenEnc || now.status === 'needs_reconnect' || now.status === 'disconnected') return null;
+      if (now.version !== acc.version || fresh(now)) return decryptSecret(now.accessTokenEnc);
+      throw TransientError(`${acc.displayName}: another token refresh is still running; will retry.`);
+    }
     try {
       const t = await this.adapterFor(acc).refresh(this.ref(acc), acc.refreshTokenEnc ? decryptSecret(acc.refreshTokenEnc) : null);
       const status = t.expiresAt.getTime() - Date.now() < EXPIRING_MS && !t.refreshToken ? 'expiring' : 'connected';
       await this.prisma.socialAccount.update({ where: { id: acc.id }, data: { ...this.tokenData(t), status, statusReason: null, version: { increment: 1 } } });
       return t.accessToken;
     } catch (e) {
-      const reason = `Token refresh failed: ${(e as Error).message}`;
+      const message = (e as Error).message;
+      // Someone reconnected or refreshed while our call was failing: theirs is the current token.
+      const now = await this.prisma.socialAccount.findUnique({ where: { id: acc.id } });
+      if (now && now.version !== acc.version && now.accessTokenEnc && (now.status === 'connected' || now.status === 'expiring')) return decryptSecret(now.accessTokenEnc);
+      if (!refusedByPlatform(e)) {
+        logger.warn({ accountId: acc.id, err: message }, 'social token refresh failed (temporary); account stays connected');
+        if (acc.expiresAt && acc.expiresAt.getTime() > Date.now() + 30_000) return decryptSecret(acc.accessTokenEnc);
+        throw TransientError(`${acc.displayName}: token refresh failed temporarily (${message}); will retry.`);
+      }
+      const reason = `Token refresh failed: ${message}`;
       const r = await this.prisma.socialAccount.update({ where: { id: acc.id }, data: { status: 'needs_reconnect', statusReason: reason, version: { increment: 1 } } });
       await this.audit.record({ workspaceId: acc.workspaceId, actorKind: 'system', action: 'social_account.needs_reconnect', targetType: 'social_account', targetId: acc.id, after: { reason } });
       this.realtime.workspace(acc.workspaceId, { type: 'alert', payload: { kind: 'account.needs_reconnect', accountId: acc.id, message: `${acc.displayName} needs to be reconnected; publishing to it is paused.`, at: new Date().toISOString() } });
       this.changed(r);
-      logger.warn({ accountId: acc.id, err: (e as Error).message }, 'social token refresh failed');
+      logger.warn({ accountId: acc.id, err: message }, 'social token refresh refused; account needs reconnect');
       return null;
+    } finally {
+      // Release only our own lock.
+      if ((await this.redis.get(lockKey)) === lock) await this.redis.del(lockKey);
     }
   }
 

@@ -173,13 +173,24 @@ export class YouTubeAdapter implements PlatformAdapter {
   }
 
   /** Recovery after a crash: look through the channel's latest uploads for our hidden tag in the description. */
-  async findByTag(account: AccountRef, tag: string): Promise<string | null> {
+  async findByTag(account: AccountRef, tag: string, since?: Date): Promise<string | null> {
     const ch = await this.call<{ items?: { contentDetails: { relatedPlaylists: { uploads: string } } }[] }>(`${API}/channels?part=contentDetails&mine=true`, { headers: this.auth(account) }, 'YouTube channel');
     const uploads = ch.body.items?.[0]?.contentDetails.relatedPlaylists.uploads;
     if (!uploads) return null;
-    const list = await this.call<{ items?: { snippet: { description?: string; resourceId: { videoId: string } } }[] }>(
-      `${API}/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(uploads)}`, { headers: this.auth(account) }, 'YouTube uploads');
-    return list.body.items?.find((i) => i.snippet.description?.includes(tag))?.snippet.resourceId.videoId ?? null;
+    // docs/29 B12: page back until the uploads are older than the attempt (an hour of slack), at most 6 pages (1 unit each).
+    const floor = since ? since.getTime() - 3600_000 : null;
+    let pageToken = '';
+    for (let page = 0; page < 6; page++) {
+      const list = await this.call<{ nextPageToken?: string; items?: { snippet: { description?: string; publishedAt?: string; resourceId: { videoId: string } } }[] }>(
+        `${API}/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(uploads)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, { headers: this.auth(account) }, 'YouTube uploads');
+      for (const i of list.body.items ?? []) {
+        if (i.snippet.description?.includes(tag)) return i.snippet.resourceId.videoId;
+        if (floor !== null && i.snippet.publishedAt && Date.parse(i.snippet.publishedAt) < floor) return null;
+      }
+      if (!list.body.nextPageToken) return null;
+      pageToken = list.body.nextPageToken;
+    }
+    return null;
   }
 
   permalink(externalId: string) { return `https://www.youtube.com/shorts/${externalId}`; }

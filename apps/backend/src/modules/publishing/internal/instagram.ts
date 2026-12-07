@@ -103,10 +103,10 @@ export class InstagramAdapter implements PlatformAdapter {
     } catch { /* the post is live either way; the link falls back to the profile */ }
   }
 
-  async findByTag(account: AccountRef, tag: string): Promise<string | null> {
-    const r = await this.graph.call<{ data?: { id: string; caption?: string; permalink?: string }[] }>(
-      'GET', `${account.externalId}/media`, { fields: 'id,caption,permalink', limit: 50 }, this.token(account), 'Instagram media');
-    const hit = r.data?.find((m) => m.caption?.includes(tag));
+  async findByTag(account: AccountRef, tag: string, since?: Date): Promise<string | null> {
+    const hit = await this.graph.scan<{ id: string; caption?: string; permalink?: string; timestamp?: string }>(
+      `${account.externalId}/media`, { fields: 'id,caption,permalink,timestamp' }, this.token(account), 'Instagram media',
+      (m) => !!m.caption?.includes(tag), { since, time: (m) => m.timestamp });
     if (hit?.permalink) this.links.set(hit.id, hit.permalink);
     return hit?.id ?? null;
   }

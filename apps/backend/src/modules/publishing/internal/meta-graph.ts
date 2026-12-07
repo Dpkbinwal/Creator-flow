@@ -54,6 +54,27 @@ export class Graph {
   }
 
   /**
+   * Recovery scan (docs/29 B12): walks an edge page by page (newest first) for the first item `match` accepts. It stops
+   * at the first item older than `since` (minus an hour of clock slack), or after `maxPages` pages, whichever comes first.
+   */
+  async scan<T extends { id: string }>(path: string, params: Record<string, string | number>, token: string | null, what: string,
+    match: (item: T) => boolean, opts: { since?: Date; time?: (item: T) => string | undefined; maxPages?: number } = {}): Promise<T | null> {
+    const floor = opts.since ? opts.since.getTime() - 3600_000 : null;
+    let after: string | undefined;
+    for (let page = 0; page < (opts.maxPages ?? 6); page++) {
+      const r = await this.call<{ data?: T[]; paging?: { cursors?: { after?: string }; next?: string } }>('GET', path, { ...params, limit: 50, after }, token, what);
+      for (const item of r.data ?? []) {
+        if (match(item)) return item;
+        const t = opts.time?.(item);
+        if (floor !== null && t && Date.parse(t) < floor) return null;
+      }
+      after = r.paging?.next ? r.paging.cursors?.after : undefined;
+      if (!after) return null;
+    }
+    return null;
+  }
+
+  /**
    * Resumable upload of the whole file in one request (rupload.facebook.com), used by Instagram Reels and Facebook
    * Page Reels. The container/video id created first is the durable handle; a retry after a crash re-sends from 0.
    */
