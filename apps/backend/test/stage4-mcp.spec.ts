@@ -98,3 +98,73 @@ it('batches; GET is 405; a key without read scope or no key at all is refused', 
   expect((await rpc(spendOnly.key, { jsonrpc: '2.0', id: 1, method: 'ping' })).status).toBe(403);
   expect((await fetch(`${base}/api/v1/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(401);
 });
+
+describe('v2 write tools', () => {
+  it('tools/list shows only the tools the key\'s scopes allow', async () => {
+    const names = async (scopes: string[]) => ((await rpc((await keyFor(scopes)).key, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).body.result.tools as { name: string }[]).map((t) => t.name);
+    const r = await names(['read']);
+    expect(r).toContain('estimate_run');
+    expect(r).not.toContain('create_project');
+    expect(r).not.toContain('start_run');
+    const all = await names(['read', 'write', 'spend']);
+    expect(all).toEqual(expect.arrayContaining(['create_project', 'start_run', 'estimate_run']));
+    expect(all.some((t) => /approve|publish|delete/.test(t))).toBe(false);
+    // A read key cannot call a write tool it was not shown.
+    const k = await keyFor(['read']);
+    expect((await call(k.key, 'create_project', { clientId: '00000000-0000-4000-8000-000000000000', title: 'x' })).body.error.message).toMatch(/Unknown tool/);
+  });
+
+  it('create_project creates in the key\'s own workspace, through the normal validation', async () => {
+    const k = await keyFor(['read', 'write']);
+    const client = await prisma.client.create({ data: { workspaceId: k.workspaceId, name: 'MCP Brand', defaultPlatforms: ['youtube'] } });
+    const r = await call(k.key, 'create_project', { clientId: client.id, title: '  Morning coffee tips  ', topic: 'Three ways to brew better coffee', videoMode: 'cheap', targetSeconds: 45, platforms: ['youtube', 'instagram'] });
+    expect(r.body.result.isError).toBeFalsy();
+    const p = await prisma.project.findFirstOrThrow({ where: { clientId: client.id } });
+    expect(p).toMatchObject({ workspaceId: k.workspaceId, title: 'Morning coffee tips' });
+
+    // Schema checks before any call.
+    expect((await call(k.key, 'create_project', { clientId: client.id, title: 'x', videoMode: 'ultra' })).body.error.message).toMatch(/one of: cheap, motion, premium/);
+    expect((await call(k.key, 'create_project', { clientId: client.id, title: 'x', targetSeconds: 999 })).body.error.message).toMatch(/whole number from 15 to 180/);
+    expect((await call(k.key, 'create_project', { clientId: client.id, title: 'x', platforms: ['myspace'] })).body.error.message).toMatch(/list of/);
+    // Another workspace's client: the route refuses it (tool error, not a protocol error).
+    const other = await keyFor(['read']);
+    const foreignClient = await prisma.client.create({ data: { workspaceId: other.workspaceId, name: 'Not yours', defaultPlatforms: ['youtube'] } });
+    const foreign = await call(k.key, 'create_project', { clientId: foreignClient.id, title: 'Steal' });
+    expect(foreign.body.result.isError).toBe(true);
+    expect(await prisma.project.count({ where: { clientId: foreignClient.id } })).toBe(0);
+  });
+
+  it('start_run needs the spend scope and exactly one target; estimate_run is read-only', async () => {
+    const k = await keyFor(['read', 'write']);
+    const client = await prisma.client.create({ data: { workspaceId: k.workspaceId, name: 'Run Brand', defaultPlatforms: ['youtube'] } });
+    await call(k.key, 'create_project', { clientId: client.id, title: 'Runs', topic: 'How to fold a paper crane' });
+    const p = await prisma.project.findFirstOrThrow({ where: { clientId: client.id } });
+    const est = await call(k.key, 'estimate_run', { projectId: p.id, templateKey: 'scriptvoice' });
+    expect(est.body.result.isError).toBeFalsy();
+    expect((await call(k.key, 'start_run', { projectId: p.id })).body.error.message).toMatch(/Unknown tool/); // no spend scope
+
+    const s = await keyFor(['read', 'spend']);
+    expect((await call(s.key, 'start_run', {})).body.error.message).toMatch(/exactly one/);
+    expect((await call(s.key, 'start_run', { projectId: p.id, videoId: p.id })).body.error.message).toMatch(/exactly one/);
+    // The spend key belongs to another workspace: the project is not found there.
+    const foreign = await call(s.key, 'start_run', { projectId: p.id, templateKey: 'scriptvoice' });
+    expect(foreign.body.result.isError).toBe(true);
+    expect(foreign.body.result.content[0].text).toMatch(/NOT_FOUND/);
+    expect(await prisma.workflowRun.count({ where: { projectId: p.id } })).toBe(0);
+  });
+});
+
+it('start_run with a spend key starts a run in its own workspace and returns the run id', async () => {
+  const k = await keyFor(['read', 'write', 'spend']);
+  const client = await prisma.client.create({ data: { workspaceId: k.workspaceId, name: 'Go Brand', defaultPlatforms: ['youtube'] } });
+  await call(k.key, 'create_project', { clientId: client.id, title: 'Go', topic: 'Why cats sleep so much' });
+  const p = await prisma.project.findFirstOrThrow({ where: { clientId: client.id } });
+  const r = await call(k.key, 'start_run', { projectId: p.id, templateKey: 'topic', topic: 'Why cats sleep so much' });
+  expect([r.body.result.isError ?? false, r.body.result.content?.[0]?.text?.slice(0, 200)]).toEqual([false, expect.anything()]);
+  const runId = r.body.result.structuredContent.runId as string;
+  expect(runId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(await prisma.workflowRun.findFirst({ where: { id: runId, workspaceId: k.workspaceId } })).toBeTruthy();
+  const st = await call(k.key, 'get_run_status', { runId });
+  expect(st.body.result.structuredContent.id).toBe(runId);
+  await prisma.workflowRun.updateMany({ where: { id: runId }, data: { status: 'cancelled' } }).catch(() => {});
+});

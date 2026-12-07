@@ -170,6 +170,31 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 10: MCP server v2, write tools (docs/29 §6.3) ✅
+- **New tools:**
+  - `estimate_run` (read): cost per step and whether the plan and budget allow the run.
+  - `create_project` (needs the `write` scope).
+  - `start_run` (needs the `spend` scope): takes a project or one planned video, plus template, topic and length, and returns the run id at once with a pointer to `get_run_status`.
+  - There is still **no approve, publish or delete tool**. The `start_run` description says the result needs human approval before it is published.
+- **Scope-aware `tools/list`:** an API key only sees and can call the tools its scopes allow. The underlying REST route still checks the scope, role, plan, budget and tenant.
+- **Calls:** tools now carry a method and body builder. POST tools forward JSON (plus `X-CSRF-Token` for a signed-in browser session); the timeout is 30 s.
+- **Validation:** `checkArgs` now validates a JSON Schema subset:
+  - UUIDs;
+  - bounded, trimmed strings;
+  - enums;
+  - bounded integers;
+  - enum lists (deduplicated);
+  - cross-field rules (`start_run` needs exactly one of `projectId` and `videoId`).
+- **Tests:** `stage4-mcp.spec.ts` grows from 5 to 9:
+  - scope filtering;
+  - `create_project` lands in the key's own workspace with trimmed input;
+  - schema errors;
+  - a foreign client is refused;
+  - `start_run` without the spend scope or with a bad target is refused;
+  - a foreign project is NOT_FOUND;
+  - a real `start_run` returns the run id, and `get_run_status` sees it.
+- **Next:** remaining Stage 2 items (`/posts` pagination, session cache, tenant guard, traces) and Stage 5.
+
 ### 2026-12-08 — Stage 4 batch 9: outbound webhooks (docs/29 §6.4) ✅
 - **Migration 0048 `webhooks`:** `webhook_endpoints` (URL, encrypted secret, events, on/off, failure count) and `webhook_deliveries`, a Postgres delivery queue (status, attempts, next try, lease, last status and error).
 - **Events:** `run.completed`, `run.failed`, `run.gate_waiting`, `review.decided`, `post.published`, `post.failed`, `analytics.updated`, plus `ping` for "Send test".

@@ -15,10 +15,11 @@ const ok = (id: RpcRequest['id'], result: unknown): RpcResponse => ({ jsonrpc: '
 const fail = (id: RpcRequest['id'], code: number, message: string, data?: unknown): RpcResponse => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data !== undefined ? { data } : {}) } });
 
 /**
- * The CreatorFlow MCP server, v1 (docs/29 §6.3): read-only tools over an API key with the `read` scope
+ * The CreatorFlow MCP server, v2 (docs/29 §6.3): read tools, plus estimate / create_project / start_run for keys holding
+ * the write / spend scopes; the endpoint itself needs an API key with the `read` scope
  * (`Authorization: Bearer cfk_…`). Stateless Streamable HTTP: every POST is a complete JSON-RPC exchange answered as
  * application/json, so it scales across API replicas with no sticky sessions; there is no server-initiated stream.
- * Write tools, OAuth and tasks come in v2/v3. Approval decisions are never exposed (an agent cannot approve its own work).
+ * OAuth and long-running task handles come in v3. Approval and publish decisions are never exposed (an agent cannot approve its own work).
  */
 @Controller('mcp')
 export class McpController {
@@ -55,13 +56,13 @@ export class McpController {
           protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'creatorflow', title: 'CreatorFlow', version: buildInfo().version },
-          instructions: 'CreatorFlow makes short videos for agencies. Use list_clients / list_projects to find work, get_run_status to see where a video pipeline is, get_video for review state and get_analytics for results. This server is read-only; approvals always stay with people.',
+          instructions: 'CreatorFlow makes short videos for agencies. Use list_clients / list_projects to find work, get_run_status to see where a video pipeline is, get_video for review state and get_analytics for results. estimate_run shows the cost of a run; create_project and start_run (keys with the write / spend scopes) start new work. Approving and publishing always stay with people.',
         });
       }
       case 'ping':
         return ok(m.id, {});
       case 'tools/list':
-        return ok(m.id, { tools: TOOLS.map(({ name, title, description, inputSchema, annotations }) => ({ name, title, description, inputSchema, annotations })) });
+        return ok(m.id, { tools: this.usable(req).map(({ name, title, description, inputSchema, annotations }) => ({ name, title, description, inputSchema, annotations })) });
       case 'tools/call':
         return this.call(req, m);
       default:
@@ -70,8 +71,14 @@ export class McpController {
     }
   }
 
+  /** Tools this caller can use: an API key sees only tools within its scopes; a session sees all (routes still check). */
+  private usable(req: Request) {
+    const scopes = (req as Request & { auth?: { actorKind?: string; scopes?: string[] } }).auth;
+    return scopes?.actorKind === 'api_key' ? TOOLS.filter((t) => scopes.scopes?.includes(t.scope)) : TOOLS;
+  }
+
   private async call(req: Request, m: RpcRequest): Promise<RpcResponse> {
-    const tool = TOOLS.find((t) => t.name === m.params?.name);
+    const tool = this.usable(req).find((t) => t.name === m.params?.name);
     if (!tool) return fail(m.id, -32602, `Unknown tool: ${String(m.params?.name)}`);
     const v = checkArgs(tool, m.params?.arguments);
     if (!v.ok) return fail(m.id, -32602, `Invalid arguments for ${tool.name}: ${v.message}`);
@@ -80,10 +87,14 @@ export class McpController {
     const headers: Record<string, string> = { accept: 'application/json', 'x-forwarded-for': req.ip ?? '' };
     if (req.headers.authorization) headers.authorization = req.headers.authorization;
     if (req.headers.cookie) headers.cookie = req.headers.cookie;
+    const csrf = req.header('x-csrf-token');
+    if (csrf) headers['x-csrf-token'] = csrf; // a signed-in browser session calling a write tool
+    const method = tool.method ?? 'GET';
+    if (method !== 'GET') headers['content-type'] = 'application/json';
     let status = 0;
     let payload: unknown;
     try {
-      const r = await fetch(`${base}${tool.path(v.args)}`, { headers, signal: AbortSignal.timeout(20_000) });
+      const r = await fetch(`${base}${tool.path(v.args)}`, { method, headers, body: tool.body ? JSON.stringify(tool.body(v.args)) : undefined, signal: AbortSignal.timeout(30_000) });
       status = r.status;
       payload = await r.json().catch(() => null);
     } catch (e) {
