@@ -170,6 +170,22 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 8: MCP server v1 (docs/29 §6.3) ✅
+- **New `mcp` module:** `POST /api/v1/mcp`, stateless Streamable HTTP. Every POST is a complete JSON-RPC exchange answered as `application/json`, so it scales across API replicas without sticky sessions. `GET` returns 405, since there is no server stream.
+- **Protocol:**
+  - `initialize` negotiates 2025-11-25, 2025-06-18 or 2025-03-26.
+  - `ping`, `tools/list` and `tools/call` are supported.
+  - Notifications get 202, batches work, and unknown methods return -32601.
+- **Tools (read-only):** `list_clients`, `list_projects`, `get_project`, `list_videos`, `get_video`, `list_runs`, `get_run_status`, `get_analytics`.
+  - Each tool calls the existing REST route on the same server with the caller's own key, so guards, scopes, roles and tenant filters apply unchanged and no logic is duplicated.
+  - Arguments are validated (UUIDs only) before they become a path.
+  - Failures come back as `isError` tool results.
+  - There is **no approve, publish or delete tool**.
+- **Auth:** an API key with the `read` scope (`Authorization: Bearer cfk_…`). Claude Code, for example: `claude mcp add --transport http creatorflow https://<host>/api/v1/mcp --header "Authorization: Bearer cfk_…"`.
+- **No new dependency:** the protocol surface used is small, and the official SDK can replace the handler when v2 adds OAuth and write tools.
+- **Tests:** new `stage4-mcp.spec.ts` (5): initialize, tools/list, tenant-scoped calls, argument validation, batches, 405, scope and no key.
+- **Next (v2):** write tools (`create_project`, `start_run` with a task handle), the OAuth 2.1 server for remote connectors, and outbound webhooks.
+
 ### 2026-12-08 — Stage 4 batch 7: API keys (docs/29 §6.1, first part of §5.1) ✅
 - **Migration 0047 `api_keys`:** a `cfk_<random>` key. Only its SHA-256 is stored, and the key is shown once. Each key has scopes (`read`, `write`, `spend`, `publish`), an optional expiry, `last_used_at`, and can be revoked. 0047 is in the Stage 1/2 range on purpose: the other session uses 0050+.
 - **Guard:**
