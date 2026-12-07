@@ -163,10 +163,31 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | 2026-11-27 | Beta needs 2 pilot clients and UAT | Owner | Open |
 | 2026-11-26 | Anthropic API account has **no credits** ("credit balance is too low"); blocks the Claude part of S2 and S3 | Owner | ⛔ Open: add ~$5 in Console → Billing |
 | 2026-11-25 | Is this dev laptop the production laptop? (affects S1) | Owner | Open |
+| 2026-12-06 | Add `yt-analytics.readonly` to the Google scope list ([24 §2](24-Platform-Review-Pack.md)) **before** submitting verification; YouTube now allows 100 uploads/day per API project, so file the quota extension early ([29 §10.2](29-Scale-and-Extensibility-Plan.md)) | Owner | Open |
+| 2026-12-06 | Decisions D1–D9 for the scale and extensibility plan ([29 §15](29-Scale-and-Extensibility-Plan.md)) | Owner | Open |
 
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-06 — Plan: scale and extensibility (docs/29)
+- **What:** a code-level audit of the whole repo against an external architecture review and reference projects (Postiz clone, MCP and Agent Skills specs, Activepieces, Dify, ComfyUI, Remotion, LangGraph), plus current platform API rules. Result: [29-Scale-and-Extensibility-Plan](29-Scale-and-Extensibility-Plan.md).
+- **Verified bugs found (Stage 1, not fixed yet):**
+  - Proxy trust makes every user one IP in Docker.
+  - Platform alerts are sent to every tenant.
+  - Real-account analytics never auto-pull.
+  - An IG/Threads post can be marked failed while live.
+  - Any refresh error forces a reconnect.
+  - Video plan limit can be bypassed.
+  - A Razorpay payment is lost if Redis loses the checkout.
+  - FFmpeg has no protocol whitelist.
+  - Local engines give simulated output in live mode.
+  - Loops run once per replica.
+  - Preview hostname exposes the S3 API.
+  - Recovery tag is in the public caption.
+  - Post package isn't covered by approval.
+- **Plan shape:** Track X (submit platform reviews now) → 1 correct → 2 scale foundation (lanes, scheduler, indexes, metrics) → 3 real pipeline + pilot → 4 open platform (policy, services, capability/skill/tool registries, API keys, OAuth, MCP) → 5 content intelligence + learning loop → 6 video v2 → 7 growth.
+- **Next:** owner decisions D1–D9; reserve migrations 0045+ with parallel sessions; start Stage 1.
 
 ### 2026-11-30 — Style references, Phase E: style-match score + "closer to the references" ✅ (docs/27)
 - **Migration 0043 `style_scores`:** one advisory score per render made while a pack is active, queued by the edit step in the media-version transaction.
