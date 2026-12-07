@@ -31,6 +31,8 @@ Object.assign(process.env, {
   RENDER_HEIGHT: '192',
   RENDER_TIMEOUT_FLOOR_MS: '90000', // render steps do real work, so the scaled watchdog would be too short
   PUBLISH_TICK_MS: '100', // fast publish loop
+  WEBHOOK_TICK_MS: '100', // fast webhook delivery loop
+  WEBHOOK_ALLOW_PRIVATE: 'true', // test receivers listen on 127.0.0.1 (the SSRF guard itself is tested directly)
   PUBLISH_LEASE_MS: '1500', // a 'crashed' worker's post is recovered quickly (CH-09)
   PUBLISH_POLL_MS: '100',
   PUBLISH_BACKOFF_MS: '200',

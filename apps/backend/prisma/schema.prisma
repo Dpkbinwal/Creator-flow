@@ -145,6 +145,7 @@ model Workspace {
   invoices              Invoice[]
   checkoutSessions      CheckoutSession[]
   apiKeys               ApiKey[]
+  webhookEndpoints      WebhookEndpoint[]
   invites               Invite[]
 
   lifecycleEmails        LifecycleEmail[]
@@ -1821,4 +1822,45 @@ model ApiKey {
 
   @@index([workspaceId])
   @@map("api_keys")
+}
+
+/// docs/29 §6.4: outbound webhook endpoints (secret encrypted: it signs every delivery).
+model WebhookEndpoint {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  workspaceId    String            @map("workspace_id") @db.Uuid
+  url            String
+  secretEnc      String            @map("secret_enc")
+  events         String[]          @default([])
+  enabled        Boolean           @default(true)
+  disabledReason String?           @map("disabled_reason")
+  failures       Int               @default(0)
+  createdBy      String?           @map("created_by") @db.Uuid
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace      Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  deliveries     WebhookDelivery[]
+
+  @@index([workspaceId])
+  @@map("webhook_endpoints")
+}
+
+/// One event to one endpoint: a Postgres queue (SKIP LOCKED), retried with backoff, kept as the delivery log.
+model WebhookDelivery {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  endpointId  String          @map("endpoint_id") @db.Uuid
+  workspaceId String          @map("workspace_id") @db.Uuid
+  event       String
+  payload     Json
+  status      String          @default("pending") // pending | sent | failed
+  attempts    Int             @default(0)
+  nextTryAt   DateTime        @default(now()) @map("next_try_at") @db.Timestamptz(3)
+  leaseUntil  DateTime?       @map("lease_until") @db.Timestamptz(3)
+  lastStatus  Int?            @map("last_status")
+  lastError   String?         @map("last_error")
+  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  sentAt      DateTime?       @map("sent_at") @db.Timestamptz(3)
+  endpoint    WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextTryAt])
+  @@index([endpointId, createdAt])
+  @@map("webhook_deliveries")
 }

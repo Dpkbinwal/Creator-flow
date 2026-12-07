@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Icon, type IconName } from '../../../components/icons';
 import { ApiKeysCard } from '../../../components/api-keys-card';
+import { WebhooksCard } from '../../../components/webhooks-card';
 import { AppearanceSettings } from '../../../components/appearance-settings';
 import { HelpCard } from '../../../components/help-card';
 import { NotificationSettingsCard } from '../../../components/notification-settings';
@@ -170,8 +171,11 @@ export default function SettingsPage() {
           )}
 
           {isAdmin && (
-            <Section id="developers" title="Developers" desc="API keys for automation tools (n8n, Zapier, scripts). Each key acts as you, only within its scopes.">
+            <Section id="developers" title="Developers" desc="API keys and webhooks for automation tools (n8n, Zapier, your own systems). Each key acts as you, only within its scopes.">
+              <div className="space-y-6">
               <ApiKeysCard />
+              <WebhooksCard />
+              </div>
             </Section>
           )}
 

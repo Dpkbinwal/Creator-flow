@@ -170,6 +170,49 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 9: outbound webhooks (docs/29 §6.4) ✅
+- **Migration 0048 `webhooks`:** `webhook_endpoints` (URL, encrypted secret, events, on/off, failure count) and `webhook_deliveries`, a Postgres delivery queue (status, attempts, next try, lease, last status and error).
+- **Events:** `run.completed`, `run.failed`, `run.gate_waiting`, `review.decided`, `post.published`, `post.failed`, `analytics.updated`, plus `ping` for "Send test".
+  - They come from the existing realtime hints through a new in-process `RealtimePublisher.onEvent` hook. Hints are published after their transaction commits, so a webhook never announces something that rolled back.
+- **Delivery:**
+  - Worker processes drain the queue every `WEBHOOK_TICK_MS` (2 s), claiming rows with `FOR UPDATE SKIP LOCKED` and a 60 s lease, so any number of replicas is safe.
+  - Each event is a signed JSON POST:
+    - `X-CreatorFlow-Signature: v1=HMAC-SHA256(secret, "<timestamp>.<body>")`;
+    - `X-CreatorFlow-Timestamp`;
+    - `X-CreatorFlow-Event`;
+    - `X-CreatorFlow-Delivery`, which keeps the same id across retries so receivers can deduplicate.
+  - Any 2xx response counts as success. Redirects are not followed, the timeout is 10 s, and the response read is capped.
+  - Retries back off at 30 s, 2 m, 10 m, 1 h and 6 h, then the delivery is marked failed.
+  - After 20 failures in a row the endpoint turns itself off and shows the reason.
+- **SSRF guard (`ssrf.ts`):**
+  - URLs must be https and carry no credentials.
+  - Every resolved address must be public. Blocked: private, loopback, link-local and metadata (169.254.x), CGNAT, multicast, reserved, ULA, NAT64, and IPv4-mapped or IPv4-compatible IPv6 (including the hex form the URL parser produces).
+  - The check runs on save and again at each send, and the connection is pinned to the checked address, which blocks DNS rebinding.
+  - `WEBHOOK_ALLOW_PRIVATE=true` allows http and private addresses for tests and on-prem setups only.
+- **API:** `/webhooks` supports list, create (the secret is shown once), PATCH on/off and events, delete, `POST :id/test`, and `GET :id/deliveries`.
+  - It is admin only and closed to API keys, so a leaked key cannot redirect events.
+  - Create, update and delete are audited.
+  - There are at most 10 endpoints per workspace.
+- **Pruning:** finished deliveries older than `PRUNE_MESSAGES_DAYS` are pruned.
+- **Web:** Settings → Developers gets a Webhooks card:
+  - URL and event picker;
+  - one-time secret with copy;
+  - on/off, "Send test" and delete;
+  - a live delivery log with status, tries, HTTP code, error and next try.
+- **Tests:** new `stage4-webhooks.spec.ts` (11):
+  - SSRF address and URL cases;
+  - the secret is encrypted at rest;
+  - validation;
+  - editors and API keys are refused;
+  - tenant isolation;
+  - signed ping verified with HMAC;
+  - event routing only to subscribed endpoints of the same workspace;
+  - run.* mapping;
+  - retry after 500 and 503, then success with the same delivery id;
+  - permanent failure after 6 tries;
+  - a disabled endpoint gets nothing.
+- **Next:** MCP v2 write tools, then the remaining Stage 2 items.
+
 ### 2026-12-08 — Stage 4 batch 8: MCP server v1 (docs/29 §6.3) ✅
 - **New `mcp` module:** `POST /api/v1/mcp`, stateless Streamable HTTP. Every POST is a complete JSON-RPC exchange answered as `application/json`, so it scales across API replicas without sticky sessions. `GET` returns 405, since there is no server stream.
 - **Protocol:**

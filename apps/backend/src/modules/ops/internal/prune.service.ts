@@ -36,6 +36,7 @@ export class PruneService implements OnApplicationBootstrap {
       { table: 'step_events', where: 'at < $1', before: ago(config.PRUNE_STEP_EVENTS_DAYS) },
       { table: 'outbound_messages', where: 'created_at < $1', before: ago(config.PRUNE_MESSAGES_DAYS) },
       { table: 'sim_platform_posts', where: 'created_at < $1', before: ago(config.PRUNE_SIM_POSTS_DAYS) },
+      { table: 'webhook_deliveries', where: "status <> 'pending' AND created_at < $1", before: ago(config.PRUNE_MESSAGES_DAYS) },
     ];
   }
 

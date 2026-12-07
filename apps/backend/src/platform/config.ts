@@ -37,6 +37,9 @@ const schema = z.object({
   SCHEDULER: z.enum(['bullmq', 'local']).default('bullmq'),
   // docs/29 §4.4: Prometheus metrics on their own port (unset = off). Optional bearer token for the scrape.
   METRICS_PORT: z.coerce.number().int().positive().optional(),
+  // docs/29 §6.4 outbound webhooks: delivery loop, and (tests / on-prem only) allowing private destination addresses.
+  WEBHOOK_TICK_MS: z.coerce.number().int().positive().default(2000),
+  WEBHOOK_ALLOW_PRIVATE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
   METRICS_TOKEN: z.string().min(16).optional(),
   // docs/29 §4.1: comma list of queues this worker serves (orchestration, render, ai-cloud, system). Empty = all.
   WORKER_QUEUES: z.string().regex(/^[a-z,s-]*$/).default(''),

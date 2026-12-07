@@ -13,6 +13,7 @@ import { PublishingModule } from './modules/publishing/public';
 import { AnalyticsModule } from './modules/analytics/public';
 import { NotificationsModule } from './modules/notifications/public';
 import { McpModule } from './modules/mcp/public';
+import { WebhooksModule } from './modules/webhooks/public';
 import { OpsModule } from './modules/ops/public';
 import { BillingModule } from './modules/billing/public';
 import { LaunchModule } from './modules/launch/public';
@@ -27,7 +28,7 @@ import { PlatformModule } from './platform/platform.module';
 
 // Modules are added per phase (docs/13): review (6), publishing (7), analytics (8) still to come.
 @Module({
-  imports: [PlatformModule, AuditModule, AuthModule, WorkspaceModule, RenderModule, AiGatewayModule, MediaModule, ContentModule, NotificationsModule, ApprovalModule, PublishingModule, AnalyticsModule, ProductionModule, OrchestrationModule, OpsModule, BillingModule, LaunchModule, LifecycleModule, AssistantModule, PlatformAdminModule, StyleModule, McpModule],
+  imports: [PlatformModule, AuditModule, AuthModule, WorkspaceModule, RenderModule, AiGatewayModule, MediaModule, ContentModule, NotificationsModule, ApprovalModule, PublishingModule, AnalyticsModule, ProductionModule, OrchestrationModule, OpsModule, BillingModule, LaunchModule, LifecycleModule, AssistantModule, PlatformAdminModule, StyleModule, McpModule, WebhooksModule],
   controllers: [HealthController],
   providers: [{ provide: APP_FILTER, useClass: AllExceptionsFilter }],
 })
