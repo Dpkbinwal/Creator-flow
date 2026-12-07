@@ -1,6 +1,6 @@
 # 29 — Scale and Extensibility Plan: from a working pilot to a platform (Plan)
 
-Status: **Stage 1 built on 2026-12-08** (B1–B13; B11 config only, container recreate is the owner's step). **Stage 2 in progress:** scheduler, indexes, pruning, worker shutdown, execution lanes, metrics and bounded reads (paged /posts, lean run detail, single-membership session lookup) done. **Stage 4 in progress:** API keys, MCP server v2 (read tools plus estimate, create_project and start_run) and signed outbound webhooks done; OAuth 2.1 for remote connectors is next. See the Progress Log.
+Status: **Stage 1 built on 2026-12-08** (B1–B13; B11 config only, container recreate is the owner's step). **Stage 2 in progress:** scheduler, indexes, pruning, worker shutdown, execution lanes, metrics and bounded reads (paged /posts, lean run detail, single-membership session lookup) and the encryption keyring with `keys:rotate` and a separate backup key done. **Stage 4 in progress:** API keys, MCP server v2 (read tools plus estimate, create_project and start_run) and signed outbound webhooks done; OAuth 2.1 for remote connectors is next. See the Progress Log.
 
 | Field | Value |
 |---|---|

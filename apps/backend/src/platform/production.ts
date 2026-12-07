@@ -43,6 +43,11 @@ export function productionChecks(): ConfigCheck[] {
       key: 'simulation', label: 'Real providers', ok: sims.length === 0 || allowSim,
       detail: sims.length ? `Simulated: ${sims.join(', ')}${allowSim ? ' (allowed: staging)' : ''}. Set AI_SIMULATE=false / PUBLISH_SIMULATE=false with real keys` : 'AI and publishing use real providers',
     },
+    {
+      key: 'backup_key', label: 'Separate backup key',
+      ok: !!config.BACKUP_ENCRYPTION_KEY && config.BACKUP_ENCRYPTION_KEY !== config.ENCRYPTION_KEY,
+      detail: 'BACKUP_ENCRYPTION_KEY is set and differs from ENCRYPTION_KEY, so one leaked key does not expose both the data and its backups (docs/29 §4.5)',
+    },
     previewOriginCheck(),
     clientIpCheck(),
   ];

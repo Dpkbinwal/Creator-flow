@@ -170,6 +170,38 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 2 batch 12: encryption keyring and key rotation (docs/29 §4.5) ✅
+- **New ciphertext format:** `v2.<keyId>.<iv>.<tag>.<ct>`, so the key that wrote a value is known.
+  - Legacy `v1` values have no key id and are tried against each configured key.
+  - AES-256-GCM authentication rejects a wrong key or tampering.
+- **New config:**
+  - `ENCRYPTION_KEY_ID` (default `k1`);
+  - `ENCRYPTION_KEYS_OLD` (`id:base64,…`, retired keys still needed to read old data);
+  - `BACKUP_ENCRYPTION_KEY`.
+- **Backups:** they get their own key.
+  - Format: `CFB2` + key id + iv + tag + ciphertext.
+  - Legacy dumps (made with the main key) still restore.
+  - A dump made with a key that is no longer configured fails with a clear message.
+  - New production check `backup_key`: the backup key must be set and differ from `ENCRYPTION_KEY`, so one leaked key cannot expose both the live data and its backups.
+- **`pnpm --filter @cf/backend keys:rotate [--dry-run]`** (`src/rotate-keys.ts` → `platform/key-rotation.ts`):
+  - re-encrypts every `_enc` column (TOTP secrets, provider keys, social access and refresh tokens, webhook secrets) with the current key;
+  - uses keyset batches and compare-and-set updates, so it is resumable and safe while the app runs;
+  - skips values already on the current key;
+  - never overwrites a value it cannot decrypt (reported as `failed`, exit code 2);
+  - is audited as `platform.keys_rotated`.
+- **Docs:** the runbook gets §6.9.1 with the step-by-step rotation procedure. `.env.example` and `.env.production.example` document the new variables, and the test env blanks them.
+- **Tests:**
+  - new `stage2-keyring.spec.ts` (5):
+    - key ids are written;
+    - v1 compatibility;
+    - tamper detection;
+    - old keys decrypt only while listed;
+    - every `_enc` column in the database is covered (a schema check, so a new secret column cannot be missed);
+    - rotation (dry run, small batches, failed rows untouched, rerun is a no-op, then the test database is put back on its key);
+    - backups on their own key with legacy compatibility.
+  - `launch.spec` expects the new production check.
+- **Full suite** (run with batches 11 and 12): 597/598. The one failure was `g5-offboarding` (shared-file count under load), which passes alone (5/5).
+
 ### 2026-12-08 — Stage 2 batch 11: unbounded reads (docs/29 §4.3) ✅
 - **`/posts` paging:**
   - The "most recent" list is now keyset-paged with `?limit=` (1 to 100, default 100) and `?cursor=` (the previous page's `nextCursor`). Ordering is `createdAt desc, id desc`, so there are no gaps or repeats when posts share a timestamp.

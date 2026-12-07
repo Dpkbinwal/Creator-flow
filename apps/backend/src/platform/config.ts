@@ -18,6 +18,21 @@ const schema = z.object({
   ENCRYPTION_KEY: z
     .string()
     .refine((v) => Buffer.from(v, 'base64').length === 32, 'ENCRYPTION_KEY must be 32 random bytes, base64-encoded'),
+  // docs/29 §4.5 keyring: the current key's id is written into every new ciphertext (v2.<id>.…), so keys can rotate.
+  ENCRYPTION_KEY_ID: z.string().regex(/^[a-z0-9]{1,16}$/, 'ENCRYPTION_KEY_ID: 1-16 lowercase letters or digits').default('k1'),
+  // Retired keys still needed to READ old data until `keys:rotate` re-encrypts it: "id:base64,id:base64".
+  ENCRYPTION_KEYS_OLD: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .refine((v) => v.split(',').every((e) => /^[a-z0-9]{1,16}:/.test(e.trim()) && Buffer.from(e.trim().split(':')[1] ?? '', 'base64').length === 32), 'ENCRYPTION_KEYS_OLD: "id:base64key" entries (32-byte keys), comma separated')
+      .optional(),
+  ),
+  // Backups get their own key (docs/29 §4.5), so one leaked key does not expose both the live data and its backups.
+  BACKUP_ENCRYPTION_KEY: z.preprocess(
+    emptyToUndefined,
+    z.string().refine((v) => Buffer.from(v, 'base64').length === 32, 'BACKUP_ENCRYPTION_KEY must be 32 random bytes, base64-encoded').optional(),
+  ),
   COOKIE_SECURE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
   SESSION_TTL_DAYS: z.coerce.number().positive().default(7),
   LOGIN_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(20),

@@ -201,7 +201,8 @@ describe('compliance', () => {
 describe('production readiness', () => {
   it('the production guard lists what would stop a production start; the version endpoint says what is running', async () => {
     const checks = productionChecks();
-    expect(checks.map((c) => c.key)).toEqual(['https', 'db_password', 'redis_password', 's3_secret', 'internal_approval', 'simulation', 'preview_origin', 'client_ip']);
+    expect(checks.map((c) => c.key)).toEqual(['https', 'db_password', 'redis_password', 's3_secret', 'internal_approval', 'simulation', 'backup_key', 'preview_origin', 'client_ip']);
+    expect(checks.find((c) => c.key === 'backup_key')!.ok).toBe(false); // tests have no separate backup key
     expect(checks.find((c) => c.key === 'client_ip')!.ok).toBe(false); // tests trust loopback only, like the laptop
     expect(checks.find((c) => c.key === 'preview_origin')!.ok).toBe(false); // localhost:9000 shares the app's hostname
     expect(checks.find((c) => c.key === 'https')!.ok).toBe(false); // http://localhost in tests

@@ -12,6 +12,7 @@
     "db:deploy": "node scripts/prisma.mjs migrate deploy",
     "seed": "tsc -p tsconfig.json && node dist/seed.js",
     "platform:grant": "tsc -p tsconfig.json && node dist/platform-grant.js",
+    "keys:rotate": "tsc -p tsconfig.json && node dist/rotate-keys.js",
     "test": "jest --runInBand",
     "test:coverage": "jest --runInBand --forceExit --coverage",
     "chaos": "tsc -p tsconfig.json && node chaos/run-chaos.mjs",

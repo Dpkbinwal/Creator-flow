@@ -106,7 +106,7 @@ Re-deploy the previous image tag: set `RELEASE=<previous>` in `.env.production`,
 - **What:**
   1. Counts the rows of 10 key tables.
   2. Runs `pg_dump -Fc --no-owner --no-acl`.
-  3. Encrypts the dump with AES-256-GCM using `ENCRYPTION_KEY`, and records its SHA-256.
+  3. Encrypts the dump with AES-256-GCM using `BACKUP_ENCRYPTION_KEY` (its own key, required in production; older dumps made with `ENCRYPTION_KEY` still restore), and records its SHA-256.
   4. Uploads it to `s3://$BACKUP_BUCKET/pg/<date>/<time>-<id>.dump.enc`.
 - **Where pg_dump runs:**
   - `BACKUP_PG_MODE=docker` (default) runs `pg_dump`/`pg_restore` inside `BACKUP_DOCKER_CONTAINER` (the Postgres container), so the host needs no Postgres tools.
@@ -257,6 +257,21 @@ Re-deploy the previous image tag: set `RELEASE=<previous>` in `.env.production`,
 3. Review the `audit_logs` and `ai_usage` anomalies for the period.
 4. If client accounts were affected, notify the client within 24 h using the communication template.
 5. Write a post-incident review within 5 working days.
+6. If `ENCRYPTION_KEY` itself may be exposed, rotate it (section 6.9.1).
+
+#### 6.9.1 Rotating ENCRYPTION_KEY (docs/29 §4.5)
+
+Every encrypted value records the id of the key that wrote it (`v2.<keyId>.…`), so the key can change without downtime.
+
+1. Generate a new key: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
+2. In `.env.production`:
+   - move the current key to `ENCRYPTION_KEYS_OLD=k1:<old base64>`;
+   - put the new key in `ENCRYPTION_KEY`;
+   - set a new `ENCRYPTION_KEY_ID`, for example `k2`.
+3. Deploy. New writes use `k2`, and old values still decrypt with `k1`.
+4. Run `pnpm --filter @cf/backend keys:rotate --dry-run`, then `pnpm --filter @cf/backend keys:rotate`. It re-encrypts TOTP secrets, provider keys, social tokens and webhook secrets. It is resumable, and it never overwrites a value it cannot decrypt.
+5. When it reports `failed 0` and a second run rotates nothing, remove `ENCRYPTION_KEYS_OLD` and deploy again. The run is recorded in the audit log as `platform.keys_rotated`.
+6. `BACKUP_ENCRYPTION_KEY` is separate. To rotate it, keep the old one somewhere safe for as long as the backups it encrypted are retained.
 
 ### 6.10 Billing
 
