@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, OnModuleInit } from '@nestjs/common';
 import { Prisma, type Scene, type Script } from '@prisma/client';
 import { createHash } from 'crypto';
 import type { z } from 'zod';
@@ -8,6 +8,7 @@ import {
 } from '@cf/shared';
 import { aiSimulation } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
+import { InteractiveJobs } from '../../../platform/interactive';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher, type RealtimeEvent } from '../../../platform/realtime';
 import { resolveVideo, videoTitle, type VideoScope } from '../../../platform/videos';
@@ -37,7 +38,19 @@ export type VideoRef = { videoId: string } | { projectId: string };
 
 /** Projects' content documents (docs/09 §2.4): niches, ideas, script versions, storyboard versions, voice tracks. */
 @Injectable()
-export class ContentService {
+export class ContentService implements OnModuleInit {
+  // docs/29 Stage 2: the three editor actions that call AI run on a worker's interactive lane (see platform/interactive.ts).
+  @Inject(InteractiveJobs) private readonly jobs!: InteractiveJobs;
+
+  onModuleInit() {
+    this.jobs.register<{ a: AuthContext; sceneId: string; guidance?: string }>('content.regenerateScene', (d) => this.regenerateSceneNow(d.a, d.sceneId, d.guidance));
+    this.jobs.register<{ a: AuthContext; ref: VideoRef; lineNo: number }>('content.regenerateLine', (d) => this.regenerateLineNow(d.a, d.ref, d.lineNo));
+    this.jobs.register<{ a: AuthContext; ref: VideoRef; voice: string; speed: number; text: string }>('content.preview', (d) => this.previewNow(d.a, d.ref, d.voice, d.speed, d.text));
+  }
+  regenerateScene(a: AuthContext, sceneId: string, guidance?: string) { return this.jobs.run<StoryboardView>('content.regenerateScene', { a, sceneId, guidance }); }
+  regenerateLine(a: AuthContext, ref: VideoRef, lineNo: number) { return this.jobs.run<VoiceView>('content.regenerateLine', { a, ref, lineNo }); }
+  preview(a: AuthContext, ref: VideoRef, voice: string, speed: number, text: string) { return this.jobs.run<VoicePreview>('content.preview', { a, ref, voice, speed, text }); }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimePublisher,
@@ -329,7 +342,8 @@ export class ContentService {
     return this.storyboardView(scene.storyboard.videoId, sb);
   }
 
-  async regenerateScene(a: AuthContext, sceneId: string, guidance?: string): Promise<StoryboardView> {
+  /** Runs on a worker (interactive lane). */
+  async regenerateSceneNow(a: AuthContext, sceneId: string, guidance?: string): Promise<StoryboardView> {
     const scene = await this.sceneContext(a, sceneId);
     const sb = scene.storyboard;
     const input = { style: sb.style, scene: { sceneNo: scene.sceneNo, text: scene.narration, caption: scene.caption, estMs: scene.durationMs }, guidance: guidance ?? null, seed: `${sceneId}:${Date.now()}` };
@@ -379,7 +393,8 @@ export class ContentService {
    * whole track is re-aligned (word timings shift for everything after it). The result is a new voice track version;
    * re-render (Edit & render) to use it in the video.
    */
-  async regenerateLine(a: AuthContext, ref: VideoRef, lineNo: number): Promise<VoiceView> {
+  /** Runs on a worker (interactive lane). */
+  async regenerateLineNow(a: AuthContext, ref: VideoRef, lineNo: number): Promise<VoiceView> {
     const { project, video } = await this.scope(a, ref);
     const t = await this.prisma.voiceTrack.findFirst({ where: { videoId: video.id }, orderBy: { version: 'desc' } });
     if (!t) throw Errors.notFound('Voice track');
@@ -439,7 +454,8 @@ export class ContentService {
   }
 
   /** A short sample with the project's speech route (FR-VO-01). Same text + voice + speed reuses the stored sample. */
-  async preview(a: AuthContext, ref: VideoRef, voice: string, speed: number, text: string): Promise<VoicePreview> {
+  /** Runs on a worker (interactive lane). */
+  async previewNow(a: AuthContext, ref: VideoRef, voice: string, speed: number, text: string): Promise<VoicePreview> {
     const { project: p } = await this.scope(a, ref);
     // A local voice speaks its own language; a cloud voice (FR-SCR-02) speaks the project's.
     const own = VOICES.find((v) => v.id === voice)?.language ?? 'en';

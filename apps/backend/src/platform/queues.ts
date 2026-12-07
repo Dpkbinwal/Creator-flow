@@ -5,7 +5,8 @@ import { config } from './config';
 import { addGauges } from './metrics';
 
 /** Queue lanes (docs/06 §6, docs/29 §4.1). `system` carries the periodic singleton jobs (platform/scheduler.ts). */
-export const QUEUES = ['orchestration', 'render', 'ai-cloud', 'system'] as const;
+// `interactive`: AI work a person is waiting for (platform/interactive.ts), never behind bulk pipeline work.
+export const QUEUES = ['orchestration', 'render', 'ai-cloud', 'system', 'interactive'] as const;
 export type QueueName = (typeof QUEUES)[number];
 
 /** BullMQ needs maxRetriesPerRequest: null so blocking commands survive Redis restarts (CH-04). */

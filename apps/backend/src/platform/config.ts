@@ -47,6 +47,9 @@ const schema = z.object({
   WORKER_STALLED_MS: z.coerce.number().int().positive().default(30_000),
   ORCH_CONCURRENCY: z.coerce.number().int().positive().default(10),
   AI_CLOUD_CONCURRENCY: z.coerce.number().int().positive().default(5),
+  // docs/29 Stage 2: editor actions that call AI run on a worker's `interactive` lane; the API waits up to this long.
+  INTERACTIVE_CONCURRENCY: z.coerce.number().int().positive().default(4),
+  INTERACTIVE_TIMEOUT_MS: z.coerce.number().int().positive().default(150_000),
   // docs/29 §4.2: periodic singleton jobs. bullmq = one run per tick across replicas (Job Schedulers on the `system` queue);
   // local = the old per-process timers (single process only).
   SCHEDULER: z.enum(['bullmq', 'local']).default('bullmq'),

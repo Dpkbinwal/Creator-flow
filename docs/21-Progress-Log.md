@@ -170,6 +170,20 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 2 batch 13: no AI calls in HTTP requests (docs/29 Stage 2 exit) ✅
+- **Problem:** three editor actions called AI providers inside the API process: regenerate a storyboard scene (LLM), re-voice one line (TTS plus word alignment, CPU-heavy with local Kokoro and Whisper), and voice preview (TTS). They held API CPU and connections for up to 60 s.
+- **New `platform/interactive.ts` (`InteractiveJobs`):**
+  - A new BullMQ lane, `interactive`, served by workers (`WORKER_QUEUES`, `INTERACTIVE_CONCURRENCY` default 4). It is separate from `ai-cloud`, so an editor action never waits behind bulk pipeline scenes.
+  - The API enqueues the action and waits for its outcome through `QueueEvents` (`INTERACTIVE_TIMEOUT_MS` default 150 s). The **HTTP contract is unchanged**, so no web change was needed.
+  - Handlers return JSON values. An AppError thrown on the worker comes back with the same status, code, message and details. Any other error becomes a generic 500 that does not leak internals.
+  - Each job is tried once, so an AI call is never silently repeated. A job that times out is removed if it has not started and returns 503 "taking longer than usual".
+- **`ContentService`:** `regenerateScene`, `regenerateLine` and `preview` are now thin wrappers. The original code runs as `…Now` on the worker.
+- **Queue list:** `QUEUES` includes `interactive`, so the metrics gauges cover it. `.env.example` notes that at least one worker must serve it.
+- **Not moved:** the assistant chat, which is a conversation by design, and style analysis and tests, which already ran on worker loops.
+- **Tests:**
+  - new `stage2-interactive.spec.ts` (4): the value round trip runs on the queue; AppError is preserved; crash details are hidden; a timeout gives 503 quickly; unknown jobs are refused; the content actions are registered;
+  - existing suites `phase4`, `phase5`, `g3-voice-line`, `stage2-lanes` and `stage2-metrics` pass unchanged (40 tests).
+
 ### 2026-12-08 — Stage 2 batch 12: encryption keyring and key rotation (docs/29 §4.5) ✅
 - **New ciphertext format:** `v2.<keyId>.<iv>.<tag>.<ct>`, so the key that wrote a value is known.
   - Legacy `v1` values have no key id and are tried against each configured key.
