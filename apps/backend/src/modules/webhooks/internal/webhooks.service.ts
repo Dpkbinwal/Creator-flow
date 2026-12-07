@@ -11,7 +11,7 @@ import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher, type RealtimeEvent } from '../../../platform/realtime';
 import type { AuthContext } from '../../auth/public';
 import { AuditService } from '../../audit/public';
-import { resolveTarget } from './ssrf';
+import { resolveTarget } from '../../../platform/ssrf';
 
 /** Events a receiver can subscribe to (docs/29 §6.4). */
 export const WEBHOOK_EVENTS = ['run.completed', 'run.failed', 'run.gate_waiting', 'review.decided', 'post.published', 'post.failed', 'analytics.updated'] as const;

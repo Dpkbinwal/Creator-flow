@@ -170,6 +170,51 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 14: OAuth 2.1 for remote MCP clients (docs/29 §6.2) ✅
+- **Migration 0049 `oauth`:**
+  - `oauth_clients`: kind `cimd` or `dcr`, plus redirect URIs.
+  - `oauth_grants`: one connection = `{client, user, workspace, scopes, resource}`.
+  - `oauth_codes`: single use, 10 min.
+  - `oauth_tokens`: SHA-256 only. Access tokens `cfo_…` last 1 h; refresh tokens `cfr_…` last 30 days.
+- **Discovery:**
+  - `/.well-known/oauth-protected-resource[/…]` (RFC 9728) and `/.well-known/oauth-authorization-server` (RFC 8414) on the web origin, through Next rewrites to `/api/v1/oauth/metadata/*`.
+  - Every 401 carries `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/api/v1/mcp"`.
+  - Token, registration and metadata endpoints send CORS headers for browser clients.
+- **Clients:**
+  - **CIMD:** the `client_id` is an https URL. Its metadata JSON is fetched through the SSRF guard (moved to `platform/ssrf.ts`, shared with webhooks), must name its own URL as `client_id`, and is cached for 24 h.
+  - **RFC 7591 dynamic registration** (`cfc_…`) for older clients.
+  - Public clients only. Redirects must be https or loopback, and loopback matches any port (RFC 8252), which is how Claude Code works.
+- **Authorization:**
+  - New web page `/oauth/authorize`: if signed out it goes to sign-in and returns via a safe `?next=` (same-origin paths only).
+  - It shows who is asking (a verified host for CIMD), the workspace and the person's role, and each scope in plain words; spend is flagged as costing credits. It also says the app can never approve, publish, bill or manage the team.
+  - Allow or Deny redirects back with `code`, `state` and `iss` (RFC 9207) or `error=access_denied`.
+  - PKCE S256 is required. Scopes: `read`, `write`, `spend`, `offline_access`. `resource` must be this server (RFC 8707).
+- **Token endpoint:**
+  - `authorization_code` with PKCE verification.
+  - **A replayed code revokes the grant.**
+  - `refresh_token` **rotates**. The first presenter wins; presenting a used refresh token again revokes the whole connection and returns `invalid_grant`.
+  - Responses are `no-store`.
+  - The revocation endpoint (RFC 7009) is available.
+- **Resource side:**
+  - The guard accepts `Bearer cfo_…` on the same deny-by-default path as API keys (`@ApiKeyAllowed`), with `actorKind: 'oauth'`.
+  - The member's current role and membership apply, so removing someone kills their tokens.
+  - A missing scope returns 403 `INSUFFICIENT_SCOPE` plus `WWW-Authenticate: error="insufficient_scope", scope="…"` (step-up).
+  - MCP `tools/list` is scope-filtered for OAuth too.
+- **Settings → Developers:** a new Connected apps card shows the MCP URL to paste into Claude, the connections (app, scopes, person, last used) and Disconnect (audited `oauth.connect` / `oauth.disconnect`).
+- **Pruning:** expired tokens and codes are pruned.
+- **Tests:** new `stage4-oauth.spec.ts` (9):
+  - discovery and the 401 challenge;
+  - registration rules;
+  - CIMD success and a mismatched document;
+  - request validation (loopback ports, PKCE, scopes, resource, sign-in required);
+  - deny;
+  - the full code flow with a wrong verifier and code replay;
+  - refresh rotation and theft detection;
+  - step-up 403 and an invalid token;
+  - revoke, disconnect and member removal.
+  - The API key, MCP, security, webhooks, tenancy and platform suites still pass (101).
+- **Owner step:** to connect Claude for real, the app must be on a public https origin, and `WEB_PUBLIC_URL` must be that origin. Then add `https://<host>/api/v1/mcp` as a custom connector.
+
 ### 2026-12-08 — Stage 2 batch 13: no AI calls in HTTP requests (docs/29 Stage 2 exit) ✅
 - **Problem:** three editor actions called AI providers inside the API process: regenerate a storyboard scene (LLM), re-voice one line (TTS plus word alignment, CPU-heavy with local Kokoro and Whisper), and voice preview (TTS). They held API CPU and connections for up to 60 s.
 - **New `platform/interactive.ts` (`InteractiveJobs`):**

@@ -9,13 +9,15 @@ import { AuthController } from './internal/auth.controller';
 import { AuthService } from './internal/auth.service';
 import { SessionGuard } from './internal/guards';
 import { InvitesService } from './internal/invites.service';
+import { OAuthController } from './internal/oauth.controller';
+import { OAuthService } from './internal/oauth.service';
 import { SessionsService } from './internal/sessions.service';
 import { InviteAcceptController, TeamController } from './internal/team.controller';
 
 @Module({
   imports: [EntitlementsModule, AuditModule, NotificationsModule],
-  controllers: [AuthController, TeamController, InviteAcceptController, ApiKeysController],
-  providers: [AuthService, SessionsService, InvitesService, ApiKeysService, { provide: APP_GUARD, useClass: SessionGuard }],
+  controllers: [AuthController, TeamController, InviteAcceptController, ApiKeysController, OAuthController],
+  providers: [AuthService, SessionsService, InvitesService, ApiKeysService, OAuthService, { provide: APP_GUARD, useClass: SessionGuard }],
   exports: [SessionsService, AuthService, InvitesService],
 })
 export class AuthModule {}

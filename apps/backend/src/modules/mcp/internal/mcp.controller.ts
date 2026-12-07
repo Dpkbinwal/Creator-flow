@@ -74,7 +74,7 @@ export class McpController {
   /** Tools this caller can use: an API key sees only tools within its scopes; a session sees all (routes still check). */
   private usable(req: Request) {
     const scopes = (req as Request & { auth?: { actorKind?: string; scopes?: string[] } }).auth;
-    return scopes?.actorKind === 'api_key' ? TOOLS.filter((t) => scopes.scopes?.includes(t.scope)) : TOOLS;
+    return scopes?.actorKind === 'api_key' || scopes?.actorKind === 'oauth' ? TOOLS.filter((t) => scopes.scopes?.includes(t.scope)) : TOOLS;
   }
 
   private async call(req: Request, m: RpcRequest): Promise<RpcResponse> {

@@ -83,6 +83,7 @@ model User {
   memberships      WorkspaceMember[]
   sessions         Session[]
   apiKeys          ApiKey[]
+  oauthGrants      OAuthGrant[]
   authTokens       AuthToken[]
 
   @@map("users")
@@ -145,6 +146,7 @@ model Workspace {
   invoices              Invoice[]
   checkoutSessions      CheckoutSession[]
   apiKeys               ApiKey[]
+  oauthGrants           OAuthGrant[]
   webhookEndpoints      WebhookEndpoint[]
   invites               Invite[]
 
@@ -1863,4 +1865,66 @@ model WebhookDelivery {
   @@index([status, nextTryAt])
   @@index([endpointId, createdAt])
   @@map("webhook_deliveries")
+}
+
+/// docs/29 §6.2: OAuth clients (CIMD: id = metadata URL; DCR: id = cfc_…). Public clients only (PKCE).
+model OAuthClient {
+  id           String       @id
+  kind         String
+  name         String
+  redirectUris String[]     @default([]) @map("redirect_uris")
+  fetchedAt    DateTime?    @map("fetched_at") @db.Timestamptz(3)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  grants       OAuthGrant[]
+
+  @@map("oauth_clients")
+}
+
+/// One connection: {client, user, workspace, scopes, resource}. The member's CURRENT role still applies to every call.
+model OAuthGrant {
+  id           String       @id @default(uuid(7)) @db.Uuid
+  clientId     String       @map("client_id")
+  userId       String       @map("user_id") @db.Uuid
+  workspaceId  String       @map("workspace_id") @db.Uuid
+  scopes       String[]     @default([])
+  resource     String
+  lastUsedAt   DateTime?    @map("last_used_at") @db.Timestamptz(3)
+  revokedAt    DateTime?    @map("revoked_at") @db.Timestamptz(3)
+  revokeReason String?      @map("revoke_reason")
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  client       OAuthClient  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  codes        OAuthCode[]
+  tokens       OAuthToken[]
+
+  @@index([workspaceId])
+  @@index([userId])
+  @@map("oauth_grants")
+}
+
+model OAuthCode {
+  codeHash      String     @id @map("code_hash")
+  grantId       String     @map("grant_id") @db.Uuid
+  redirectUri   String     @map("redirect_uri")
+  codeChallenge String     @map("code_challenge")
+  expiresAt     DateTime   @map("expires_at") @db.Timestamptz(3)
+  usedAt        DateTime?  @map("used_at") @db.Timestamptz(3)
+  grant         OAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  @@map("oauth_codes")
+}
+
+model OAuthToken {
+  tokenHash String     @id @map("token_hash")
+  grantId   String     @map("grant_id") @db.Uuid
+  kind      String
+  expiresAt DateTime   @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime?  @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  grant     OAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  @@index([grantId])
+  @@index([expiresAt])
+  @@map("oauth_tokens")
 }

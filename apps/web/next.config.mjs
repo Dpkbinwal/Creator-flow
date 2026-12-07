@@ -37,6 +37,13 @@ export default {
   // Same-origin API: the browser talks to /api/v1 on the web origin, so the session cookie stays
   // first-party (HttpOnly, SameSite=Lax) and no CORS is needed. In production a reverse proxy does this.
   async rewrites() {
-    return [{ source: '/api/v1/:path*', destination: `${BACKEND}/api/v1/:path*` }];
+    return [
+      { source: '/api/v1/:path*', destination: `${BACKEND}/api/v1/:path*` },
+      // docs/29 §6.2: OAuth discovery for MCP clients (RFC 9728 protected resource, RFC 8414 authorization server).
+      { source: '/.well-known/oauth-protected-resource', destination: `${BACKEND}/api/v1/oauth/metadata/resource` },
+      { source: '/.well-known/oauth-protected-resource/:path*', destination: `${BACKEND}/api/v1/oauth/metadata/resource` },
+      { source: '/.well-known/oauth-authorization-server', destination: `${BACKEND}/api/v1/oauth/metadata/server` },
+      { source: '/.well-known/oauth-authorization-server/:path*', destination: `${BACKEND}/api/v1/oauth/metadata/server` },
+    ];
   },
 };

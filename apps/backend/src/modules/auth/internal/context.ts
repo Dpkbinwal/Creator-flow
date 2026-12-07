@@ -21,7 +21,7 @@ export interface AuthContext {
   csrfToken: string;
   ip: string | null;
   /** docs/29 §5.1: who is acting. Absent = a signed-in person (the web app). */
-  actorKind?: 'user' | 'api_key';
+  actorKind?: 'user' | 'api_key' | 'oauth';
   /** API key calls: the key and its scopes. */
   apiKeyId?: string | null;
   scopes?: ApiScope[];

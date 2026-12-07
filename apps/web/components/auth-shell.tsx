@@ -138,6 +138,10 @@ export function useEnterApp() {
   return (data: Me) => {
     setCsrf(data.csrfToken);
     applyAppearance(data.themePref, data.appearance);
+    // ?next=/path brings a person back where sign-in interrupted them (e.g. an app asking to connect, docs/29 §6.2).
+    // Same-origin paths only: never "//host" or a full URL (open-redirect).
+    const next = new URLSearchParams(window.location.search).get('next');
+    if (next && /^\/(?![/\\])/.test(next) && data.workspace) return window.location.assign(next);
     window.location.assign(!data.workspace && data.platformRole !== 'none' ? '/admin' : '/');
   };
 }

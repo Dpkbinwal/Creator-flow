@@ -2,4 +2,4 @@
 export { WebhooksModule } from '../webhooks.module';
 export { WebhooksService, WEBHOOK_EVENTS, signature } from '../internal/webhooks.service';
 export type { WebhookEvent } from '../internal/webhooks.service';
-export { isPublicAddress, resolveTarget } from '../internal/ssrf';
+export { isPublicAddress, resolveTarget } from '../../../platform/ssrf';

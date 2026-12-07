@@ -1,10 +1,11 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { timingSafeEqual } from 'crypto';
+import type { Response } from 'express';
 import type { MemberRole, PlatformRole } from '@cf/shared';
-import { platformAdminIps, platformTotpRequired } from '../../../platform/config';
+import { platformAdminIps, platformTotpRequired, webPublicUrl } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
-import { ApiKeysService } from './api-keys.service';
+import { ApiKeysService, type ResolvedKey } from './api-keys.service';
 import {
   API_KEY_SCOPE_KEY,
   type ApiScope,
@@ -20,9 +21,16 @@ import {
   ROLES_KEY,
   VERIFIED_KEY,
 } from './context';
+import { OAuthService } from './oauth.service';
 import { SessionsService } from './sessions.service';
 
 export const SESSION_COOKIE = 'cf_session';
+
+/** RFC 9728 §5.1: tell a client without (valid) credentials where to discover how to get them. */
+const resourceMetadataUrl = () => `${webPublicUrl}/.well-known/oauth-protected-resource/api/v1/mcp`;
+function challenge(ctx: ExecutionContext, extra?: string) {
+  ctx.switchToHttp().getResponse<Response>().setHeader('WWW-Authenticate', `Bearer ${extra ? `${extra}, ` : ''}resource_metadata="${resourceMetadataUrl()}"`);
+}
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const MFA_WINDOW_MS = 12 * 3600 * 1000;
 
@@ -46,6 +54,7 @@ export class SessionGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly sessions: SessionsService,
     private readonly apiKeys: ApiKeysService,
+    private readonly oauth: OAuthService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -56,10 +65,11 @@ export class SessionGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
     const cookie = req.cookies?.[SESSION_COOKIE];
     // docs/29 §6.1: automation authenticates with an API key instead of a session (no cookie, so no CSRF to check).
-    const bearer = /^Bearer\s+(cfk_[\w-]+)$/.exec(req.header('authorization') ?? '')?.[1];
-    if (!cookie && bearer) return this.viaApiKey(req, bearer, meta);
+    // docs/29 §6.2: OAuth access tokens (cfo_…) from remote MCP clients take the same path, with their own lookup.
+    const bearer = /^Bearer\s+(cf[ko]_[\w-]+)$/.exec(req.header('authorization') ?? '')?.[1];
+    if (!cookie && bearer) return this.viaApiKey(req, bearer, meta, ctx);
     const s = await this.sessions.resolve(cookie);
-    if (!s) throw Errors.unauthenticated();
+    if (!s) { challenge(ctx); throw Errors.unauthenticated(); }
 
     const mutating = !SAFE_METHODS.has(req.method);
     if (mutating) {
@@ -103,12 +113,20 @@ export class SessionGuard implements CanActivate {
    * API key path. Deny by default: only routes marked @ApiKeyAllowed(scope) accept keys, and the key must hold that
    * scope. Platform routes, approvals, billing, members, keys and social connections never carry the marker.
    */
-  private async viaApiKey(req: AuthedRequest, token: string, meta: <T>(key: string) => T): Promise<boolean> {
+  private async viaApiKey(req: AuthedRequest, token: string, meta: <T>(key: string) => T, ctx: ExecutionContext): Promise<boolean> {
     const need = meta<ApiScope | undefined>(API_KEY_SCOPE_KEY);
-    const k = await this.apiKeys.resolve(token);
-    if (!k) throw Errors.unauthenticated('This API key is invalid, revoked or expired.');
-    if (!need || meta<unknown>(PLATFORM_KEY)) throw Errors.forbidden('This endpoint is not available to API keys.');
-    if (!k.scopes.includes(need)) throw new AppError(403, 'INSUFFICIENT_SCOPE', `This API key needs the "${need}" scope for this call.`, { required: [need], granted: k.scopes });
+    const isOAuth = token.startsWith('cfo_');
+    const k: ResolvedKey | null = isOAuth ? await this.oauth.resolve(token) : await this.apiKeys.resolve(token);
+    if (!k) {
+      challenge(ctx, isOAuth ? 'error="invalid_token"' : undefined);
+      throw Errors.unauthenticated(isOAuth ? 'This access token is invalid, expired or revoked.' : 'This API key is invalid, revoked or expired.');
+    }
+    if (!need || meta<unknown>(PLATFORM_KEY)) throw Errors.forbidden(`This endpoint is not available to ${isOAuth ? 'connected apps' : 'API keys'}.`);
+    if (!k.scopes.includes(need)) {
+      // RFC 6750 §3.1 step-up: the client learns which scope to ask for.
+      ctx.switchToHttp().getResponse<Response>().setHeader('WWW-Authenticate', `Bearer error="insufficient_scope", scope="${need}", resource_metadata="${resourceMetadataUrl()}"`);
+      throw new AppError(403, 'INSUFFICIENT_SCOPE', `This ${isOAuth ? 'connection' : 'API key'} needs the "${need}" scope for this call.`, { required: [need], granted: k.scopes });
+    }
     await this.apiKeys.rateLimit(k.apiKeyId);
     const roles = meta<MemberRole[] | undefined>(ROLES_KEY);
     if (roles?.length && ROLE_RANK[k.role] < Math.min(...roles.map((r) => ROLE_RANK[r]))) throw Errors.forbidden('The person who made this key does not have the role this call needs.');
@@ -116,7 +134,7 @@ export class SessionGuard implements CanActivate {
     req.auth = {
       userId: k.userId, workspaceId: k.workspaceId, role: k.role, platformRole: 'none', emailVerified: k.emailVerified,
       impersonatorUserId: null, readOnly: false, sessionId: '', csrfToken: '', ip: clientIp(req),
-      actorKind: 'api_key', apiKeyId: k.apiKeyId, scopes: k.scopes,
+      actorKind: isOAuth ? 'oauth' : 'api_key', apiKeyId: k.apiKeyId, scopes: k.scopes,
     };
     return true;
   }
