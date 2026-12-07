@@ -7,7 +7,7 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import type { AddressInfo } from 'net';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 
@@ -167,4 +167,51 @@ it('start_run with a spend key starts a run in its own workspace and returns the
   const st = await call(k.key, 'get_run_status', { runId });
   expect(st.body.result.structuredContent.id).toBe(runId);
   await prisma.workflowRun.updateMany({ where: { id: runId }, data: { status: 'cancelled' } }).catch(() => {});
+});
+
+describe('v3: review and scheduling through an agent', () => {
+  it('send_for_review e-mails the client and never returns the link; schedule_post needs an approved version', async () => {
+    const k = await keyFor(['read', 'write', 'publish']);
+    const client = await prisma.client.create({ data: { workspaceId: k.workspaceId, name: 'Agent Brand', defaultPlatforms: ['youtube'] } });
+    const project = await prisma.project.create({ data: { workspaceId: k.workspaceId, clientId: client.id, title: 'Agent', platforms: ['youtube'] } });
+    const video = await prisma.video.create({ data: { workspaceId: k.workspaceId, projectId: project.id, clientId: client.id, seq: 1 } });
+    const mv = await prisma.mediaVersion.create({ data: { workspaceId: k.workspaceId, projectId: project.id, videoId: video.id, version: 1, assetId: randomUUID(), sha256: 'e'.repeat(64), durationMs: 30_000, width: 1080, height: 1920, fps: 30, sizeBytes: 1000 } });
+    const acc = await prisma.socialAccount.create({ data: { workspaceId: k.workspaceId, clientId: client.id, platform: 'youtube', externalId: `mcp-${randomBytes(4).toString('hex')}`, displayName: 'Agent YT', scopes: [], simulated: true, status: 'connected' } });
+
+    // The review link is a credential (whoever holds it can approve): an app must e-mail it and never sees it.
+    expect((await call(k.key, 'send_for_review', { versionId: mv.id })).body.error.message).toMatch(/clientEmail.*required/);
+    const viaRest = await fetch(`${base}/api/v1/versions/${mv.id}/approvals`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${k.key}` }, body: '{}' });
+    expect(viaRest.status).toBe(400);
+    const sent = await call(k.key, 'send_for_review', { versionId: mv.id, clientEmail: 'client@example.com', message: 'Please review' });
+    expect(sent.body.result.isError).toBeFalsy();
+    expect(sent.body.result.content[0].text).not.toMatch(/\/review\//);
+    expect(sent.body.result.structuredContent.link.url).toBeUndefined();
+    const status = await call(k.key, 'get_review_status', { videoId: video.id });
+    expect(status.body.result.content[0].text).toMatch(/"status":"pending"/);
+
+    const future = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    const early = await call(k.key, 'schedule_post', { versionId: mv.id, accountId: acc.id, publishAt: future, caption: 'Hello', hashtags: ['#agents'] });
+    expect(early.body.result.isError).toBe(true);
+    expect(early.body.result.content[0].text).toMatch(/APPROVAL_REQUIRED|approv/i);
+    expect((await call(k.key, 'schedule_post', { versionId: mv.id, accountId: acc.id, publishAt: new Date(Date.now() - 1000).toISOString() })).body.error.message).toMatch(/future/);
+    expect((await call(k.key, 'schedule_post', { versionId: mv.id, accountId: acc.id, publishAt: 'tomorrow' })).body.error.message).toMatch(/ISO 8601/);
+
+    // A person approves (here: directly in the database; no tool can).
+    await prisma.approval.updateMany({ where: { mediaVersionId: mv.id }, data: { status: 'approved', decidedAt: new Date(), decidedByName: 'Client' } });
+    const noTitle = await call(k.key, 'schedule_post', { versionId: mv.id, accountId: acc.id, publishAt: future, caption: 'Hello' });
+    expect(noTitle.body.result.content[0].text).toContain('targets.0.title: YouTube needs a title.'); // field details reach the model
+    const ok = await call(k.key, 'schedule_post', { versionId: mv.id, accountId: acc.id, publishAt: future, title: 'Agents at work', caption: 'Hello', hashtags: ['#agents'] });
+    expect(ok.body.result.isError ? ok.body.result.content[0].text : "ok").toBe("ok");
+    const post = await prisma.post.findFirstOrThrow({ where: { mediaVersionId: mv.id } });
+    expect(post.status).toBe('scheduled');
+    expect((await call(k.key, 'list_posts', { videoId: video.id })).body.result.content[0].text).toContain(post.id);
+    const cancel = await call(k.key, 'cancel_scheduled_post', { postId: post.id });
+    expect(cancel.body.result.isError).toBeFalsy();
+    expect((await prisma.post.findUniqueOrThrow({ where: { id: post.id } })).status).toBe('cancelled');
+
+    const tools = ((await rpc(k.key, { jsonrpc: '2.0', id: 9, method: 'tools/list' })).body.result.tools as { name: string }[]).map((t) => t.name);
+    expect(tools).toEqual(expect.arrayContaining(['send_for_review', 'schedule_post', 'cancel_scheduled_post', 'list_accounts', 'get_review_status']));
+    expect(tools.some((t) => /approve|publish_now/.test(t))).toBe(false);
+    expect(tools).not.toContain('regenerate_scene'); // no spend scope
+  });
 });

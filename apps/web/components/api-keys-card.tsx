@@ -11,6 +11,7 @@ const SCOPES: { id: string; label: string; hint: string }[] = [
   { id: 'read', label: 'Read', hint: 'Clients, projects, videos, runs and analytics' },
   { id: 'write', label: 'Write', hint: 'Create projects' },
   { id: 'spend', label: 'Spend', hint: 'Start runs (uses AI budget)' },
+  { id: 'publish', label: 'Schedule', hint: 'Schedule or cancel posts of approved videos' },
 ];
 const date = (s: string | null) => (s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 

@@ -2,7 +2,8 @@
 // existing REST route, called on this same server with the caller's own credentials, so every guard, scope, role,
 // plan limit and tenant rule applies unchanged and no business logic is duplicated here. Arguments are validated
 // against the tool's schema before they become a path or body, so a tool can never reach any route except its own.
-// There is deliberately no approve, publish or delete tool: an agent cannot approve or ship its own work.
+// There is deliberately no approve or publish-now tool: an agent cannot approve or ship its own work. It can open a
+// review (the link goes to the client by e-mail, never to the agent) and schedule only an already-approved version.
 
 export type Args = Record<string, unknown>;
 
@@ -13,9 +14,9 @@ export interface ToolDef {
   inputSchema: { type: 'object'; properties: Record<string, unknown>; required?: string[]; additionalProperties: false };
   annotations: { readOnlyHint: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
   /** The API-key scope the underlying route needs (tools/list hides tools the key cannot use; the route still checks). */
-  scope: 'read' | 'write' | 'spend';
+  scope: 'read' | 'write' | 'spend' | 'publish';
   /** HTTP method of the underlying route (default GET). */
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'DELETE';
   /** The REST path (relative to /api/v1) for validated arguments. */
   path(args: Args): string;
   /** JSON body for POST tools. */
@@ -140,15 +141,93 @@ export const TOOLS: ToolDef[] = [
       return { runId: r.id ?? r.runId, status: r.status ?? 'running', next: 'Poll get_run_status with this runId. The video needs human approval before it is published.' };
     },
   },
+  {
+    name: 'get_review_status', title: 'Get review status', annotations: read, scope: 'read',
+    description: 'Client review of a video: each sent version with its status (pending, changes_requested, approved), due date and comments. There is no tool to approve: people decide.',
+    inputSchema: { type: 'object', properties: { videoId: id('The video') }, required: ['videoId'], additionalProperties: false },
+    path: (a) => `/approvals${q({ videoId: a.videoId, status: 'all' })}`,
+  },
+  {
+    name: 'send_for_review', title: 'Send a version for client review', scope: 'write', method: 'POST',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    description: 'Opens the human approval gate for a finished video version: the client gets a review link by e-mail (it is never returned to you). Use get_video to find the version id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        versionId: id('The video version to review'),
+        clientEmail: { type: 'string', format: 'email', maxLength: 254, description: 'Who reviews it (gets the link by e-mail)' },
+        message: { type: 'string', maxLength: 2000, description: 'A note for the client' },
+        dueAt: { type: 'string', format: 'date-time', description: 'When a decision is needed (ISO 8601)' },
+      },
+      required: ['versionId', 'clientEmail'],
+      additionalProperties: false,
+    },
+    path: (a) => `/versions/${a.versionId}/approvals`,
+    body: (a) => ({ clientEmail: a.clientEmail, message: a.message, dueAt: a.dueAt }),
+  },
+  {
+    name: 'list_accounts', title: 'List social accounts', annotations: read, scope: 'read',
+    description: 'Connected social accounts (YouTube, Instagram, Facebook, Threads) and their status, optionally for one client. schedule_post needs an account id from here.',
+    inputSchema: { type: 'object', properties: { clientId: id('Only this client\'s accounts') }, additionalProperties: false },
+    path: (a) => `/social-accounts${q({ clientId: a.clientId })}`,
+  },
+  {
+    name: 'list_posts', title: 'List posts', annotations: read, scope: 'read',
+    description: 'Scheduled, published and failed posts: for one video or project, or the most recent in the workspace.',
+    inputSchema: { type: 'object', properties: { projectId: id('Only this project'), videoId: id('Only this video') }, additionalProperties: false },
+    path: (a) => `/posts${q({ projectId: a.projectId, videoId: a.videoId })}`,
+  },
+  {
+    name: 'schedule_post', title: 'Schedule an approved video', scope: 'publish', method: 'POST',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    description: 'Schedules an APPROVED video version to one social account at a future time. Refused unless that exact version was approved (and re-checked at upload). Confirm the platform, time and caption with the person before calling.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        versionId: id('The approved video version'),
+        accountId: id('The social account (list_accounts)'),
+        publishAt: { type: 'string', format: 'date-time', description: 'When to post (ISO 8601, in the future)' },
+        title: { type: 'string', maxLength: 255, description: 'Title (YouTube)' },
+        caption: { type: 'string', maxLength: 5000, description: 'Caption / description' },
+        hashtags: { type: 'array', items: { type: 'string', maxLength: 61 }, maxItems: 30, description: 'Hashtags, with or without #' },
+      },
+      required: ['versionId', 'accountId', 'publishAt'],
+      additionalProperties: false,
+    },
+    path: (a) => `/versions/${a.versionId}/posts`,
+    body: (a) => ({ targets: [{ accountId: a.accountId, publishAt: a.publishAt, ...(a.title ? { title: a.title } : {}), caption: a.caption ?? '', hashtags: a.hashtags ?? [] }] }),
+  },
+  {
+    name: 'cancel_scheduled_post', title: 'Cancel a scheduled post', scope: 'publish', method: 'DELETE',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    description: 'Cancels a post that has not started uploading. Published posts are not deleted from the platform.',
+    inputSchema: { type: 'object', properties: { postId: id('The post (list_posts)') }, required: ['postId'], additionalProperties: false },
+    path: (a) => `/posts/${a.postId}`,
+  },
+  {
+    name: 'regenerate_scene', title: 'Regenerate a storyboard scene', scope: 'spend', method: 'POST',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    description: 'Rewrites one storyboard scene with optional guidance (uses AI budget). Returns the new storyboard version.',
+    inputSchema: {
+      type: 'object',
+      properties: { sceneId: id('The scene'), guidance: { type: 'string', maxLength: 500, description: 'What to change, e.g. "show the product closer"' } },
+      required: ['sceneId'],
+      additionalProperties: false,
+    },
+    path: (a) => `/scenes/${a.sceneId}/regenerate`,
+    body: (a) => (a.guidance ? { guidance: a.guidance } : {}),
+  },
 ];
 
 /** Extra rules a schema cannot say on its own. */
 const EXTRA: Record<string, (a: Args) => string | null> = {
   start_run: (a) => (!a.projectId === !a.videoId ? 'give exactly one of "projectId" or "videoId"' : null),
   estimate_run: (a) => (a.projectId && a.videoId ? 'give "projectId" or "videoId", not both' : null),
+  schedule_post: (a) => (Date.parse(String(a.publishAt)) <= Date.now() + 60_000 ? '"publishAt" must be in the future (at least a minute from now)' : null),
 };
 
-type Prop = { type?: string; format?: string; enum?: string[]; minLength?: number; maxLength?: number; minimum?: number; maximum?: number; maxItems?: number; items?: { enum?: string[] } };
+type Prop = { type?: string; format?: string; enum?: string[]; minLength?: number; maxLength?: number; minimum?: number; maximum?: number; maxItems?: number; items?: { enum?: string[]; maxLength?: number } };
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Validates arguments against the tool's schema subset (uuid strings, bounded strings, enums, integers, enum lists). */
 export function checkArgs(tool: ToolDef, args: unknown): { ok: true; args: Args } | { ok: false; message: string } {
@@ -168,6 +247,8 @@ export function checkArgs(tool: ToolDef, args: unknown): { ok: true; args: Args 
         out[k] = v;
         continue;
       }
+      if (p.format === 'date-time' && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) || Number.isNaN(Date.parse(v)))) return { ok: false, message: `"${k}" must be an ISO 8601 date-time, e.g. 2026-12-24T09:30:00Z` };
+      if (p.format === 'email' && !EMAIL.test(v.trim())) return { ok: false, message: `"${k}" must be an e-mail address` };
       if (p.enum && !p.enum.includes(v)) return { ok: false, message: `"${k}" must be one of: ${p.enum.join(', ')}` };
       const t = v.trim();
       if ((p.minLength !== undefined && t.length < p.minLength) || (p.maxLength !== undefined && t.length > p.maxLength)) return { ok: false, message: `"${k}" must be ${p.minLength ?? 0} to ${p.maxLength} characters` };
@@ -176,8 +257,9 @@ export function checkArgs(tool: ToolDef, args: unknown): { ok: true; args: Args 
       if (typeof v !== 'number' || !Number.isInteger(v) || (p.minimum !== undefined && v < p.minimum) || (p.maximum !== undefined && v > p.maximum)) return { ok: false, message: `"${k}" must be a whole number from ${p.minimum} to ${p.maximum}` };
       out[k] = v;
     } else if (p.type === 'array') {
-      const allowed = p.items?.enum ?? [];
-      if (!Array.isArray(v) || v.length > (p.maxItems ?? 50) || !v.every((x) => typeof x === 'string' && allowed.includes(x))) return { ok: false, message: `"${k}" must be a list of: ${allowed.join(', ')}` };
+      const allowed = p.items?.enum;
+      const okItem = (x: unknown) => typeof x === 'string' && (allowed ? allowed.includes(x) : x.trim().length > 0 && x.length <= (p.items?.maxLength ?? 200));
+      if (!Array.isArray(v) || v.length > (p.maxItems ?? 50) || !v.every(okItem)) return { ok: false, message: allowed ? `"${k}" must be a list of: ${allowed.join(', ')}` : `"${k}" must be a list of short texts` };
       out[k] = [...new Set(v)];
     } else {
       return { ok: false, message: `unsupported argument "${k}"` };

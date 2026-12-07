@@ -2,8 +2,9 @@ import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseIntPipe, 
 import type { Request } from 'express';
 import { ApprovalQuery, ReviewCommentBody, ReviewDecisionBody, SendForReviewBody, TeamCommentBody, TeamDecisionBody } from '@cf/shared';
 import { PrismaService } from '../../../platform/platform.module';
+import { Errors } from '../../../platform/errors';
 import { parse } from '../../../platform/http';
-import { AuthContext, CurrentAuth, Public } from '../../auth/public';
+import { AuthContext, CurrentAuth, Public, ApiKeyAllowed } from '../../auth/public';
 import { ApprovalService } from './approval.service';
 
 /** Team side of client review (docs/09 §2.6). Any workspace member (editors send for review). */
@@ -19,19 +20,29 @@ export class ApprovalController {
     return this.approvals.teamDecide({ workspaceId: a.workspaceId, userId: a.userId, name: me?.name ?? 'A teammate', via: 'team', ip: a.ip }, id, parse(TeamDecisionBody, body));
   }
 
+  @ApiKeyAllowed('read')
   @Get('approvals')
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     return this.approvals.list(a, parse(ApprovalQuery, q));
   }
 
+  @ApiKeyAllowed('read')
   @Get('approvals/:id')
   get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.approvals.get(a, id);
   }
 
+  @ApiKeyAllowed('write')
   @Post('versions/:id/approvals')
-  send(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
-    return this.approvals.send(a, id, parse(SendForReviewBody, body ?? {}));
+  async send(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const input = parse(SendForReviewBody, body ?? {});
+    if (a.actorKind !== 'api_key' && a.actorKind !== 'oauth') return this.approvals.send(a, id, input);
+    // docs/29 §6.3: an app may open the review, but must never hold the review link: whoever has it can approve.
+    // So the link goes only to the client by e-mail, and the response carries no URL.
+    if (!input.clientEmail) throw Errors.validation([{ path: ['clientEmail'], message: 'Apps send for review by e-mailing the client: give clientEmail. The review link is never returned to an app.' }]);
+    const r = await this.approvals.send(a, id, input);
+    const { url: _url, ...link } = r.link;
+    return { ...r, link, emailNote: r.emailed ? `Emailed the review link to ${input.clientEmail}.` : `The review was opened, but the e-mail to ${input.clientEmail} was not sent. Someone on the team can send a new link from the app.` };
   }
 
   @Delete('review-links/:id')

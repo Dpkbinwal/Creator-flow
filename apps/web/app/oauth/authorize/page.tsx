@@ -14,10 +14,11 @@ interface Check {
   workspace: { id: string; name: string }; role: string;
 }
 
-const SCOPE_TEXT: Record<string, { label: string; detail: string; tone?: 'warn' }> = {
+const SCOPE_TEXT: Record<string, { label: string; detail: string; tone?: 'warn'; badge?: string }> = {
   read: { label: 'See your work', detail: 'Clients, projects, videos, run status and analytics in this workspace.' },
   write: { label: 'Create projects', detail: 'Add new projects for your clients. Nothing is generated until a run starts.' },
-  spend: { label: 'Start runs that use AI budget', detail: 'Make videos, which costs AI credits from this workspace\'s budget.', tone: 'warn' },
+  spend: { label: 'Start runs that use AI budget', detail: 'Make videos, which costs AI credits from this workspace\'s budget.', tone: 'warn', badge: 'costs credits' },
+  publish: { label: 'Schedule approved videos', detail: 'Schedule or cancel posts of videos a person already approved. It can never approve, or post anything unapproved.', tone: 'warn', badge: 'posts publicly' },
   offline_access: { label: 'Stay connected', detail: 'Keep access without asking again, until you disconnect it in Settings.' },
 };
 const PARAMS = ['response_type', 'client_id', 'redirect_uri', 'scope', 'state', 'code_challenge', 'code_challenge_method', 'resource'] as const;
@@ -82,7 +83,7 @@ function Consent() {
           return (
             <li key={s} className="flex gap-3 rounded-ctl border border-line px-3 py-2.5">
               <Icon name={t.tone === 'warn' ? 'wallet' : 'check'} className={`mt-0.5 h-4 w-4 shrink-0 ${t.tone === 'warn' ? 'text-warn' : 'text-ok'}`} />
-              <span className="text-sm"><span className="font-medium">{t.label}</span>{t.tone === 'warn' && <span className="ml-2"><Badge tone="warn">costs credits</Badge></span>}<span className="block text-fg-2">{t.detail}</span></span>
+              <span className="text-sm"><span className="font-medium">{t.label}</span>{t.badge && <span className="ml-2"><Badge tone="warn">{t.badge}</Badge></span>}<span className="block text-fg-2">{t.detail}</span></span>
             </li>
           );
         })}

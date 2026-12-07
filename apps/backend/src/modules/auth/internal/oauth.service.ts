@@ -24,7 +24,7 @@ import { API_SCOPES, type ApiScope, type AuthContext } from './context';
  *   token again revokes the whole grant (token theft) and answers invalid_grant.
  * - Tokens are audience-bound (RFC 8707): `resource` must be this server's MCP or API URL.
  */
-export const OAUTH_SCOPES = [...API_SCOPES.filter((s) => s !== 'publish'), 'offline_access'] as const;
+export const OAUTH_SCOPES = [...API_SCOPES, 'offline_access'] as const;
 const ACCESS_TTL_S = 3600;
 const REFRESH_TTL_MS = 30 * 86_400_000;
 const CODE_TTL_MS = 10 * 60_000;

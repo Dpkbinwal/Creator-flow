@@ -101,8 +101,10 @@ export class McpController {
       return ok(m.id, { isError: true, content: [{ type: 'text', text: `CreatorFlow did not answer: ${(e as Error).message}` }] });
     }
     if (status >= 400) {
-      const err = (payload as { error?: { code?: string; message?: string } } | null)?.error;
-      return ok(m.id, { isError: true, content: [{ type: 'text', text: `${err?.code ?? `HTTP ${status}`}: ${err?.message ?? 'request failed'}` }] });
+      const err = (payload as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
+      // Field-level problems go back too, so the model can fix its arguments and retry.
+      const issues = Array.isArray(err?.details) ? (err!.details as { path?: unknown[]; message?: string }[]).map((d) => `${(d.path ?? []).join('.') || 'input'}: ${d.message ?? 'invalid'}`).slice(0, 10) : [];
+      return ok(m.id, { isError: true, content: [{ type: 'text', text: `${err?.code ?? `HTTP ${status}`}: ${err?.message ?? 'request failed'}${issues.length ? `\n- ${issues.join('\n- ')}` : ''}` }] });
     }
     const data = tool.shape ? tool.shape(payload) : payload;
     let text = JSON.stringify(data);

@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, ParseUUIDPipe, Pa
 import { z } from 'zod';
 import { PatchSceneBody, ProjectVoiceBody, RegenerateSceneBody, SaveScriptBody, SCRIPT_LANGUAGE_IDS, VoicePreviewBody, VOICES } from '@cf/shared';
 import { parse } from '../../../platform/http';
-import { AuthContext, CurrentAuth } from '../../auth/public';
+import { AuthContext, CurrentAuth, ApiKeyAllowed } from '../../auth/public';
 import { ContentService, type VideoRef } from './content.service';
 
 const Lang = z.object({ language: z.enum(SCRIPT_LANGUAGE_IDS).optional() });
@@ -80,6 +80,7 @@ export class ContentController {
     return this.content.patchScene(a, sceneId, parse(PatchSceneBody, body));
   }
 
+  @ApiKeyAllowed('spend')
   @Post('scenes/:sceneId/regenerate')
   @HttpCode(200)
   regenerateScene(@CurrentAuth() a: AuthContext, @Param('sceneId', ParseUUIDPipe) sceneId: string, @Body() body: unknown) {

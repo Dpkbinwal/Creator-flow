@@ -170,6 +170,33 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 15: MCP review and scheduling tools, publish scope (docs/29 §6.3) ✅
+- **New tools:**
+  - `get_review_status` (read);
+  - `send_for_review` (write; `clientEmail` required);
+  - `list_accounts` and `list_posts` (read);
+  - `schedule_post` (new `publish` scope): one account, `publishAt` must be at least a minute in the future and in ISO 8601, and the version must be **approved** (the REST route's FR-PUB-03 check, re-checked at upload);
+  - `cancel_scheduled_post` (publish, marked destructive);
+  - `regenerate_scene` (spend).
+  - Still no approve or publish-now tool.
+- **Security fix found while building:** `POST /versions/:id/approvals` returns the client review URL, and whoever holds that URL can approve. For API-key and OAuth callers the route now **requires `clientEmail`** (the link goes only to the client by e-mail) and **strips the URL** from the response, so an agent can open a review but never approve its own work.
+- **Route markers:** `@ApiKeyAllowed` is added to the approvals list and get (read), send for review (write), social accounts list and posts list/get (read), create and cancel post (publish), and scene regenerate (spend). The decision, publish-now, retry and edit routes stay closed to keys and apps.
+- **`publish` scope:**
+  - Offered to OAuth: the consent page says "Schedule approved videos" with a "posts publicly" badge, and badge text is now per scope.
+  - Offered to API keys: a new "Schedule" option.
+- **MCP errors:** they now include field-level problems (e.g. `targets.0.title: YouTube needs a title.`), so the model can fix its arguments and retry.
+- **Validation:** `checkArgs` also validates `date-time` and `email` formats and free-text string lists.
+- **Tests:** a new end-to-end MCP case:
+  - sending without an e-mail is refused (MCP and REST), and the link is never returned;
+  - review status shows pending;
+  - scheduling before approval fails with APPROVAL_REQUIRED;
+  - past or malformed times are refused;
+  - a missing YouTube title is reported field by field;
+  - after a person approves, the post is scheduled, listed and cancelled;
+  - the tool list has no approve or publish-now tool.
+  - MCP, OAuth, API key, `phase6` and `phase8` suites: 47/47.
+- **Stage 4 exit status:** create → start run → status → send for review now works over OAuth from Claude. Connecting the real Claude needs a public https deployment (owner step). Still open from Stage 4: the policy/services refactor (§5.1–5.2) and the skill and tool registries (§5.3–5.5).
+
 ### 2026-12-08 — Stage 4 batch 14: OAuth 2.1 for remote MCP clients (docs/29 §6.2) ✅
 - **Migration 0049 `oauth`:**
   - `oauth_clients`: kind `cimd` or `dcr`, plus redirect URIs.
