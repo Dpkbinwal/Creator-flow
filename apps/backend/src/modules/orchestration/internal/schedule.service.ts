@@ -1,10 +1,11 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Prisma, type PostingSchedule, type Project, type Video } from '@prisma/client';
 import {
   expandSlots, localDate, MAX_VIDEOS_PER_CLIENT_PER_DAY, PostingScheduleBody, slotsPerWeekday, WEEKDAYS, zonedTimeToUtc,
   type LateDecision, type NodeId, type PostingScheduleView, type ScheduleCapacity, type SchedulePreview, type ScheduleSlot, type ScheduleView,
 } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
@@ -38,6 +39,7 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
  */
 @Injectable()
 export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timer?: NodeJS.Timeout;
   private ticking = false;
 
@@ -54,7 +56,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
   onApplicationBootstrap() {
     // The client answers a late video from the project review link (docs/23 P5): same path as the team's answer.
     this.batch.onLateDecision((e) => this.lateDecision(null, e.videoId, e.decision, { workspaceId: e.workspaceId, name: `${e.by} (client)`, userId: null }));
-    if (runsWorker) this.timer = setInterval(() => void this.tick(), config.SCHEDULE_TICK_MS);
+    this.periodic.every('schedule.tick', config.SCHEDULE_TICK_MS, () => this.tick());
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

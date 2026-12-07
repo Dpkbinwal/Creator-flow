@@ -1,10 +1,11 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Prisma, type Alert } from '@prisma/client';
 import {
   ALERT_RULES, ALERT_SEVERITIES, DEFAULT_NOTIFICATION_SETTINGS, NotificationSettingsBody,
   type AlertKind, type AlertSeverity, type Channel, type NotificationSettings, type OpsAlertView,
 } from '@cf/shared';
 import { config, runsWorker, webPublicUrl } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { diskInfo } from '../../../platform/disk';
 import { Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
@@ -31,6 +32,7 @@ export interface RaiseInput { workspaceId: string | null; kind: AlertKind; title
  */
 @Injectable()
 export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timers: NodeJS.Timeout[] = [];
   private scanning = false;
   private delivering = false;
@@ -47,7 +49,9 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
 
   onApplicationBootstrap() {
     if (!runsWorker) return;
-    this.timers.push(setInterval(() => void this.scan(), config.ALERT_SCAN_MS), setInterval(() => void this.deliver(), config.ALERT_DELIVER_MS));
+    // One scan and one delivery pass per tick across all workers (docs/29 B10: no duplicate alerts or emails).
+    this.periodic.every('alerts.scan', config.ALERT_SCAN_MS, () => this.scan());
+    this.periodic.every('alerts.deliver', config.ALERT_DELIVER_MS, () => this.deliver());
   }
   onModuleDestroy() { for (const t of this.timers) clearInterval(t); }
 

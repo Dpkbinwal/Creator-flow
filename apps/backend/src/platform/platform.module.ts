@@ -4,6 +4,7 @@ import Redis from 'ioredis';
 import { config } from './config';
 import { QueueService } from './queues';
 import { RealtimePublisher } from './realtime';
+import { PeriodicJobs } from './scheduler';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
@@ -34,7 +35,7 @@ export class RedisService extends Redis implements OnModuleDestroy {
 /** Shared infrastructure (docs/07 §1 src/platform). Global so modules don't re-import it. */
 @Global()
 @Module({
-  providers: [PrismaService, RedisService, QueueService, RealtimePublisher],
-  exports: [PrismaService, RedisService, QueueService, RealtimePublisher],
+  providers: [PrismaService, RedisService, QueueService, RealtimePublisher, PeriodicJobs],
+  exports: [PrismaService, RedisService, QueueService, RealtimePublisher, PeriodicJobs],
 })
 export class PlatformModule {}

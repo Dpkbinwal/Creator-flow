@@ -25,11 +25,11 @@ async function bootstrap() {
     await app.listen(config.PORT);
     logger.info(`[api] listening on :${config.PORT}`);
   } else {
-    await NestFactory.createApplicationContext(AppModule);
+    // docs/29 §4.5: a worker-only process also closes cleanly on SIGTERM (BullMQ workers finish or hand back their
+    // jobs, periodic schedulers stop, DB and Redis connections close) instead of being killed mid-job.
+    const ctx = await NestFactory.createApplicationContext(AppModule, { logger: ['error', 'warn'] });
+    ctx.enableShutdownHooks();
   }
-  if (runWorker) {
-    // BullMQ processors, outbox relay and reconciler start here (Phase 2).
-    logger.info('[worker] started (no processors yet)');
-  }
+  if (runWorker) logger.info('[worker] processors, relay, reconciler and periodic jobs started');
 }
 bootstrap();

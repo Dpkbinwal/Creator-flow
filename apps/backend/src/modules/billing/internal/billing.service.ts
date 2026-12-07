@@ -1,4 +1,4 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Prisma, type BillingProfile, type Coupon, type Invoice, type Subscription } from '@prisma/client';
 import {
   billingSettings, fmtMoney, intervalMonths, PLAN_IDS, planOverage, planPrice, PLANS, SIM_CARDS,
@@ -7,6 +7,7 @@ import {
   type CreditNoteBody, type CreditNoteView, type QuoteBody, type QuoteView, type SimCard, type StatementsQuery, type SubscriptionStatus, type SubscriptionView, type TaxLine,
 } from '@cf/shared';
 import { billingSimulation, config, runsWorker, webPublicUrl } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { randomToken } from '../../../platform/crypto';
 import { Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
@@ -78,6 +79,7 @@ type Tx = Prisma.TransactionClient;
  */
 @Injectable()
 export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timer?: NodeJS.Timeout;
   private running = false;
   /** Razorpay when its keys are set, otherwise simulated test cards. */
@@ -95,8 +97,8 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
 
   onApplicationBootstrap() {
     if (!runsWorker) return;
-    setTimeout(() => void this.tick(), 7_000).unref();
-    this.timer = setInterval(() => void this.tick(), config.BILLING_TICK_MS);
+    this.periodic.every('billing.tick', config.BILLING_TICK_MS, () => this.tick());
+    setTimeout(() => void this.periodic.run('billing.tick'), 7_000).unref();
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

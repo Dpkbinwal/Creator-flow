@@ -11,9 +11,10 @@
 //
 // The client is found through the link columns every table already has (client_id, project_id, video_id, run_id…),
 // so a table added later is covered without changes here; the schema lint (NFR-SCL-04) keeps workspace_id everywhere.
-import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { ACTIVE_RUN_STATUSES, type ClientOffboardingView } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
@@ -49,6 +50,7 @@ interface TableInfo { name: string; links: string[]; hasWorkspace: boolean }
 
 @Injectable()
 export class OffboardingService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timer?: NodeJS.Timeout;
   private running = false;
   private tables: TableInfo[] | null = null;
@@ -58,7 +60,7 @@ export class OffboardingService implements OnApplicationBootstrap, OnModuleDestr
 
   onApplicationBootstrap() {
     if (!runsWorker || config.NODE_ENV === 'test') return; // tests call processPending() directly
-    this.timer = setInterval(() => void this.tick(), config.OFFBOARDING_TICK_MS);
+    this.periodic.every('offboarding.tick', config.OFFBOARDING_TICK_MS, () => this.tick());
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

@@ -1,9 +1,10 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import {
   FIRST_RUN_NUDGE_DAYS, NotificationSettingsBody, PAYMENT_REMINDER_DAYS, PAST_DUE_GRACE_DAYS, PLANS, billingSettings, fmtMoney, TRIAL_ENDING_DAYS, type Currency,
   type DigestView, type LifecycleKind, type OnboardingStepView, type OnboardingView, type PlanId,
 } from '@cf/shared';
 import { config, runsWorker, webPublicUrl } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
 import { AuditService } from '../../audit/public';
@@ -36,6 +37,7 @@ interface Recipient { userId: string; email: string; name: string; role: string 
  */
 @Injectable()
 export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timer?: NodeJS.Timeout;
   private running = false;
 
@@ -48,8 +50,8 @@ export class LifecycleService implements OnApplicationBootstrap, OnModuleDestroy
 
   onApplicationBootstrap() {
     if (!runsWorker) return;
-    setTimeout(() => void this.safeTick(), 20_000).unref();
-    this.timer = setInterval(() => void this.safeTick(), config.LIFECYCLE_TICK_MS);
+    this.periodic.every('lifecycle.tick', config.LIFECYCLE_TICK_MS, () => this.safeTick());
+    setTimeout(() => void this.periodic.run('lifecycle.tick'), 20_000).unref();
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

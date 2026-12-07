@@ -3,8 +3,8 @@ import { Queue } from 'bullmq';
 import Redis from 'ioredis';
 import { config } from './config';
 
-/** Queue lanes (docs/06 §6). Later phases add render, publish, analytics, ai-local. */
-export const QUEUES = ['orchestration', 'ai-cloud'] as const;
+/** Queue lanes (docs/06 §6, docs/29 §4.1). `system` carries the periodic singleton jobs (platform/scheduler.ts). */
+export const QUEUES = ['orchestration', 'ai-cloud', 'system'] as const;
 export type QueueName = (typeof QUEUES)[number];
 
 /** BullMQ needs maxRetriesPerRequest: null so blocking commands survive Redis restarts (CH-04). */

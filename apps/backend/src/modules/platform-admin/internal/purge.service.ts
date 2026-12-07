@@ -1,6 +1,7 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { config, runsWorker } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { logger } from '../../../platform/logger';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { AuditService } from '../../audit/public';
@@ -23,6 +24,7 @@ export interface PurgeResult { workspaceId: string; rows: Record<string, number>
  */
 @Injectable()
 export class PurgeService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timer?: NodeJS.Timeout;
   private running = false;
   private order: string[] | null = null;
@@ -36,8 +38,8 @@ export class PurgeService implements OnApplicationBootstrap, OnModuleDestroy {
 
   onApplicationBootstrap() {
     if (!runsWorker || config.NODE_ENV === 'test') return;
-    this.timer = setInterval(() => void this.tick(), config.PURGE_TICK_MS);
-    setTimeout(() => void this.tick(), 60_000).unref?.();
+    this.periodic.every('purge.tick', config.PURGE_TICK_MS, () => this.tick());
+    setTimeout(() => void this.periodic.run('purge.tick'), 60_000).unref?.();
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

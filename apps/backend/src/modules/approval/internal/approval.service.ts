@@ -1,4 +1,4 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Prisma, type Approval, type ReviewComment, type ReviewLink } from '@prisma/client';
 import { createHash, randomBytes } from 'crypto';
 import {
@@ -7,6 +7,7 @@ import {
   type ReviewPortalView, type SendForReviewBody, type SendForReviewResult,
 } from '@cf/shared';
 import { config, runsWorker, webPublicUrl } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
@@ -37,6 +38,7 @@ const LIVE: ApprovalStatus[] = ['pending', 'changes_requested', 'approved'];
 /** Client approval bound to one media version and its SHA-256 (FR-APR-01..06, docs/07 §5.3, docs/11 §3.2). */
 @Injectable()
 export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private handlers: ApprovalDecisionHandler[] = [];
 
   constructor(
@@ -50,7 +52,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
 
   private reminderTimer?: NodeJS.Timeout;
   onApplicationBootstrap() {
-    if (runsWorker) this.reminderTimer = setInterval(() => void this.remind().catch(() => {}), config.APPROVAL_REMINDER_TICK_MS);
+    this.periodic.every('approval.reminders', config.APPROVAL_REMINDER_TICK_MS, () => this.remind());
   }
   onModuleDestroy() { if (this.reminderTimer) clearInterval(this.reminderTimer); }
 

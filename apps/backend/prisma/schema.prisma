@@ -106,6 +106,7 @@ model Session {
 
   @@index([userId])
   @@index([workspaceId])
+  @@index([expiresAt])
   @@map("sessions")
 }
 
@@ -511,6 +512,7 @@ model AuditLog {
   at          DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([workspaceId, at])
+  @@index([at])
   @@map("audit_logs")
 }
 
@@ -573,6 +575,7 @@ model WorkflowRun {
   @@index([workspaceId, status])
   @@index([projectId])
   @@index([videoId])
+  @@index([status, updatedAt])
   @@map("workflow_runs")
 }
 
@@ -602,6 +605,7 @@ model WorkflowStep {
 
   @@unique([runId, node])
   @@index([status, updatedAt])
+  @@index([workspaceId, status])
   @@map("workflow_steps")
 }
 
@@ -661,6 +665,7 @@ model StepEvent {
   at          DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([runId, at])
+  @@index([at])
   @@map("step_events")
 }
 
@@ -689,6 +694,7 @@ model OutboxEvent {
   createdAt DateTime  @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
   sentAt    DateTime? @map("sent_at") @db.Timestamptz(6)
 
+  @@index([sentAt])
   @@map("outbox_events")
 }
 
@@ -984,6 +990,7 @@ model MediaAsset {
 
   @@index([projectId, kind])
   @@index([videoId])
+  @@index([workspaceId, createdAt])
   @@map("media_assets")
 }
 
@@ -1063,6 +1070,7 @@ model MediaVersion {
 
   @@unique([videoId, format, version])
   @@index([projectId])
+  @@index([workspaceId, createdAt])
   @@map("media_versions")
 }
 
@@ -1240,6 +1248,7 @@ model Post {
   @@index([workspaceId, publishAt])
   @@index([status, nextTryAt])
   @@index([videoId])
+  @@index([status, updatedAt])
   @@map("posts")
 }
 
@@ -1286,6 +1295,7 @@ model SimPlatformPost {
   publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
 
   @@index([platform, accountExternalId, tag])
+  @@index([createdAt])
   @@map("sim_platform_posts")
 }
 
@@ -1335,6 +1345,7 @@ model OutboundMessage {
 
   @@index([workspaceId, createdAt])
   @@index([templateKey, createdAt])
+  @@index([createdAt])
   @@map("outbound_messages")
 }
 

@@ -9,8 +9,9 @@
 // - Audit: rows older than 2 years, through the trigger's retention switch (migration 0029); the database itself
 //   refuses to delete anything younger.
 // Runs on worker processes every RETENTION_TICK_MS; tests call runOnce() directly.
-import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { config, renderWorkDir, runsWorker } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { purgeTemp } from '../../../platform/disk';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
@@ -24,6 +25,7 @@ export interface RetentionResult { tempFiles: number; failedAssets: number; expo
 
 @Injectable()
 export class RetentionService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timer?: NodeJS.Timeout;
   private running = false;
   private refCols: { table: string; column: string }[] | null = null;
@@ -32,7 +34,7 @@ export class RetentionService implements OnApplicationBootstrap, OnModuleDestroy
 
   onApplicationBootstrap() {
     if (!runsWorker || config.NODE_ENV === 'test') return;
-    this.timer = setInterval(() => void this.tick(), config.RETENTION_TICK_MS);
+    this.periodic.every('retention.tick', config.RETENTION_TICK_MS, () => this.tick());
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

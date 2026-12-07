@@ -32,6 +32,10 @@ const schema = z.object({
   WORKER_STALLED_MS: z.coerce.number().int().positive().default(30_000),
   ORCH_CONCURRENCY: z.coerce.number().int().positive().default(10),
   AI_CLOUD_CONCURRENCY: z.coerce.number().int().positive().default(5),
+  // docs/29 §4.2: periodic singleton jobs. bullmq = one run per tick across replicas (Job Schedulers on the `system` queue);
+  // local = the old per-process timers (single process only).
+  SCHEDULER: z.enum(['bullmq', 'local']).default('bullmq'),
+  SYSTEM_CONCURRENCY: z.coerce.number().int().positive().default(4),
   RELAY_MS: z.coerce.number().int().positive().default(1_000),
   RECONCILE_MS: z.coerce.number().int().positive().default(60_000),
   RECONCILE_GRACE_MS: z.coerce.number().int().nonnegative().default(10_000),
@@ -181,6 +185,12 @@ const schema = z.object({
   RETENTION_FAILED_DAYS: z.coerce.number().int().min(1).default(30),
   RETENTION_EXPORT_DAYS: z.coerce.number().int().min(1).default(30),
   RETENTION_AUDIT_DAYS: z.coerce.number().int().min(730).default(730), // never shorter than 2 years (the trigger enforces it too)
+  // docs/29 §4.3 pruning of operational tables (ops/internal/prune.service.ts)
+  PRUNE_TICK_MS: z.coerce.number().int().positive().default(3_600_000),
+  PRUNE_OUTBOX_DAYS: z.coerce.number().int().min(1).default(1),
+  PRUNE_STEP_EVENTS_DAYS: z.coerce.number().int().min(30).default(180),
+  PRUNE_MESSAGES_DAYS: z.coerce.number().int().min(30).default(365),
+  PRUNE_SIM_POSTS_DAYS: z.coerce.number().int().min(31).default(60),
   // Admin Panel (ADR-010): TOTP for platform admins (default: required in production, optional elsewhere) and an
   // optional comma-separated IP allowlist for /platform routes.
   PLATFORM_TOTP: z.preprocess(emptyToUndefined, z.enum(['required', 'optional']).optional()),

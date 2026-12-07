@@ -1,10 +1,11 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Prisma, type AnalyticsSnapshot, type Post } from '@prisma/client';
 import {
   ANALYTICS_TRACK_DAYS,
   type AnalyticsKpi, type AnalyticsQuery, type AnalyticsSummary, type MetricTotals, type PostAnalytics, type ProjectAnalytics, type PullResult, type SocialPlatform,
 } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
@@ -34,6 +35,7 @@ const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
  */
 @Injectable()
 export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timer?: NodeJS.Timeout;
   private running = false;
   /** Read cache (60 s). Analytics only change when metrics are pulled, and every pull clears it. */
@@ -58,8 +60,8 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
   onApplicationBootstrap() {
     if (!runsWorker) return;
     // The "nightly" pull: catch up every finished day that has no snapshot yet (also after downtime).
-    setTimeout(() => void this.catchUp(), 5_000).unref();
-    this.timer = setInterval(() => void this.catchUp(), config.ANALYTICS_TICK_MS);
+    this.periodic.every('analytics.catch-up', config.ANALYTICS_TICK_MS, () => this.catchUp());
+    setTimeout(() => void this.periodic.run('analytics.catch-up'), 5_000).unref();
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

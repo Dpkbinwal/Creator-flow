@@ -1,10 +1,11 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import type { Backup, RestoreDrill } from '@prisma/client';
 import { spawn } from 'child_process';
 import { randomBytes } from 'crypto';
 import type { BackupView, RestoreDrillView } from '@cf/shared';
 import { config, runsWorker, s3ForcePathStyle } from '../../../platform/config';
+import { PeriodicJobs } from '../../../platform/scheduler';
 import { decryptBuffer, encryptBuffer, sha256Buf } from '../../../platform/crypto';
 import { AppError } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
@@ -28,6 +29,7 @@ const dbOf = (url: string): Db => {
  */
 @Injectable()
 export class BackupsService implements OnApplicationBootstrap, OnModuleDestroy {
+  @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private readonly s3 = new S3Client({ endpoint: config.S3_ENDPOINT, region: config.S3_REGION, forcePathStyle: s3ForcePathStyle, credentials: { accessKeyId: config.S3_ACCESS_KEY, secretAccessKey: config.S3_SECRET_KEY } });
   private timer?: NodeJS.Timeout;
   private busy: Promise<unknown> | null = null;
@@ -36,7 +38,7 @@ export class BackupsService implements OnApplicationBootstrap, OnModuleDestroy {
 
   onApplicationBootstrap() {
     if (!runsWorker) return;
-    this.timer = setInterval(() => void this.scheduled(), config.BACKUP_TICK_MS);
+    this.periodic.every('backups.scheduled', config.BACKUP_TICK_MS, () => this.scheduled()); // one dump per tick across replicas (B10)
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
 

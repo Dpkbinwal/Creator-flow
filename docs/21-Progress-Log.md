@@ -170,6 +170,21 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 2 batch 4: one scheduler (B10), indexes, pruning, worker shutdown ✅ (docs/29 §4.2–4.5)
+- **One scheduler (`platform/scheduler.ts`, `PeriodicJobs`):**
+  - Eleven singleton loops are now BullMQ Job Schedulers on a new `system` queue. They run once per tick across all worker replicas and show in Bull Board. The loops: analytics catch-up, approval reminders, billing, lifecycle, alert scan, alert delivery, backups, retention, posting schedule, purge, offboarding.
+  - A Redis lease stops a job from overlapping itself.
+  - Every worker upserts the schedulers at boot, so a Redis wipe heals on restart.
+  - `SCHEDULER=local` keeps the old timers for a single process.
+  - Claim loops that are already safe on every replica stay local: the publisher, the style analysers and the outbox relay.
+- **Indexes (migration 0046):** `media_versions` and `media_assets` (workspace, created), `workflow_steps` (workspace, status), runs and posts (status, updated), `audit_logs(at)`, `step_events(at)`, `sessions(expires_at)`, `outbound_messages(created_at)`, `sim_platform_posts(created_at)`, `outbox_events(sent_at)`. Applied to the dev DB.
+- **Pruning (`ops/internal/prune.service.ts`, hourly):**
+  - Retention per table: sent outbox rows after 1 day (except rows whose step or task is still in flight), expired sessions, expired checkout sessions after 7 days, `step_events` after 180 days, `outbound_messages` after 365 days, simulated platform posts after 60 days.
+  - Deletes run in 5k-row batches by ctid.
+  - `ai_usage`, invoices and the audit log are never pruned here.
+- **Worker shutdown:** a `ROLE=worker` process now enables shutdown hooks, so SIGTERM closes BullMQ workers, schedulers and connections cleanly.
+- **Tests:** new `stage2-scheduler.spec.ts`: registration, two replicas giving one run per tick with no overlap, lease, and pruning by retention. **Full backend suite: 560/561.** The one failure was `render.spec` Ken Burns determinism, a flake under load; it passed 26/26 when re-run alone.
+
 ### 2026-12-08 — Stage 1 batch 3 (publishing + analytics): B3, B4, B5, B12, B13 ✅ (docs/29)
 - **B3 real analytics:** the background catch-up now takes **today's** snapshot for real accounts, re-reading it at most every 6 h. Real platforms only report current totals, so no back-fill is invented. One post's failure no longer stops the others, and "Sync now" lists a failing post as skipped instead of erroring. Moving "Sync now" onto a queue is part of Stage 2 (lanes).
 - **B4 Instagram / Threads:** a container reported `PUBLISHED` without the media id is finished with the id found by our tag. If the platform has not listed the post yet, it checks again shortly. It is never finished with a null id and never published a second time.

@@ -6,6 +6,7 @@ import { AlertsService } from './internal/alerts.service';
 import { BackupsService } from './internal/backups.service';
 import { AlertsController, OpsController } from './internal/ops.controller';
 import { OpsService } from './internal/ops.service';
+import { PruneService } from './internal/prune.service';
 import { RetentionService } from './internal/retention.service';
 import { MediaModule } from '../media/public';
 
@@ -13,7 +14,7 @@ import { MediaModule } from '../media/public';
 @Module({
   imports: [AuditModule, NotificationsModule, AiGatewayModule, MediaModule],
   controllers: [AlertsController, OpsController],
-  providers: [AlertsService, BackupsService, OpsService, RetentionService],
-  exports: [AlertsService, BackupsService, OpsService, RetentionService],
+  providers: [AlertsService, BackupsService, OpsService, RetentionService, PruneService],
+  exports: [AlertsService, BackupsService, OpsService, RetentionService, PruneService],
 })
 export class OpsModule {}
