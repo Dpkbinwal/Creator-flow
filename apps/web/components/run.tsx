@@ -27,7 +27,7 @@ export function StatusDot({ status, size = 10 }: { status: StepStatus; size?: nu
 /** What a waiting run is waiting for, in a few words (GATE_REASONS in @cf/shared). */
 export const GATE_LABEL: Record<string, string> = {
   pick_niche: 'Pick a niche', client_approval: 'Waiting for client', changes_requested: 'Changes requested', no_provider: 'Waiting: no AI provider', budget_reached: 'Waiting: budget reached',
-  qc_review: 'QC needs review',
+  qc_review: 'QC needs review', fact_review: 'Fact check needs review',
 };
 
 export function RunStatusBadge({ status, gateReason }: { status: RunStatus; gateReason?: string | null }) {

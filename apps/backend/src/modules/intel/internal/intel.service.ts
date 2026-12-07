@@ -281,6 +281,29 @@ export class IntelService implements OnApplicationBootstrap {
     return !!id;
   }
 
+  // ───────────────────────── retrieval (docs/29 §8.3) ─────────────────────────
+
+  /** True when the client has any searchable passage (then research is grounded and scripts are fact-checked). */
+  async hasCorpus(clientId: string): Promise<boolean> {
+    return !!(await this.prisma.intelChunk.findFirst({ where: { clientId }, select: { id: true } }));
+  }
+
+  /**
+   * The client's best-matching stored passages for a text (full-text rank over chunks of its own fetched items).
+   * These, never raw web text, are what the research and fact-check models see.
+   */
+  async retrieve(clientId: string, text: string, k = 6): Promise<{ chunkId: string; itemId: string; url: string; title: string; text: string; publishedAt: Date | null }[]> {
+    const terms = keywords(text, '', 16).map(normalise).filter((t) => /^[\p{L}\p{N}]+$/u.test(t));
+    if (!terms.length) return [];
+    const since = new Date(Date.now() - INTEL_ITEM_DAYS * DAY);
+    const rows = await this.prisma.$queryRaw<{ chunk_id: string; item_id: string; url: string; title: string; text: string; published_at: Date | null }[]>`
+      SELECT c.id AS chunk_id, c.item_id, i.url, i.title, c.text, i.published_at
+      FROM intel_chunks c JOIN intel_items i ON i.id = c.item_id, to_tsquery('simple', ${terms.join(' | ')}) q
+      WHERE c.client_id = ${clientId}::uuid AND i.fetched_at > ${since} AND c.tsv @@ q
+      ORDER BY ts_rank_cd(c.tsv, q) DESC, c.id LIMIT ${k}`;
+    return rows.map((r) => ({ chunkId: r.chunk_id, itemId: r.item_id, url: r.url, title: r.title, text: r.text, publishedAt: r.published_at }));
+  }
+
   // ───────────────────────── opportunities ─────────────────────────
 
   /** Re-cluster the client's recent items and upsert its opportunities (decided ones keep their status). */

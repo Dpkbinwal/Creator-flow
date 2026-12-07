@@ -12,6 +12,7 @@ import { CAP_SHORT } from '../../../../components/ai';
 import { contentPage } from '../../../../components/content';
 import { SpendBar } from '../../../../components/ai-budget';
 import { ChangesRequestedGate, ClientApprovalGate } from '../../../../components/approval';
+import { FactGate } from '../../../../components/fact-check';
 import { Icon, NODE_ICON, type IconName } from '../../../../components/icons';
 import { CanvasLegend, fmtDuration, PHASES, PipelineCanvas, STEP_ICON_TONE, stepDuration, stepMeta, useElementWidth } from '../../../../components/pipeline-canvas';
 import { AskWhy } from '../../../../components/assistant';
@@ -245,6 +246,7 @@ export default function AutomationStudio() {
           onSkip={() => stepCmd(gate.node, 'skip')}
           onContinue={() => stepCmd(gate.node, 'retry')}
           onRerender={() => stepCmd('edit', 'regenerate')}
+          onRegenerate={() => stepCmd(gate.node, 'regenerate')}
         />
       )}
 
@@ -631,8 +633,8 @@ function RunLog({ events, steps, selected, onPick, tall }: { events: RunEvent[];
   );
 }
 
-function GateCard({ step, run, isAdmin, busy, onDone, onSkip, onContinue, onRerender }: {
-  step: RunStep; run: Run; isAdmin: boolean; busy: boolean; onDone: (r: Run) => void; onSkip: () => void; onContinue: () => void; onRerender: () => void;
+function GateCard({ step, run, isAdmin, busy, onDone, onSkip, onContinue, onRerender, onRegenerate }: {
+  step: RunStep; run: Run; isAdmin: boolean; busy: boolean; onDone: (r: Run) => void; onSkip: () => void; onContinue: () => void; onRerender: () => void; onRegenerate: () => void;
 }) {
   const runId = run.id;
   const [pick, setPick] = useState<number | null>(null);
@@ -649,6 +651,7 @@ function GateCard({ step, run, isAdmin, busy, onDone, onSkip, onContinue, onRere
 
   // AI gateway gates (docs/07 §7.2, FR-BUD-02) can hold any AI step, including the niche step, so they are checked first.
   if (step.gateReason === 'no_provider') return <NoProviderGate step={step} busy={busy} onContinue={onContinue} onSkip={onSkip} />;
+  if (step.gateReason === 'fact_review') return <FactGate step={step} run={run} busy={busy} onDone={onDone} onRegenerate={onRegenerate} />;
   if (step.gateReason === 'qc_review') return <QcGate step={step} run={run} busy={busy} onDone={onDone} onRerun={onContinue} />;
   if (step.gateReason === 'budget_reached') return <BudgetGate step={step} run={run} isAdmin={isAdmin} busy={busy} onContinue={onContinue} onSkip={onSkip} />;
   if (step.gateReason === 'changes_requested') return <ChangesRequestedGate step={step} run={run} busy={busy} onRerender={onRerender} />;

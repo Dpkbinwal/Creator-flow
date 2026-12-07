@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { ApprovalGateBody, NicheGateBody, QcOverrideBody, RunCommandBody, StartRunBody, StepCommandBody, NODE_IDS, resolveEnabledNodes } from '@cf/shared';
+import { ApprovalGateBody, FactReviewBody, NicheGateBody, QcOverrideBody, RunCommandBody, StartRunBody, StepCommandBody, NODE_IDS, resolveEnabledNodes } from '@cf/shared';
 import { internalApprovalAllowed } from '../../../platform/config';
 import { Errors } from '../../../platform/errors';
 import { parse } from '../../../platform/http';
@@ -97,6 +97,13 @@ export class RunsController {
   @Post('runs/:id/gates/niche')
   niche(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.runs.pickNiche(a, id, parse(NicheGateBody, body).nicheIndex);
+  }
+
+  /** docs/29 §8.3: continue past the fact_review gate with a reason; every open contradicted claim is marked overridden (audited). */
+  @Post('runs/:id/gates/facts')
+  @HttpCode(200)
+  facts(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.runs.overrideFacts(a, id, parse(FactReviewBody, body).reason);
   }
 
   /** FR-QC-02: override a failing QC report with a reason (editors and admins; audited). Continues a run waiting at QC review. */

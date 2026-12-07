@@ -64,6 +64,7 @@ export function stepMeta(s: RunStep) {
     if (s.gateReason === 'no_provider') return 'No AI provider available';
     if (s.gateReason === 'budget_reached') return 'Budget reached';
     if (s.gateReason === 'qc_review') return 'Quality check needs review';
+    if (s.gateReason === 'fact_review') return 'A source contradicts the script';
     if (s.gateReason === 'changes_requested') return 'Client asked for changes';
     return s.node === 'niche' ? 'Pick a niche to continue' : 'Waiting for the client';
   }

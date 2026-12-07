@@ -23,7 +23,7 @@ export const Idea = z.object({
   format: z.enum(IDEA_FORMATS),
   whyNow: z.string().trim().min(3).max(200),
   score: z.number().int().min(0).max(100),
-  source: z.object({ kind: z.enum(['youtube', 'google_trends', 'none']), label: z.string().max(160), url: z.string().url().nullable() }),
+  source: z.object({ kind: z.enum(['youtube', 'google_trends', 'source', 'none']), label: z.string().max(160), url: z.string().url().nullable() }), // source = the client's own intel sources (docs/29 §8.3)
 });
 export const IdeaSet = z.object({ ideas: z.array(Idea).length(10) });
 export type Idea = z.infer<typeof Idea>;
@@ -145,6 +145,8 @@ export interface ScriptView extends ScriptBody {
   id: string; version: number; language: string; source: 'generated' | 'edited' | 'restored'; basedOnVersion: number | null;
   estDurationMs: number; targetMs: number; withinTarget: boolean; hookMs: number; bannedFound: string[];
   providerId: string | null; promptVersion: string | null; createdAt: string; createdBy: string | null;
+  /** docs/29 §8.3: the fact check of this version (generated versions of clients with sources). */
+  factCheck?: FactCheckView | null;
 }
 export interface ScriptVersionSummary { id: string; version: number; language: string; source: ScriptView['source']; estDurationMs: number; createdAt: string; createdBy: string | null }
 export interface ScriptsView { current: ScriptView | null; versions: ScriptVersionSummary[] }
@@ -203,3 +205,26 @@ export const VoicePreviewBody = z
 export const ProjectVoiceBody = z
   .object({ voice: z.string().refine((v) => VOICES.some((x) => x.id === v), 'Unknown voice'), speed: z.number().min(0.5).max(2) })
   .strict();
+
+// ───────────────────────── fact check (docs/29 §8.3) ─────────────────────────
+
+export const CLAIM_VERDICTS = ['supported', 'contradicted', 'unsupported'] as const;
+export type ClaimVerdict = (typeof CLAIM_VERDICTS)[number];
+/** What the fact-check model returns; every quote is re-checked against the stored passage before it is kept. */
+export const FactCheckBody = z.object({
+  claims: z.array(z.object({
+    sentence: z.number().int().min(1).max(200),
+    text: z.string().trim().min(3).max(300),
+    verdict: z.enum(CLAIM_VERDICTS),
+    evidence: z.array(z.object({ ref: z.number().int().min(1).max(50), quote: z.string().trim().min(3).max(400), stance: z.enum(['supports', 'contradicts']) })).max(3),
+  })).max(20),
+});
+export type FactCheckBody = z.infer<typeof FactCheckBody>;
+export interface ClaimView {
+  id: string; seq: number; text: string; verdict: ClaimVerdict;
+  evidence: { url: string; title: string; quote: string; stance: 'supports' | 'contradicts' }[];
+  overriddenAt: string | null; overrideReason: string | null;
+}
+/** scriptVersion: the version that was checked (an edited version shows the check of the version it came from). */
+export interface FactCheckView { scriptVersion: number; claims: ClaimView[]; supported: number; contradicted: number; unsupported: number; droppedQuotes: number }
+export const FactReviewBody = z.object({ reason: z.string().trim().min(5).max(500) }).strict();

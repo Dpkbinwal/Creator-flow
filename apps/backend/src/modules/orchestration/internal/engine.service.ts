@@ -15,6 +15,7 @@ const GATE_MESSAGE: Record<string, string> = {
   no_provider: 'Waiting: no AI provider is available for this step',
   budget_reached: 'Waiting: the AI budget is reached',
   qc_review: 'Waiting: quality control found a problem — override with a reason, or fix and re-render',
+  fact_review: 'Waiting: the fact check found a statement the client’s sources contradict — fix the script, or continue with a reason',
 };
 
 export type Tx = Prisma.TransactionClient;
@@ -200,7 +201,8 @@ export class EngineService {
         if (result.persist) await result.persist(tx); // domain rows (scripts, scenes, …), same transaction
       }
       const out = await tx.stepOutput.findUniqueOrThrow({ where: { inputHash } });
-      const gate = nodeDef(step.node)?.gate;
+      // A node's own gate (niche, approval), or one the result asks for (docs/29 §8.3: fact_review), also on a replay.
+      const gate = nodeDef(step.node)?.gate ?? result?.gate ?? ((out.data as { gate?: string } | null)?.gate === 'fact_review' ? 'fact_review' : undefined);
       const r = await tx.workflowStep.updateMany({
         where: { id: step.id, jobId, status: 'running' },
         data: gate

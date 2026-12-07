@@ -43,6 +43,8 @@ export interface NodeResult extends UsageCall {
   calls?: UsageCall[];
   /** Domain rows to write in the same transaction as the step output (idempotent: keyed by the input hash). */
   persist?: (tx: Prisma.TransactionClient) => Promise<void>;
+  /** docs/29 §8.3: stop at this gate after saving the output (the script step when the fact check finds a contradiction). */
+  gate?: 'fact_review';
 }
 
 /** Who/what a provider call is for (billing, budget scope, run log). */

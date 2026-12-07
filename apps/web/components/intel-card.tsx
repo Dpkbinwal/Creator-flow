@@ -43,7 +43,7 @@ export function IntelCard({ clientId, onUse }: { clientId: string; onUse: (o: Op
   const list = sources.data ?? [];
 
   return (
-    <Card className="overflow-hidden" data-testid="intel">
+    <Card id="intel" className="overflow-hidden scroll-mt-6" data-testid="intel">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
         <div className="min-w-0">
           <h2 className="flex items-center gap-2 font-semibold tracking-tight"><Icon name="compass" className="h-4 w-4 text-accent" />Ideas from sources</h2>

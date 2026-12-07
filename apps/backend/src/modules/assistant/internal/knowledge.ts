@@ -55,6 +55,7 @@ export const GATE_HELP: Record<GateReason, { meaning: string; next: string; admi
   no_provider: { meaning: 'no AI provider is available for this step (missing key, all providers paused or over quota)', next: 'Add or fix a key in AI Model Settings ("Add key", then "Test"), then click "Continue" on the run.' },
   budget_reached: { meaning: 'an AI budget cap was reached, so CreatorFlow paused before spending more', next: 'An admin raises the cap in AI Model Settings → "Budget & spend", then click "Continue" on the run.' },
   qc_review: { meaning: 'quality control flagged the video for a human check', next: 'Open the run and use "Re-run checks", fix it in Video Studio, or give a reason and "Override and continue".' },
+  fact_review: { meaning: 'the fact check found a statement in the script that the client\'s own sources contradict', next: 'Open the run to see the statement and the source quote. Regenerate or edit the script, or give a reason and "Continue anyway".' },
 };
 
 const words = (s: string) => s.toLowerCase().match(/[a-z0-9]+/g) ?? [];

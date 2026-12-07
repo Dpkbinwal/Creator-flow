@@ -13,6 +13,7 @@ import { Icon } from '../../../../../../components/icons';
 import { bannedIn, bannedRegex, CompareDialog, Counter, HighlightArea, type CompareSide, type ScriptDraft } from '../../../../../../components/script';
 import { Badge, Button, Card, ErrorBanner, Input, PageHeader, Select } from '../../../../../../components/ui';
 import { api, ApiError, type BrandKit, type ScriptView } from '../../../../../../lib/api';
+import { FactCheckPanel } from '../../../../../../components/fact-check';
 import {
   ck, countWords, fmtClock, fmtSec, fmtWhen, scriptLangOf, useProject, useRunFor, useScripts, useSimulation, useUnsavedGuard, type ScriptLang,
 } from '../../../../../../lib/content';
@@ -294,6 +295,8 @@ export default function ScriptStudio() {
             </ul>
             <p className="text-xs text-fg-3">Length is estimated at {languageDef(lang).wordsPerSecond} words per second. The voice step measures the real length.</p>
           </Card>
+
+          <FactCheckPanel fc={current.factCheck} version={current.version} clientHref={project.data?.data.clientId ? `/clients/${project.data.data.clientId}#intel` : undefined} />
 
           <Card>
             <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">

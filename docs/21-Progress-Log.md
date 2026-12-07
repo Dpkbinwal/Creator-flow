@@ -170,6 +170,38 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 5 batch 18: content intelligence, part 2: grounding and fact check (docs/29 §8.3) ✅
+- **Migration `0062_fact_check`:** `claims` (per script: sentence number, claim text, verdict supported / contradicted / unsupported, override by / reason / time) and `claim_evidence` (the source passage it was checked against: chunk, URL, title, the exact quote, stance supports / contradicts).
+- **Research is grounded:** the client's own stored passages (best full-text matches for the niche, topic and brief) go to the research model first, as `source` signals, ahead of YouTube and Google Trends. The model never sees raw web text, only stored chunks.
+- **Citation check:** a research idea may only cite a URL it was given. A YouTube or Google Trends search page counts only when that kind of signal was given. Anything else is renamed "Unverified: …", its link is removed, and the step notes how many were dropped. The output records `groundedOn` and `droppedCitations`.
+- **Fact check on every script** (only when the client has sources, so there is no cost or noise otherwise). New prompt `factcheck@1`:
+  - the narration is split into numbered sentences;
+  - the best-matching passages (up to 8) are sent inside the untrusted-data fence;
+  - the model marks each checkable claim (numbers, dates, findings, rankings; not advice or opinions) as supported, contradicted or unsupported, quoting the passage word for word.
+  - **Every quote is verified** against the passage it names (`quoteMatches`). A quote that is not there is dropped, and a verdict left without a quote becomes "unsupported".
+  - Unsupported and contradicted claims add warnings to the step.
+- **New gate `fact_review` (docs/29 decision D4, the recommended option):**
+  - a contradicted claim holds the run at the script step, so nothing more is spent on a wrong fact;
+  - `FACT_CHECK_BLOCK=false` turns this into a warning only;
+  - steps can now return a gate in their result (`NodeResult.gate`), not only providers and QC;
+  - **Ways out:** regenerate or edit the script, or `POST /runs/:id/gates/facts {reason}` (5–500 characters). The override marks the open contradicted claims as overridden by that person, is audited (`facts.override`), and continues the run. Another workspace gets 404; a run that is not waiting gets 409.
+  - The assistant's gate help explains it.
+- **Script view:** `current.factCheck` is the newest checked version's claims with their quotes and counts.
+- **Web:**
+  - **Run page:** a "Fact check needs review" card lists only the contradicted claims, each with the source quote and a link (`rel=noopener`). It has Regenerate script, Edit script, and a "Continue anyway" reason box that stays disabled until a reason is typed.
+  - **Script page:** a Fact check panel shows a supported / no source / contradicted bar, contradicted claims first and supported ones folded, with override notes. A client without sources gets an "Add sources" link to the client page's Ideas card.
+  - Run badges, run lists and the pipeline canvas say "Fact check needs review" / "A source contradicts the script". The research page labels grounded ideas "Your sources".
+- **Tests:**
+  - `test/stage5-factcheck.spec.ts` 5/5:
+    - sentence split;
+    - the simulator's supported, contradicted and unsupported verdicts;
+    - quote verification;
+    - the citation check;
+    - a real run against a local feed. A script regenerated with "40%" against a report saying "25%" stops at `fact_review`; the gate shows the quote; a too-short reason is refused; the override continues the run and is audited; a second override gets 409; another workspace gets 404;
+    - a client without sources is not checked.
+  - Regressions all pass, 57/57: phase4, stage4-mcp, stage5-intel, stage5-learning, g2-trends, assistant.
+  - Browser check `e2e/facts.mjs` 7/7 (mocked gate on a real run, reason required, panel, dark theme, 390 px).
+
 ### 2026-12-08 — Stage 5 batch 17: content intelligence, part 1 (docs/29 §8) ✅
 - **Migration `0061_intel`:**
   - `intel_sources` (RSS/Atom feed or web page per client, fetch interval, ETag / Last-Modified, failure count, lease);

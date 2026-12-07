@@ -13,7 +13,7 @@ import { api, type IdeasView, type IdeaView } from '../../../../../../lib/api';
 import { ck, fmtWhen, scriptLangOf, useIdeas, useProject, useRunFor, useScripts, useSimulation } from '../../../../../../lib/content';
 import { useScope } from '../../../../../../lib/video-scope';
 
-const SOURCE_LABEL = { youtube: 'YouTube search', google_trends: 'Google Trends', none: 'No trend source' } as const;
+const SOURCE_LABEL = { source: 'Your sources', youtube: 'YouTube search', google_trends: 'Google Trends', none: 'No trend source' } as const;
 const SORTS = [{ id: 'rank', label: 'Rank' }, { id: 'score', label: 'Score' }] as const;
 
 export default function ContentResearch() {
@@ -134,7 +134,7 @@ export default function ContentResearch() {
           <Card className="p-4">
             <h2 className="text-sm font-medium text-fg-2">Trend sources</h2>
             <ul className="mt-2 space-y-1.5 text-sm">
-              {(['youtube', 'google_trends', 'none'] as const).map((k) => {
+              {(['source', 'youtube', 'google_trends', 'none'] as const).map((k) => {
                 const n = v.items.filter((x) => x.source.kind === k).length;
                 return n ? <li key={k} className="flex justify-between gap-3"><span className="text-fg-2">{SOURCE_LABEL[k]}</span><span className="font-mono text-fg-3">{n}</span></li> : null;
               })}

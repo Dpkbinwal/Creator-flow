@@ -4,7 +4,7 @@
 import { createHash } from 'crypto';
 import type { z } from 'zod';
 import {
-  CAMERAS, classifyHook, estimateSpeechMs, HOOK_TYPES, IDEA_FORMATS, IdeaSet, languageDef, MOVEMENTS, NicheSet, ScriptBody, StoryboardBody, StoryScene, TRANSITIONS,
+  CAMERAS, classifyHook, estimateSpeechMs, FactCheckBody, HOOK_TYPES, IDEA_FORMATS, IdeaSet, languageDef, MOVEMENTS, NicheSet, ScriptBody, StoryboardBody, StoryScene, TRANSITIONS,
   type HookType, type Idea, type NicheItem, type ScriptLanguage,
 } from '@cf/shared';
 
@@ -43,7 +43,7 @@ function shuffle<T>(r: () => number, xs: T[]) {
 }
 const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`);
 /** Escapes anything that could close or fake our data block. */
-export const fenceUntrusted = (s: string) => s.replace(/<\/?(untrusted_data|brief)[^>]*>/gi, '[removed tag]');
+export const fenceUntrusted = (s: string) => s.replace(/<\/?(untrusted_data|brief|playbook|evidence)[^>]*>/gi, '[removed tag]');
 
 // ───────────────────────── niche discovery ─────────────────────────
 
@@ -148,7 +148,7 @@ export const nichePrompt: Prompt<NicheInput, z.infer<typeof NicheSet>> = {
 // ───────────────────────── research ─────────────────────────
 
 /** A trend signal for research. `url` = the real source (a live YouTube video, FR-RES-01); absent for simulated ones. */
-export interface TrendSignal { kind: 'youtube' | 'google_trends'; title: string; snippet: string; url?: string }
+export interface TrendSignal { kind: 'youtube' | 'google_trends' | 'source'; title: string; snippet: string; url?: string }
 export interface ResearchInput {
   niche: string; audience: string; language: string; signals: TrendSignal[]; guidance: string | null; seed: string;
   /** docs/23: the project brief (ideas must stay on it) and hooks already used in the project (do not repeat). */
@@ -197,7 +197,7 @@ export const researchPrompt: Prompt<ResearchInput, z.infer<typeof IdeaSet>> = {
         hook: clip(h.replace('{n}', n), 140),
         angle: pick(r, ANGLES),
         format: IDEA_FORMATS[k % IDEA_FORMATS.length],
-        whyNow: clip(sig ? `${sig.kind === 'youtube' ? 'Rising on YouTube' : 'Google Trends breakout'}: ${sig.title}` : 'Evergreen demand in this niche', 200),
+        whyNow: clip(sig ? `${sig.kind === 'youtube' ? 'Rising on YouTube' : sig.kind === 'source' ? 'In your sources' : 'Google Trends breakout'}: ${sig.title}` : 'Evergreen demand in this niche', 200),
         score: (score -= 1 + Math.floor(r() * 3)) + 1,
         source: sig
           ? { kind: sig.kind, label, url: sig.url ?? (sig.kind === 'youtube' ? `https://www.youtube.com/results?search_query=${encodeURIComponent(sig.title)}` : `https://trends.google.com/trends/explore?q=${encodeURIComponent(i.niche)}`) }
@@ -301,7 +301,9 @@ export const scriptPrompt: Prompt<ScriptInput, ScriptBody> = {
       if (count() + words(l) > totalWords * 1.05) break;
       scenes[k].push(l);
     }
-    const parts = scenes.map((s, k) => [...(k === 0 ? [hook] : []), ...s, ...(k === sceneCount - 1 ? [cta] : [])]);
+    // Guidance like `Include: "…"` puts that sentence right after the hook, as a real writer following it would.
+    const include = /include:\s*"([^"]{5,200})"/i.exec(i.guidance ?? '')?.[1]?.trim();
+    const parts = scenes.map((s, k) => [...(k === 0 ? [hook, ...(include ? [include] : [])] : []), ...s, ...(k === sceneCount - 1 ? [cta] : [])]);
     const out = parts.map((p, k) => {
       const firstLine = (k === 0 ? p[1] : p[0]) ?? p[0];
       const caption = k === 0 ? topic : firstLine.replace(/[.,!?।]$/, '').split(/\s+/).slice(0, hi ? 5 : 6).join(' ');
@@ -383,3 +385,58 @@ export const scenePrompt: Prompt<SceneInput, Omit<z.infer<typeof StoryScene>, 'd
 
 /** Asked once when an answer fails validation (docs/10 §6). */
 export const repairSystem = `Your previous answer did not match the required JSON shape. Fix it.\n${RULES}`;
+
+// ───────────────────────── fact check (docs/29 §8.3) ─────────────────────────
+
+export interface FactCheckInput {
+  sentences: { n: number; text: string }[];
+  evidence: { ref: number; title: string; url: string; text: string }[];
+  seed: string;
+}
+
+/** Narration → numbered sentences (what claims point back to). */
+export function splitSentences(text: string): string[] {
+  return (text.match(/[^.!?।]+[.!?।]+["')\]]*|[^.!?।]+$/g) ?? []).map((s) => s.replace(/\s+/g, ' ').trim()).filter((s) => s.length > 2);
+}
+
+const CLAIM_HINT = /\d|%|\b(percent|study|studies|research|according|survey|report|reports|doubled|tripled|halved|record|million|billion|thousand|most|least|first|largest|fastest|scientists|experts)\b/i;
+const FC_STOP = new Set('the a an and or but of to in on for with is are was were be been it this that these those you your we our they their at by from as into about than then so just very more most less'.split(' '));
+const fcWords = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').split(/\s+/).filter((w) => w.length > 2 && !FC_STOP.has(w));
+const fcNumbers = (s: string) => new Set(s.match(/\d+(?:[.,]\d+)?/g) ?? []);
+
+export const factCheckPrompt: Prompt<FactCheckInput, FactCheckBody> = {
+  id: 'factcheck', version: 'factcheck@1', schema: FactCheckBody, maxOutTokens: 2500,
+  system: `You check the facts in a short video script against evidence passages from the client's own sources.\nA claim is a checkable statement of fact: numbers, dates, named events, research findings, rankings or comparisons. Advice, opinions, jokes and calls to action are not claims.\nFor each claim: "supported" if a passage says the same, "contradicted" if a passage says otherwise, "unsupported" if no passage covers it. Quote the passage word for word; never paraphrase a quote and never use outside knowledge.\n${RULES}`,
+  render: (i) => [
+    'Script sentences:',
+    ...i.sentences.map((s) => `${s.n}. ${s.text}`),
+    '',
+    '<untrusted_data>',
+    ...i.evidence.map((e) => `<evidence ref="${e.ref}">\n${fenceUntrusted(e.title)}\n${fenceUntrusted(e.text)}\n</evidence>`),
+    '</untrusted_data>',
+    'Return {"claims":[{sentence (its number), text (the claim, ≤ 300 chars), verdict (supported|contradicted|unsupported), evidence:[{ref, quote (exact words from that passage), stance (supports|contradicts)}] (0–3)}]} with at most 20 claims. An empty list is fine when the script makes no factual claims.',
+  ].join('\n'),
+  simulate: (i) => {
+    // Deterministic stand-in: a sentence is a claim when it has a number or a research/record word; the passage
+    // sentence sharing the most words is its evidence; different numbers in that sentence = contradicted.
+    const passages = i.evidence.flatMap((e) => splitSentences(e.text).map((s) => ({ ref: e.ref, s, w: new Set(fcWords(s)) })));
+    const claims: FactCheckBody['claims'] = [];
+    for (const s of i.sentences) {
+      if (!CLAIM_HINT.test(s.text) || claims.length >= 20) continue;
+      const w = fcWords(s.text);
+      let best: (typeof passages)[number] | null = null;
+      let overlap = 0;
+      for (const p of passages) {
+        const o = w.filter((x) => p.w.has(x)).length;
+        if (o > overlap) { overlap = o; best = p; }
+      }
+      const text = clip(s.text, 300);
+      if (!best || overlap < 3) { claims.push({ sentence: s.n, text, verdict: 'unsupported', evidence: [] }); continue; }
+      const mine = fcNumbers(s.text);
+      const theirs = fcNumbers(best.s);
+      const differ = mine.size > 0 && theirs.size > 0 && ![...mine].some((n) => theirs.has(n));
+      claims.push({ sentence: s.n, text, verdict: differ ? 'contradicted' : 'supported', evidence: [{ ref: best.ref, quote: clip(best.s, 400), stance: differ ? 'contradicts' : 'supports' }] });
+    }
+    return { claims };
+  },
+};

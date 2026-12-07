@@ -37,6 +37,7 @@ export function runNeed(r: RunSummary): { label: string; tone: 'warn' | 'bad' | 
     case 'pick_niche': return { label: 'Pick a niche to continue', tone: 'warn', icon: 'compass', yours: true };
     case 'changes_requested': return { label: 'Client asked for changes', tone: 'warn', icon: 'message', yours: true };
     case 'qc_review': return { label: 'Quality check needs review', tone: 'bad', icon: 'shield', yours: true };
+    case 'fact_review': return { label: 'Fact check needs review', tone: 'bad', icon: 'shield', yours: true };
     case 'no_provider': return { label: 'No AI provider available', tone: 'bad', icon: 'cpu', yours: true };
     case 'budget_reached': return { label: 'Budget reached', tone: 'bad', icon: 'wallet', yours: true };
     case 'client_approval': return { label: 'Waiting for the client', tone: 'info', icon: 'clock', yours: false };

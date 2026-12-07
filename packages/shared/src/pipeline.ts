@@ -28,7 +28,7 @@ export type StepLane = (typeof STEP_LANES)[number];
 export const laneOf = (id: string): StepLane => (NODES.find((n) => n.id === id) as { lane?: StepLane } | undefined)?.lane ?? 'orchestration';
 
 /** Why a run is waiting. no_provider / budget_reached come from the AI gateway (docs/07 §7.2, FR-BUD-02). */
-export const GATE_REASONS = ['pick_niche', 'client_approval', 'changes_requested', 'no_provider', 'budget_reached', 'qc_review'] as const;
+export const GATE_REASONS = ['pick_niche', 'client_approval', 'changes_requested', 'no_provider', 'budget_reached', 'qc_review', 'fact_review'] as const;
 export type GateReason = (typeof GATE_REASONS)[number];
 export const NODE_IDS = NODES.map((n) => n.id) as [NodeId, ...NodeId[]];
 export const nodeDef = (id: string) => NODES.find((n) => n.id === id) as { id: NodeId; label: string; gate?: string; fanOut?: boolean; lane?: StepLane } | undefined;

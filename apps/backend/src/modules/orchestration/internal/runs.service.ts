@@ -282,13 +282,13 @@ export class RunsService implements OnModuleInit {
     return r;
   }
 
-  async resolveGate(a: AuthContext, runId: string, node: 'niche' | 'approval' | 'qc', selection: Record<string, unknown>, message: string) {
+  async resolveGate(a: AuthContext, runId: string, node: 'niche' | 'approval' | 'qc' | 'script', selection: Record<string, unknown>, message: string) {
     await this.findRun(a, runId);
     await this.resolveGateAs({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, ip: a.ip }, runId, node, selection, message);
     return this.get(a, runId);
   }
 
-  private async resolveGateAs(a: { workspaceId: string; actorKind: 'user' | 'client'; actorId: string | null; ip: string | null }, runId: string, node: 'niche' | 'approval' | 'qc', selection: Record<string, unknown>, message: string) {
+  private async resolveGateAs(a: { workspaceId: string; actorKind: 'user' | 'client'; actorId: string | null; ip: string | null }, runId: string, node: 'niche' | 'approval' | 'qc' | 'script', selection: Record<string, unknown>, message: string) {
     await this.engine.tx(runId, a.workspaceId, async (tx, emit) => {
       const status = await this.engine.lockRun(tx, runId);
       if (status !== 'waiting' && status !== 'running') throw conflict('INVALID_TRANSITION', `The run is ${status}.`);
@@ -325,6 +325,23 @@ export class RunsService implements OnModuleInit {
       if (qcStep) return this.resolveGate(a, v.runId, 'qc', { override: true, mediaVersionId: v.id, reason }, `QC overridden: ${reason}`);
     }
     return v.runId ? this.get(a, v.runId) : null;
+  }
+
+  /**
+   * docs/29 §8.3: the script step is held at fact_review because the client's sources contradict a statement. A person
+   * continues anyway with a reason: the open contradicted claims of the run's newest script are marked overridden
+   * (who, when, why) and the run moves on. Fixing the script instead means regenerating the step or editing it first.
+   */
+  async overrideFacts(a: AuthContext, runId: string, reason: string) {
+    const run = await this.prisma.workflowRun.findFirst({ where: { id: runId, workspaceId: a.workspaceId }, select: { id: true, videoId: true } });
+    if (!run) throw Errors.notFound('Run');
+    const step = await this.prisma.workflowStep.findFirst({ where: { runId, node: 'script', status: 'waiting_gate', gateReason: 'fact_review' } });
+    if (!step) throw conflict('INVALID_TRANSITION', 'The script is not waiting for a fact review.');
+    const script = await this.prisma.script.findFirst({ where: { runId, videoId: run.videoId }, orderBy: { version: 'desc' }, select: { id: true, version: true } });
+    const open = script ? await this.prisma.claim.findMany({ where: { scriptId: script.id, verdict: 'contradicted', overriddenAt: null }, select: { id: true, text: true } }) : [];
+    if (open.length) await this.prisma.claim.updateMany({ where: { id: { in: open.map((c) => c.id) } }, data: { overriddenBy: a.userId, overrideReason: reason, overriddenAt: new Date() } });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'facts.override', targetType: 'script', targetId: script?.id ?? runId, after: { reason, claims: open.map((c) => c.text) }, ip: a.ip });
+    return this.resolveGate(a, runId, 'script', { override: true, scriptId: script?.id ?? null, reason, claims: open.length }, `Fact check overridden: ${reason}`);
   }
 
   async pickNiche(a: AuthContext, runId: string, nicheIndex: number) {

@@ -59,6 +59,7 @@ const schema = z.object({
   WEBHOOK_TICK_MS: z.coerce.number().int().positive().default(2000),
   WEBHOOK_ALLOW_PRIVATE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
   INTEL_ALLOW_PRIVATE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()), // docs/29 §8: tests / on-prem only; sources must be public otherwise
+  FACT_CHECK_BLOCK: z.enum(['true', 'false']).default('true'), // docs/29 D4: contradicted claims hold the run at fact_review (false = warn only)
   INTEL_TICK_MS: z.coerce.number().int().positive().default(300_000), // how often workers look for due sources
   METRICS_TOKEN: z.string().min(16).optional(),
   // docs/29 §4.1: comma list of queues this worker serves (orchestration, render, ai-cloud, system). Empty = all.

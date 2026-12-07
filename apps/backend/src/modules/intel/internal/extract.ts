@@ -190,3 +190,10 @@ export function robotsAllows(robots: string, path: string, agent = 'creatorflowb
   }
   return best ? best.allow : true;
 }
+
+/** Quote check (docs/29 §8.3): the quote must appear in the passage, ignoring case, spacing, quote marks and dashes. */
+export function quoteMatches(quote: string, passage: string): boolean {
+  const f = (s: string) => s.toLowerCase().normalize('NFKC').replace(/[‘’`´]/g, "'").replace(/[“”«»]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...').replace(/\s+/g, ' ').trim();
+  const q = f(quote).replace(/^["']+|["']+$/g, '').replace(/(\.\.\.|[.,;:!?])+$/, '').trim();
+  return q.length >= 12 && f(passage).includes(q);
+}

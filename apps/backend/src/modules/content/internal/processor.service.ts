@@ -1,14 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
+import { BadOutputError, CLAIM_VERDICTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
+import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
 import { AiGateway, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { IntelService, quoteMatches } from '../../intel/public';
 import { LearningService } from '../../learning/public';
 import { MediaService } from '../../media/public';
 import { graphicScenes, lookRef, storyboardLookLines, storyboardStyle, StyleLookService } from '../../style/public';
-import { fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, storyboardPrompt, type Prompt } from './prompts';
+import { factCheckPrompt, fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, splitSentences, storyboardPrompt, type Prompt, type TrendSignal } from './prompts';
 import { trendSignalsFor } from './trends';
 
 export const CONTENT_NODES: NodeId[] = ['niche', 'research', 'script', 'story', 'voice'];
@@ -39,6 +41,7 @@ export class ContentProcessor {
     private readonly media: MediaService,
     private readonly looks: StyleLookService,
     private readonly learning: LearningService,
+    private readonly intel: IntelService,
   ) {}
 
   handles(node: string) {
@@ -150,13 +153,22 @@ export class ContentProcessor {
     // docs/23: ideas stay on the project brief and do not repeat hooks the project already has.
     const used = await this.prisma.contentIdea.findMany({ where: { projectId: ctx.project.id }, orderBy: { createdAt: 'desc' }, take: 200, select: { hook: true } });
     const seen = new Set(used.map((u) => normHook(u.hook)));
+    // docs/29 §8.3: the client's own stored passages come first, then live trend signals; the model never sees raw web text.
+    const corpus = await this.intel.retrieve(ctx.project.clientId, [niche, ctx.project.topic, ctx.project.brief?.slice(0, 400)].filter(Boolean).join(' '), 5).catch(() => []);
+    const signals: TrendSignal[] = [
+      ...corpus.map((c) => ({ kind: 'source' as const, title: c.title.slice(0, 160), snippet: c.text.replace(/\s+/g, ' ').slice(0, 300), url: c.url })),
+      ...(await trendSignalsFor(niche, ctx.project.language, signal)),
+    ];
     const { value, calls } = await this.structured(ctx, researchPrompt, {
-      niche, audience: picked?.audience ?? 'general audience', language: ctx.project.language, signals: await trendSignalsFor(niche, ctx.project.language, signal), guidance: ctx.guidance, seed: ctx.sourceKey,
+      niche, audience: picked?.audience ?? 'general audience', language: ctx.project.language, signals, guidance: ctx.guidance, seed: ctx.sourceKey,
       brief: ctx.project.brief, avoid: [...new Set(used.map((u) => u.hook))].slice(0, 40),
     }, signal);
+    const checked = checkCitations(value.ideas, signals);
+    value.ideas = checked.ideas;
+    if (checked.dropped) calls[0] = { ...calls[0], notes: [...calls[0].notes, `Research: ${checked.dropped} idea citation${checked.dropped === 1 ? '' : 's'} did not match a source it was given and ${checked.dropped === 1 ? 'was' : 'were'} removed`] };
     const fresh = value.ideas.filter((x) => !seen.has(normHook(x.hook)));
     const ranked = [...(fresh.length ? fresh : value.ideas)].sort((a, b) => b.score - a.score);
-    return this.result({ ideas: ranked, niche, promptVersion: researchPrompt.version }, calls, async (tx) => {
+    return this.result({ ideas: ranked, niche, promptVersion: researchPrompt.version, groundedOn: corpus.length, droppedCitations: checked.dropped }, calls, async (tx) => {
       if (await tx.contentIdea.findFirst({ where: { sourceKey: ctx.sourceKey }, select: { id: true } })) return;
       // The set goes to the project's idea backlog; the top idea is claimed by this run's video (docs/23).
       const v = (await tx.contentIdea.aggregate({ where: { projectId: ctx.project.id }, _max: { setVersion: true } }))._max.setVersion ?? 0;
@@ -196,9 +208,15 @@ export class ContentProcessor {
       hookMs > 3000 ? `Script: the hook takes about ${(hookMs / 1000).toFixed(1)} s to say (target ≤ 3 s)` : null,
       bannedFound.length ? `Script: banned words found (${bannedFound.join(', ')}); review before the storyboard` : null,
     ].filter((x): x is string => !!x);
-    const callsWithWarnings = warnings.length ? [{ ...calls[0], notes: [...calls[0].notes, ...warnings] }, ...calls.slice(1)] : calls;
-    return this.result(
-      { ...value, scriptId: id, language, estDurationMs, targetMs, withinTarget, hookMs, bannedFound, ideaId: idea?.id ?? null, promptVersion: scriptPrompt.version, hookType: value.hookType ?? null },
+    // docs/29 §8.3: check the script's factual claims against the client's own sources (only when it has some).
+    const fc = await this.factCheck(ctx, value, language, signal);
+    if (fc?.summary.unsupported) warnings.push(`Fact check: ${fc.summary.unsupported} statement${fc.summary.unsupported === 1 ? ' has' : 's have'} no support in the client's sources; check before publishing`);
+    if (fc?.summary.contradicted) warnings.push(`Fact check: ${fc.summary.contradicted} statement${fc.summary.contradicted === 1 ? ' is' : 's are'} contradicted by the client's sources`);
+    const allCalls = fc ? [...calls, ...fc.calls] : calls;
+    const callsWithWarnings = warnings.length ? [{ ...allCalls[0], notes: [...allCalls[0].notes, ...warnings] }, ...allCalls.slice(1)] : allCalls;
+    const gate = fc?.summary.contradicted && config.FACT_CHECK_BLOCK !== 'false' ? 'fact_review' as const : undefined;
+    const res = this.result(
+      { ...value, scriptId: id, language, estDurationMs, targetMs, withinTarget, hookMs, bannedFound, ideaId: idea?.id ?? null, promptVersion: scriptPrompt.version, hookType: value.hookType ?? null, factCheck: fc?.summary ?? null, ...(gate ? { gate } : {}) },
       callsWithWarnings,
       async (tx) => {
         const v = (await tx.script.aggregate({ where: { videoId: ctx.project.videoId, language }, _max: { version: true } }))._max.version ?? 0;
@@ -210,8 +228,42 @@ export class ContentProcessor {
           }],
           skipDuplicates: true,
         });
+        if (fc?.rows.length && (await tx.script.findUnique({ where: { id }, select: { id: true } }))) {
+          await tx.claim.createMany({ data: fc.rows.map((c) => ({ id: c.id, workspaceId: ctx.project.workspaceId, clientId: ctx.project.clientId, scriptId: id, seq: c.seq, sentence: c.sentence, text: c.text, verdict: c.verdict })), skipDuplicates: true });
+          await tx.claimEvidence.createMany({ data: fc.rows.flatMap((c) => c.evidence.map((e) => ({ claimId: c.id, chunkId: e.chunkId, url: e.url, title: e.title, quote: e.quote, stance: e.stance }))) });
+        }
       },
     );
+    return gate ? { ...res, gate } : res;
+  }
+
+  /**
+   * docs/29 §8.3 fact check: the script's sentences and the client's best-matching stored passages go to the
+   * fact-check model; every quote it returns must appear in the passage it names, or it is dropped, and a verdict with
+   * no surviving quote becomes "unsupported". Null when the client has no sources (nothing to check against).
+   */
+  private async factCheck(ctx: Ctx, value: { title: string; scenes: { text: string }[] }, language: string, signal: AbortSignal) {
+    if (!(await this.intel.hasCorpus(ctx.project.clientId))) return null;
+    const narration = value.scenes.map((s) => s.text).join(' ');
+    const passages = await this.intel.retrieve(ctx.project.clientId, `${value.title} ${narration}`, 8);
+    if (!passages.length) return null;
+    const sentences = splitSentences(narration).slice(0, 60).map((text, k) => ({ n: k + 1, text }));
+    const evidence = passages.map((p, k) => ({ ref: k + 1, title: p.title, url: p.url, text: p.text.slice(0, 1500) }));
+    const { value: out, calls } = await this.structured(ctx, factCheckPrompt, { sentences, evidence, seed: `${ctx.sourceKey}:${language}` }, signal);
+    let droppedQuotes = 0;
+    const rows = out.claims.map((c, k) => {
+      const ev = c.evidence.filter((e) => {
+        const p = evidence[e.ref - 1];
+        const ok = !!p && quoteMatches(e.quote, p.text);
+        if (!ok) droppedQuotes++;
+        return ok;
+      }).map((e) => ({ chunkId: passages[e.ref - 1]!.chunkId, url: passages[e.ref - 1]!.url, title: passages[e.ref - 1]!.title.slice(0, 300), quote: e.quote.slice(0, 400), stance: e.stance }));
+      const backed = c.verdict === 'supported' ? ev.some((e) => e.stance === 'supports') : c.verdict === 'contradicted' ? ev.some((e) => e.stance === 'contradicts') : true;
+      const verdict = backed ? c.verdict : 'unsupported';
+      return { id: randomUUID(), seq: k + 1, sentence: c.sentence, text: c.text, verdict, evidence: verdict === 'unsupported' ? [] : ev };
+    });
+    const count = (v: (typeof CLAIM_VERDICTS)[number]) => rows.filter((r) => r.verdict === v).length;
+    return { rows, calls, summary: { claims: rows.length, supported: count('supported'), contradicted: count('contradicted'), unsupported: count('unsupported'), droppedQuotes, passages: passages.length } };
   }
 
   private async latestScript(ctx: Ctx) {
@@ -301,4 +353,24 @@ export class ContentProcessor {
 /** A call's billing fields only (drops the payload, which may be a large audio buffer). */
 function strip(c: UsageCall & { data?: unknown; capability?: unknown }): UsageCall {
   return { providerId: c.providerId, model: c.model, costUsd: c.costUsd, latencyMs: c.latencyMs, units: c.units, holdId: c.holdId, notes: c.notes, simulated: c.simulated };
+}
+
+/**
+ * docs/29 §8.3 citation check for research ideas: a cited URL must be one of the sources the model was given (or, for
+ * YouTube / Google Trends signals without a link, the matching search page). Anything else is removed and counted.
+ */
+export function checkCitations<T extends { source: { kind: 'youtube' | 'google_trends' | 'source' | 'none'; label: string; url: string | null } }>(ideas: T[], signals: TrendSignal[]): { ideas: T[]; dropped: number } {
+  let dropped = 0;
+  const search = (url: string, kind: string) => (kind === 'youtube' && /^https:\/\/www\.youtube\.com\/results\?search_query=/.test(url)) || (kind === 'google_trends' && /^https:\/\/trends\.google\.com\/trends\/explore\?/.test(url));
+  const out = ideas.map((x) => {
+    const s = x.source;
+    if (s.kind === 'none') { if (s.url) { dropped++; return { ...x, source: { ...s, url: null } }; } return x; }
+    const byUrl = s.url ? signals.find((g) => g.url && g.url === s.url) : undefined;
+    if (byUrl) return { ...x, source: { ...s, kind: byUrl.kind } };
+    const sameKind = signals.some((g) => g.kind === s.kind);
+    if (sameKind && s.kind !== 'source' && (!s.url || search(s.url, s.kind))) return x;
+    dropped++;
+    return { ...x, source: { kind: 'none' as const, label: `Unverified: ${s.label}`.slice(0, 160), url: null } };
+  });
+  return { ideas: out, dropped };
 }

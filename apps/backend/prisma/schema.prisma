@@ -2133,3 +2133,41 @@ model IntelOpportunity {
   @@index([clientId, status, score])
   @@map("intel_opportunities")
 }
+
+// ───────────────────────── docs/29 §8.3: fact check (0062) ─────────────────────────
+
+/// A factual claim of one script version and its verdict against the client's sources.
+model Claim {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  workspaceId    String          @map("workspace_id") @db.Uuid
+  clientId       String          @map("client_id") @db.Uuid
+  scriptId       String          @map("script_id") @db.Uuid
+  seq            Int
+  sentence       Int
+  text           String
+  verdict        String // supported | contradicted | unsupported
+  overriddenBy   String?         @map("overridden_by") @db.Uuid
+  overrideReason String?         @map("override_reason")
+  overriddenAt   DateTime?       @map("overridden_at") @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  evidence       ClaimEvidence[]
+
+  @@unique([scriptId, seq])
+  @@index([workspaceId])
+  @@map("claims")
+}
+
+/// An exact quote from a stored chunk that supports or contradicts a claim.
+model ClaimEvidence {
+  id      String  @id @default(uuid(7)) @db.Uuid
+  claimId String  @map("claim_id") @db.Uuid
+  chunkId String? @map("chunk_id") @db.Uuid
+  url     String
+  title   String
+  quote   String
+  stance  String // supports | contradicts
+  claim   Claim   @relation(fields: [claimId], references: [id], onDelete: Cascade)
+
+  @@index([claimId])
+  @@map("claim_evidence")
+}

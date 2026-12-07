@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import type { z } from 'zod';
 import {
   BadOutputError, estimateSpeechMs, isScriptLanguage, providerDef, StepError, VOICES, type BacklogIdea, type ScriptLanguage, type VideoStatus,
-  type IdeasView, type NichesView, type PatchSceneBody, type SaveScriptBody, type ScriptsView, type ScriptView, type StoryboardView, type VoicePreview, type VoiceView,
+  type ClaimVerdict, type FactCheckView, type IdeasView, type NichesView, type PatchSceneBody, type SaveScriptBody, type ScriptsView, type ScriptView, type StoryboardView, type VoicePreview, type VoiceView,
 } from '@cf/shared';
 import { aiSimulation } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
@@ -185,8 +185,22 @@ export class ContentService implements OnModuleInit {
     const rows = await this.prisma.script.findMany({ where: { videoId: video.id, language: lang }, orderBy: { version: 'desc' } });
     const names = await this.names(rows.map((r) => r.createdBy));
     return {
-      current: rows[0] ? this.scriptView(rows[0], names) : null,
+      current: rows[0] ? { ...this.scriptView(rows[0], names), factCheck: await this.factCheckView(rows) } : null,
       versions: rows.map((s) => ({ id: s.id, version: s.version, language: s.language, source: s.source as ScriptView['source'], estDurationMs: s.estDurationMs, createdAt: s.createdAt.toISOString(), createdBy: s.createdBy ? names.get(s.createdBy) ?? "A teammate" : null })),
+    };
+  }
+
+  /** docs/29 §8.3: the newest fact check among these versions (newest first), with each claim's kept quotes. */
+  private async factCheckView(rows: Script[]): Promise<FactCheckView | null> {
+    if (!rows.length) return null;
+    const claims = await this.prisma.claim.findMany({ where: { scriptId: { in: rows.map((r) => r.id) } }, include: { evidence: true }, orderBy: { seq: 'asc' } });
+    const checked = rows.find((r) => claims.some((c) => c.scriptId === r.id));
+    if (!checked) return null;
+    const mine = claims.filter((c) => c.scriptId === checked.id);
+    const n = (v: string) => mine.filter((c) => c.verdict === v).length;
+    return {
+      scriptVersion: checked.version, supported: n('supported'), contradicted: n('contradicted'), unsupported: n('unsupported'), droppedQuotes: 0,
+      claims: mine.map((c) => ({ id: c.id, seq: c.seq, text: c.text, verdict: c.verdict as ClaimVerdict, overriddenAt: c.overriddenAt?.toISOString() ?? null, overrideReason: c.overrideReason, evidence: c.evidence.map((e) => ({ url: e.url, title: e.title, quote: e.quote, stance: e.stance as 'supports' | 'contradicts' })) })),
     };
   }
 
