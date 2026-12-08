@@ -2,7 +2,7 @@ import { Inject, Injectable, type OnApplicationBootstrap } from '@nestjs/common'
 import { Prisma, type ClientPlaybook, type Post } from '@prisma/client';
 import {
   ANALYTICS_TRACK_DAYS, classifyHook, estimateSpeechMs, HOOK_TYPE_LABELS, METRIC_DEF_VERSION, OUTCOME_WINDOWS, PLAYBOOK_FEATURES, PLAYBOOK_MIN_PER_VALUE, PLAYBOOK_MIN_POSTS,
-  type ContentGoal, type HookType, type OutcomeWindow, type PlaybookFeature, type PlaybookInsight, type PlaybookPatch, type PlaybookSuggestion, type PlaybookView, type SocialPlatform,
+  type ContentGoal, type HookType, type OutcomeWindow, type PlaybookFeature, type PlaybookInsight, type PlaybookPatch, type PlaybookSuggestion, type PlaybookSummary, type PlaybookView, type SocialPlatform,
 } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
 import { Errors } from '../../../platform/errors';
@@ -236,6 +236,8 @@ export class LearningService implements OnApplicationBootstrap {
     return this.writeVersion(clientId, client.workspaceId, current, {
       status, goal, sampleSize: rows.length, pending, insights: insights as unknown as Prisma.InputJsonValue, arms: arms as unknown as Prisma.InputJsonValue,
       notes: current?.notes ?? null, pinned: false, editedBy: current?.editedBy ?? null, editedAt: current?.editedAt ?? null,
+      // The last summary stays, marked as written for its own version (the UI says the numbers have moved).
+      summary: (current?.summary as Prisma.InputJsonValue | null | undefined) ?? Prisma.DbNull,
     });
   }
 
@@ -329,7 +331,7 @@ export class LearningService implements OnApplicationBootstrap {
       version: pb?.version ?? 0, sampleSize: pb?.sampleSize ?? 0, pending: pb?.pending ?? 0,
       insights: (pb?.insights as unknown as PlaybookInsight[] | undefined) ?? [],
       suggestion: pb?.status === 'ready' && arms.length ? suggest(arms, seed) : null,
-      notes: pb?.notes ?? null, pinned: pb?.pinned ?? false,
+      notes: pb?.notes ?? null, pinned: pb?.pinned ?? false, summary: (pb?.summary as unknown as PlaybookSummary | null) ?? null,
       generatedAt: pb?.generatedAt.toISOString() ?? null, editedAt: pb?.editedAt?.toISOString() ?? null,
     };
   }
@@ -338,6 +340,19 @@ export class LearningService implements OnApplicationBootstrap {
    * docs/29 §9.3: the playbook as context for the script writer. Null when there is nothing to say yet. The lines are
    * advice only: brand rules, banned words and fact checks always win, and the writer is told so.
    */
+  /**
+   * docs/29 §9.3: stores the insight-summariser's prose on the playbook version it was written for. Refused (409) when
+   * the playbook moved on meanwhile, so a summary never sits next to numbers it did not see.
+   */
+  async saveSummary(a: AuthContext, clientId: string, forVersion: number, summary: Omit<PlaybookSummary, 'forVersion' | 'generatedAt'>): Promise<PlaybookView> {
+    const c = await this.client(a, clientId);
+    const full: PlaybookSummary = { ...summary, forVersion, generatedAt: new Date().toISOString() };
+    const r = await this.prisma.clientPlaybook.updateMany({ where: { clientId, workspaceId: a.workspaceId, version: forVersion }, data: { summary: full as unknown as Prisma.InputJsonValue } });
+    const pb = await this.current(clientId);
+    if (!r.count || pb?.version !== forVersion) throw Errors.conflict('The playbook changed while the summary was being written. Try again.');
+    return this.toView(clientId, c.contentGoal as ContentGoal, pb, `${clientId}|${dayStr(new Date())}`);
+  }
+
   /** docs/29 §8.2: the learning-loop prior for content intelligence (a suggested hook and the best-performing length). */
   async hints(clientId: string, seed: string): Promise<{ hookType: HookType | null; lengthBucket: string | null }> {
     const pb = await this.current(clientId);

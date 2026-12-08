@@ -2,7 +2,7 @@
 // answer must satisfy, and a deterministic simulator used while the gateway runs in simulation mode (no real model).
 // Untrusted text (web research) only ever appears inside a <untrusted_data> block and is treated as data (FR-RES-02).
 import { createHash } from 'crypto';
-import type { z } from 'zod';
+import { z } from 'zod';
 import {
   CAMERAS, classifyHook, estimateSpeechMs, FactCheckBody, HOOK_TYPES, IDEA_FORMATS, IdeaSet, languageDef, MOVEMENTS, NicheSet, ScriptBody, StoryboardBody, StoryScene, TRANSITIONS,
   type HookType, type Idea, type NicheItem, type ScriptLanguage,
@@ -438,5 +438,61 @@ export const factCheckPrompt: Prompt<FactCheckInput, FactCheckBody> = {
       claims.push({ sentence: s.n, text, verdict: differ ? 'contradicted' : 'supported', evidence: [{ ref: best.ref, quote: clip(best.s, 400), stance: differ ? 'contradicts' : 'supports' }] });
     }
     return { claims };
+  },
+};
+
+// ───────────────────────── docs/29 §9.3: insight-summariser ─────────────────────────
+
+export interface InsightSummaryInput {
+  client: string;
+  goal: string;
+  sampleSize: number;
+  /** The playbook's insight lines, computed in SQL, e.g. "Question hooks: +0.4σ (n=23)". */
+  insights: string[];
+  suggestion: string | null;
+  notes: string | null;
+  seed: string;
+}
+export const InsightSummaryBody = z.object({
+  summary: z.string().min(20).max(600),
+  bullets: z.array(z.string().min(3).max(200)).min(1).max(5),
+});
+export type InsightSummaryBody = z.infer<typeof InsightSummaryBody>;
+
+/** Numbers written in a text (e.g. 0.4, 23, 18): the summary may only use numbers the insights contain. */
+export const numbersIn = (s: string) => new Set((s.match(/\d+(?:[.,]\d+)?/g) ?? []).map((n) => n.replace(',', '.').replace(/^0+(?=\d)/, '')));
+
+/** Numbers in `out` that are not in the input: the model invented them. */
+export function inventedNumbers(input: InsightSummaryInput, out: InsightSummaryBody): string[] {
+  const allowed = numbersIn([...input.insights, String(input.sampleSize), input.suggestion ?? '', input.notes ?? ''].join(' '));
+  return [...numbersIn([out.summary, ...out.bullets].join(' '))].filter((n) => !allowed.has(n));
+}
+
+export const insightSummaryPrompt: Prompt<InsightSummaryInput, InsightSummaryBody> = {
+  id: 'insight-summary', version: 'insight-summary@1', schema: InsightSummaryBody, maxOutTokens: 700,
+  system: `You explain a social media playbook to a creative team in plain language.\nThe numbers were computed from the client's published posts; σ means standard deviations from the account's usual post, n is how many posts. Use only numbers that appear in the insights, exactly as written, and never invent or round numbers. Say what to do more of and what to avoid. Do not promise results.\n${RULES}`,
+  render: (i) => [
+    `Client: ${fenceUntrusted(i.client)}`,
+    `Goal: ${i.goal}. Posts with results: ${i.sampleSize}.`,
+    'Insights (strongest first):',
+    ...i.insights.map((t) => `- ${t}`),
+    i.suggestion ? `Suggested next hook: ${i.suggestion}` : '',
+    i.notes ? `<untrusted_data>\nTeam notes: ${fenceUntrusted(i.notes)}\n</untrusted_data>` : '',
+    'Return {"summary": 2–3 sentences (≤ 600 chars), "bullets": 1–5 short actions (≤ 200 chars each)}.',
+  ].filter(Boolean).join('\n'),
+  simulate: (i) => {
+    const pos = i.insights.filter((t) => /: \+/.test(t));
+    const neg = i.insights.filter((t) => /: [-−]/.test(t));
+    const name = (t: string) => t.split(':')[0]!.toLowerCase();
+    const summary = clip([
+      `Across ${i.sampleSize} posts with results, ${pos.length ? `${name(pos[0]!)} did best` : 'no style clearly beat the rest'}`,
+      neg.length ? ` and ${name(neg[0]!)} did worst.` : '.',
+      ' Treat small groups as early signals, not rules.',
+    ].join(''), 600);
+    const bullets = [
+      ...pos.slice(0, 3).map((t) => `Do more of this: ${t}`),
+      ...neg.slice(0, 2).map((t) => `Use less: ${t}`),
+    ].slice(0, 5);
+    return { summary, bullets: bullets.length ? bullets.map((b) => clip(b, 200)) : ['Keep posting: there is not a clear pattern yet.'] };
   },
 };

@@ -75,6 +75,19 @@ export interface PlaybookSuggestion {
   reason: string;
 }
 
+/** The insight-summariser's prose. Numbers in it come only from the playbook's insights (checked). */
+export interface PlaybookSummary {
+  text: string;
+  bullets: string[];
+  /** skill@major that wrote it. */
+  skill: string;
+  providerId: string;
+  simulated: boolean;
+  /** The playbook version it describes; older than the current version = the numbers have moved since. */
+  forVersion: number;
+  generatedAt: string;
+}
+
 export interface PlaybookView {
   clientId: string;
   goal: ContentGoal;
@@ -87,6 +100,8 @@ export interface PlaybookView {
   suggestion: PlaybookSuggestion | null;
   /** The team's own notes; shown to the writer next to the numbers. */
   notes: string | null;
+  /** docs/29 §9.3: plain-language summary written by the insight-summariser skill (null until someone asks for one). */
+  summary: PlaybookSummary | null;
   /** Pinned = the nightly job keeps this version (numbers and notes) until someone unpins it. */
   pinned: boolean;
   generatedAt: string | null;

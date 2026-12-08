@@ -8,8 +8,8 @@
 import { createHash } from 'crypto';
 import type { NodeId } from '@cf/shared';
 import {
-  factCheckPrompt, nichePrompt, researchPrompt, scenePrompt, scriptPrompt, storyboardPrompt,
-  type FactCheckInput, type NicheInput, type Prompt, type ResearchInput, type SceneInput, type ScriptInput, type StoryboardInput,
+  factCheckPrompt, insightSummaryPrompt, inventedNumbers, nichePrompt, researchPrompt, scenePrompt, scriptPrompt, storyboardPrompt,
+  type FactCheckInput, type InsightSummaryBody, type InsightSummaryInput, type NicheInput, type Prompt, type ResearchInput, type SceneInput, type ScriptInput, type StoryboardInput,
 } from './prompts';
 
 /** What a skill reads besides its direct input (replaces the hand-built Ctx over time). */
@@ -60,6 +60,11 @@ const fact: FactCheckInput = {
   seed: 'eval-fact-1',
   evidence: [{ ref: 1, title: 'Coffee survey', url: 'https://example.com/survey', text: 'Cold brew sales grew 25% last summer according to the national coffee survey. Baristas recommend a coarse grind.' }],
   sentences: [{ n: 1, text: 'Cold brew sales grew 40% last summer, says the coffee survey.' }, { n: 2, text: 'Grab your mug.' }],
+};
+
+const summary: InsightSummaryInput = {
+  client: 'Bean & Co', goal: 'reach', sampleSize: 24, seed: 'eval-summary-1', notes: null, suggestion: 'question hook',
+  insights: ['Question hooks: +0.4σ (n=9)', '45–60 s: −0.3σ (n=7)', 'Posting at 18:00–21:00: +0.2σ on Instagram (n=11)'],
 };
 
 /** Every skill, one per prompt version. The step processors look these up by node. */
@@ -115,6 +120,15 @@ export const SKILLS: SkillDef[] = [
     description: 'Checks a script’s factual claims against passages from the client’s own sources and quotes the passage word for word. Use after a script is written when the client has sources.',
     requiredCapabilities: ['text'], contextProviders: ['sources'], effect: 'spend', costClass: 'low',
     evals: [{ name: 'contradiction', input: fact, check: (o) => ((o as { claims: { verdict: string }[] }).claims.some((c) => c.verdict === 'contradicted') ? [] : ['missed the contradiction']) }],
+  }),
+  def({
+    name: 'insight-summariser', version: insightSummaryPrompt.version, node: null, prompt: insightSummaryPrompt,
+    description: 'Explains a client’s performance playbook to the creative team in plain language: what to do more of and what to avoid. Uses only the numbers computed from the client’s posts; never invents one.',
+    requiredCapabilities: ['text'], contextProviders: ['playbook'], effect: 'spend', costClass: 'low',
+    evals: [
+      { name: 'no-invented-numbers', input: summary, check: (o) => inventedNumbers(summary, o as InsightSummaryBody).map((n) => `invented number ${n}`) },
+      { name: 'flat-playbook', input: { ...summary, seed: 'eval-summary-2', insights: [], suggestion: null }, check: (o) => ((o as InsightSummaryBody).bullets.length ? [] : ['no bullets']) },
+    ],
   }),
 ];
 

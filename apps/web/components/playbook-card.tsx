@@ -30,6 +30,7 @@ export function PlaybookCard({ clientId, clientName }: { clientId: string; clien
   const set = (r: { data: PlaybookView }) => qc.setQueryData(key, r.data);
   const patch = useMutation({ mutationFn: (body: { notes?: string | null; pinned?: boolean; goal?: ContentGoal }) => api<PlaybookView>(`/clients/${clientId}/playbook`, { method: 'PATCH', body }), onSuccess: set });
   const refresh = useMutation({ mutationFn: () => api<PlaybookView>(`/clients/${clientId}/playbook/refresh`, { method: 'POST' }), onSuccess: set });
+  const summarise = useMutation({ mutationFn: () => api<PlaybookView>(`/clients/${clientId}/playbook/summary`, { method: 'POST' }), onSuccess: set });
   const v = pb.data;
   const notesDirty = !!v && notes.trim() !== (v.notes ?? '');
   const ready = v?.status === 'ready';
@@ -65,6 +66,8 @@ export function PlaybookCard({ clientId, clientName }: { clientId: string; clien
                 <p className="mt-1 text-sm text-fg-2">{v.suggestion.reason} The script writer gets this as advice; brand rules and banned words always win.</p>
               </div>
             )}
+
+            {ready && <SummaryPanel view={v} pending={summarise.isPending} error={summarise.error} onWrite={() => summarise.mutate()} />}
 
             {!ready ? (
               <NotEnough sample={v.sampleSize} pending={v.pending} />
@@ -151,5 +154,37 @@ function InsightBars({ items }: { items: PlaybookInsight[] }) {
         );
       })}
     </ul>
+  );
+}
+
+/**
+ * docs/29 §9.3: the insight-summariser's plain-language reading of the numbers below it. The numbers come from the
+ * posts (SQL); the skill only explains them, and a summary that used any other number is never saved.
+ */
+function SummaryPanel({ view, pending, error, onWrite }: { view: PlaybookView; pending: boolean; error: unknown; onWrite: () => void }) {
+  const s = view.summary;
+  const stale = !!s && s.forVersion !== view.version;
+  return (
+    <section data-testid="playbook-summary" aria-labelledby="pb-summary" className="rounded-ctl border border-line bg-surface-2/50 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="pb-summary" className="flex items-center gap-1.5 text-sm font-medium"><Icon name="pen" className="h-4 w-4 text-fg-3" />In plain words</h3>
+        <Button type="button" variant="secondary" className="h-8" disabled={pending} onClick={onWrite}>
+          {pending ? <><Icon name="retry" className="mr-1 h-3.5 w-3.5 animate-spin" />Writing…</> : s ? 'Rewrite' : 'Write summary'}
+        </Button>
+      </div>
+      {error ? <div className="mt-2"><ErrorBanner error={error} /></div> : null}
+      {s ? (
+        <>
+          {stale && <p className="mt-2 rounded-[6px] bg-warn-soft px-2 py-1 text-xs text-fg-2">Written for version {s.forVersion}; the numbers have changed since. Rewrite to match version {view.version}.</p>}
+          <p className="mt-2 text-sm text-fg">{s.text}</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-fg-2">{s.bullets.map((b, i) => <li key={i}>{b}</li>)}</ul>
+          <p className="mt-2 text-[11px] text-fg-3">
+            Written by {s.skill}{s.simulated ? ' (simulated model)' : ` with ${s.providerId}`} · {fmtAgo(s.generatedAt)}. Every number is from the list below.
+          </p>
+        </>
+      ) : (
+        !pending && <p className="mt-1 text-sm text-fg-3">Get a short summary for the creative team: what to do more of and what to avoid. It uses only the numbers below.</p>
+      )}
+    </section>
   );
 }

@@ -2036,6 +2036,8 @@ model ClientPlaybook {
   insights    Json      @default("[]")
   arms        Json      @default("[]") // hook-type posteriors for Thompson sampling: [{hookType, mean, n}]
   notes       String?
+  /// docs/29 §9.3: the insight-summariser's prose {text, bullets, skill, providerId, simulated, forVersion, generatedAt}.
+  summary     Json?
   pinned      Boolean   @default(false)
   editedBy    String?   @map("edited_by") @db.Uuid
   editedAt    DateTime? @map("edited_at") @db.Timestamptz(3)

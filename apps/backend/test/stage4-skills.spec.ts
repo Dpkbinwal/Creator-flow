@@ -20,8 +20,8 @@ const read = (p: string) => readFileSync(join(root, p), 'utf8').replace(/\r\n/g,
 jest.setTimeout(180_000);
 
 describe('skills', () => {
-  it('the five pipeline prompts and the fact check are skills, one per prompt version', () => {
-    expect(SKILLS.map((s) => s.version)).toEqual(['niche@2', 'research@1', 'script@1', 'storyboard@1', 'scene@1', 'factcheck@1']);
+  it('the five pipeline prompts, the fact check and the insight summariser are skills, one per prompt version', () => {
+    expect(SKILLS.map((s) => s.version)).toEqual(['niche@2', 'research@1', 'script@1', 'storyboard@1', 'scene@1', 'factcheck@1', 'insight-summary@1']);
     expect(new Set(SKILLS.map((s) => s.name)).size).toBe(SKILLS.length);
     expect(SKILL_PINS).toEqual({ niche: 'niche@2', research: 'research@1', script: 'script@1', story: 'storyboard@1' });
     for (const s of SKILLS) {

@@ -170,6 +170,33 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 5 batch 29: insight-summariser skill (docs/29 §9.3) ✅
+- **New skill `insight-summariser` (`insight-summary@1`):**
+  - Registered in the Skill Registry with 2 evals (no invented numbers; a flat playbook), and exported as `skills/insight-summariser/SKILL.md` with its golden output.
+  - It declares the `playbook` context provider.
+- **What it does:**
+  - It explains a client's playbook to the creative team in 2–3 sentences and up to 5 actions.
+  - The numbers stay the SQL-computed insights. A guard compares every number in the answer with the insights, sample size, suggestion and notes, and refuses the summary (502, not saved) if it contains any other number.
+- **How it runs:**
+  - `POST /clients/:id/playbook/summary` needs `playbook.edit` (editor; never keys) and a ready playbook (409 otherwise).
+  - It runs on the worker `interactive` lane (no AI call in an HTTP request).
+  - It is billed as an `ai_usage` row outside any run, settled against the budget hold, and audited as `playbook.summary`.
+- **Storage:**
+  - Migration 0066 adds `client_playbooks.summary` (text, bullets, skill, provider, simulated, `forVersion`, generatedAt).
+  - When the nightly job writes a new version, the last summary is carried along. It still names the version it was written for, so the card can say the numbers have moved.
+- **Web:** the playbook card gains "In plain words":
+  - the summary with its actions;
+  - the skill and provider that wrote it;
+  - a note when it was written for an older version;
+  - a Write / Rewrite button with an inline error.
+- **Tests:**
+  - `test/stage5-summary.spec.ts` 2/2:
+    - the skill and its evals, and the number guard;
+    - an end-to-end summary that is billed, audited and stored, then carried to version 2 as older; a not-ready playbook → 409; another workspace → 404.
+  - Regressions pass:
+    - stage4-skills (its list now includes the summariser);
+    - stage5-learning, stage4-dispatch, stage4-policy, g6-schema-lint, stage2-lanes.
+
 ### 2026-12-08 — Stage 5 batch 28: richer platform metrics, metric definitions m2 (docs/29 §9.1) ✅
 - **New numbers per platform**, all best effort, so the counters still arrive when a richer call is refused:
   - **YouTube:**
