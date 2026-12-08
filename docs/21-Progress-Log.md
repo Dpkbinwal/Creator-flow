@@ -170,6 +170,20 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Platform guide in the app (/guide) ✅
+- **Route:** `/guide` (signed-in), shown as **Platform guide** at the end of the sidebar Admin group. Settings → Help links to it.
+- **Source:** the page renders `docs/30-Platform-Guide.md` directly when it is built (and on every request in dev), so the doc and the page cannot drift. The web Dockerfile copies the file into the image.
+- **Rendering:** a small Markdown renderer (`apps/web/lib/markdown.tsx`) for headings, nested lists, tables, code, rules and inline code, bold and links. It renders no raw HTML. Links to other repo docs show as their names.
+- **Section index:** sticky on wide screens and a collapsible list on phones; it highlights the section being read, has a filter, and every heading is an anchor link.
+- **Browser check:** `apps/web/e2e/guide.mjs` 8/8:
+  - opens from the sidebar;
+  - sections, tables and code render, with no raw Markdown;
+  - the filter jumps to MCP;
+  - the Settings → Help link;
+  - dark theme;
+  - no sideways scroll at 390 px;
+  - no page errors.
+
 ### 2026-12-08 — docs/30 Platform Guide ✅
 - New [30-Platform-Guide](30-Platform-Guide.md): how the system works today, in one place:
   - modules, processes and queues;

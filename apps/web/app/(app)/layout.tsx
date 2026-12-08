@@ -49,6 +49,7 @@ const NAV: NavGroup[] = [
     { label: 'Billing', icon: 'card', href: '/billing', admin: true },
     { label: 'Launch', icon: 'zap', href: '/launch', admin: true },
     { label: 'Settings', icon: 'gear', href: '/settings' },
+    { label: 'Platform guide', icon: 'board', href: '/guide' },
   ] },
 ];
 

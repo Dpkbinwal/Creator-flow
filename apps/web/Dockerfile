@@ -20,6 +20,8 @@ COPY apps/web/package.json apps/web/
 RUN pnpm install --frozen-lockfile --filter @cf/web...
 COPY packages/shared packages/shared
 COPY apps/web apps/web
+# The Platform guide page (/guide) renders this file at build time.
+COPY docs/30-Platform-Guide.md docs/
 RUN pnpm --filter @cf/shared build && pnpm --filter @cf/web build
 
 FROM base AS run

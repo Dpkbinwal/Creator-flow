@@ -26,6 +26,9 @@ export function HelpCard({ isAdmin }: { isAdmin: boolean }) {
     <div className="space-y-4">
       <Card className="p-4 sm:p-5">
         <h3 className="font-medium">Guides and links</h3>
+        <Link href="/guide" className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline">
+          <Icon name="board" className="h-4 w-4" />Platform guide: the pipeline, AI models, skills and connectors (API keys, MCP, webhooks)
+        </Link>
         {docsUrl ? (
           <a href={docsUrl} target="_blank" rel="noreferrer" className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline">
             <Icon name="board" className="h-4 w-4" />Documentation: how the pipeline, approvals and publishing work
