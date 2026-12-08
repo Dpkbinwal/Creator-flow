@@ -16,7 +16,7 @@ import { ProjectIdeas } from '../../../../components/ideas';
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PLATFORM_LABEL, PlatformPicker, Select, Skeleton, Textarea } from '../../../../components/ui';
 import { api, ApiError, type Project } from '../../../../lib/api';
 import { fmtUsd, useProjectRuns, useUnsavedGuard } from '../../../../lib/content';
-import { PROVIDERS, SCRIPT_LANGUAGES } from '@cf/shared';
+import { ASPECT_LABEL, ASPECT_RATIOS, PROVIDERS, SCRIPT_LANGUAGES, type AspectRatio, type MotionTemplateView } from '@cf/shared';
 
 /** FR-MOT-02: models that can write Motion HTML (the AI models page sets the workspace default). */
 const MOTION_WRITERS = PROVIDERS.filter((d) => d.capabilities.includes('motion_html'));
@@ -29,14 +29,16 @@ const MODES: { id: string; label: string; cost: string; icon: IconName }[] = [
   { id: 'motion', label: 'Motion', cost: '≈ $0.02–0.05', icon: 'code' },
   { id: 'premium', label: 'Premium', cost: '≈ $1–4', icon: 'video' },
 ];
-type Form = { title: string; videoMode: string; platforms: string[]; language: string; publishAt: string; status: string; noFreeTiers: boolean; budgetCap: string; topic: string; brief: string; targetSeconds: string; motionWriter: string; stockFootage: boolean; extraFormats: string[] };
-const toForm = (p: Project): Form => ({ title: p.title, videoMode: p.videoMode, platforms: p.platforms, language: p.language, publishAt: toLocalInput(p.publishAt), status: p.status, noFreeTiers: p.noFreeTiers, budgetCap: p.budgetCap?.toString() ?? '', topic: p.topic ?? '', brief: p.brief ?? '', targetSeconds: String(p.targetSeconds ?? 60), motionWriter: p.motionWriter ?? '', stockFootage: p.stockFootage ?? false, extraFormats: p.extraFormats ?? [] });
+type Form = { title: string; videoMode: string; platforms: string[]; language: string; publishAt: string; status: string; noFreeTiers: boolean; budgetCap: string; topic: string; brief: string; targetSeconds: string; motionWriter: string; stockFootage: boolean; extraFormats: string[]; aspectRatio: AspectRatio; motionTemplateKey: string };
+const toForm = (p: Project): Form => ({ title: p.title, videoMode: p.videoMode, platforms: p.platforms, language: p.language, publishAt: toLocalInput(p.publishAt), status: p.status, noFreeTiers: p.noFreeTiers, budgetCap: p.budgetCap?.toString() ?? '', topic: p.topic ?? '', brief: p.brief ?? '', targetSeconds: String(p.targetSeconds ?? 60), motionWriter: p.motionWriter ?? '', stockFootage: p.stockFootage ?? false, extraFormats: p.extraFormats ?? [], aspectRatio: p.aspectRatio ?? '9x16', motionTemplateKey: p.motionTemplateKey ?? '' });
 
 export default function ProjectDetail() {
   const { id } = useParams<{ id: string }>();
   const qc = useQueryClient();
   const project = useQuery({ queryKey: ['project', id], queryFn: () => api<Project>(`/projects/${id}`) });
   const runs = useProjectRuns(id);
+  // docs/29 V10: the workspace's Motion templates for the picker.
+  const templates = useQuery({ queryKey: ['motion-templates'], queryFn: async () => (await api<{ templates: MotionTemplateView[] }>('/motion-templates')).data });
   const [form, setForm] = useState<Form | null>(null);
 
   const p0 = project.data?.data;
@@ -57,8 +59,10 @@ export default function ProjectDetail() {
           topic: f.topic.trim() || null,
           brief: f.brief.trim() || null,
           motionWriter: f.motionWriter || null,
+          ...(f.motionTemplateKey !== (p0?.motionTemplateKey ?? '') ? { motionTemplateKey: f.motionTemplateKey || null } : {}),
           ...(f.stockFootage !== (p0?.stockFootage ?? false) ? { stockFootage: f.stockFootage } : {}),
           ...([...f.extraFormats].sort().join() !== [...(p0?.extraFormats ?? [])].sort().join() ? { extraFormats: f.extraFormats } : {}),
+          ...(f.aspectRatio !== (p0?.aspectRatio ?? '9x16') ? { aspectRatio: f.aspectRatio } : {}),
           ...(f.targetSeconds && Number.isInteger(Number(f.targetSeconds)) ? { targetSeconds: Number(f.targetSeconds) } : {}),
         },
       });
@@ -208,13 +212,39 @@ export default function ProjectDetail() {
                   {MOTION_WRITERS.map((d) => <option key={d.id} value={d.id}>{d.label}{d.tier === 'local' ? ' (local)' : d.tier === 'cloud_free' ? ' (free tier)' : ''}</option>)}
                 </Select>
               </Field>
+              <Field label="Motion template" error={fe.motionTemplateKey} hint="Brand colours, type and the animated layouts Motion scenes may use. Unset tokens come from the brand kit and approved look; the latest saved version is used.">
+                <div className="flex gap-2">
+                  <Select value={f.motionTemplateKey} onChange={(e) => set({ motionTemplateKey: e.target.value })} data-testid="motion-template-picker">
+                    <option value="">None: brand kit and approved look</option>
+                    {(templates.data?.templates ?? []).map((t) => <option key={t.key} value={t.key}>{t.name} (v{t.version}, {t.presets.length} layouts)</option>)}
+                    {f.motionTemplateKey && !templates.data?.templates.some((t) => t.key === f.motionTemplateKey) && templates.data && <option value={f.motionTemplateKey}>{f.motionTemplateKey} (archived)</option>}
+                  </Select>
+                  <Link href="/templates" className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-ctl border border-line-2 px-3 text-sm text-fg-2 hover:bg-surface-2" title="Open the Motion template studio"><Icon name="palette" className="h-4 w-4" />Studio</Link>
+                </div>
+              </Field>
               <button type="button" role="switch" aria-checked={f.stockFootage} onClick={() => set({ stockFootage: !f.stockFootage })} className="flex w-full items-start gap-3 rounded-ctl border border-line-2 p-3 text-left hover:bg-surface-2">
                 <span className={cx('mt-0.5 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors', f.stockFootage ? 'bg-accent' : 'bg-surface-3')}><span className={cx('h-4 w-4 rounded-full bg-white shadow transition-transform', f.stockFootage && 'translate-x-4')} /></span>
                 <span><span className="block text-sm font-medium">Use stock footage in Cheap mode</span><span className="block text-xs text-fg-2">Each scene first looks for a matching free clip (Pexels, Pixabay). No good match: the AI image with a camera move is used. The source and licence are kept with each clip.</span></span>
               </button>
-              <Field group label="Extra formats" hint="Every render is 9:16. Also make these copies (the whole video on a blurred fill, so nothing is cropped). Downloads only: review and publishing use 9:16.">
+              <Field group label="Video shape" hint="Scenes, Motion layouts, captions and checks are all made in this shape. It applies to the next render.">
+                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Video shape">
+                  {ASPECT_RATIOS.map((id) => {
+                    const on = f.aspectRatio === id;
+                    const [w, h] = id === '16x9' ? [34, 19] : id === '1x1' ? [24, 24] : [17, 30];
+                    return (
+                      <button key={id} type="button" role="radio" aria-checked={on} onClick={() => set({ aspectRatio: id, extraFormats: f.extraFormats.filter((x) => x !== id) })}
+                        className={cx('flex flex-col items-center gap-2 rounded-ctl border px-2 py-3 text-center text-sm', on ? 'border-accent bg-accent-soft text-accent' : 'border-line-2 text-fg-2 hover:bg-surface-2')}>
+                        <span className="grid h-8 place-items-center"><span className={cx('block rounded-[3px] border-2', on ? 'border-accent' : 'border-fg-3')} style={{ width: w, height: h }} /></span>
+                        <span className="font-medium">{ASPECT_LABEL[id]}</span>
+                        <span className="text-xs text-fg-3">{id === '9x16' ? 'Reels, Shorts, TikTok' : id === '16x9' ? 'YouTube, websites' : 'Feeds, ads'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </Field>
+              <Field group label="Extra formats" hint={`Also make copies in these shapes (the whole video on a blurred fill, so nothing is cropped). Downloads only: review and publishing use the ${ASPECT_LABEL[f.aspectRatio].toLowerCase()} master.`}>
                 <div className="flex flex-wrap gap-2" role="group" aria-label="Extra formats">
-                  {([['1x1', 'Square 1:1'], ['16x9', 'Landscape 16:9']] as const).map(([id, label]) => {
+                  {ASPECT_RATIOS.filter((x) => x !== f.aspectRatio).map((id) => [id, ASPECT_LABEL[id]] as const).map(([id, label]) => {
                     const on = f.extraFormats.includes(id);
                     return (
                       <button key={id} type="button" aria-pressed={on} onClick={() => set({ extraFormats: on ? f.extraFormats.filter((x) => x !== id) : [...f.extraFormats, id] })}

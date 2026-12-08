@@ -4,6 +4,8 @@ import { spawn, type ChildProcess } from 'child_process';
 import type { Writable } from 'stream';
 import ffmpegStatic from 'ffmpeg-static';
 import { PermanentError, TransientError } from '@cf/shared';
+import { config } from '../../../platform/config';
+import { logger } from '../../../platform/logger';
 import { abortError } from './util';
 
 export const FFMPEG_PATH: string = process.env.FFMPEG_PATH || (ffmpegStatic as string);
@@ -197,3 +199,39 @@ export async function countFrames(file: string, signal: AbortSignal): Promise<nu
 
 export const isPng = (b: Buffer) => b.length > 8 && b.readUInt32BE(0) === 0x89504e47;
 export const isJpeg = (b: Buffer) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8;
+
+// ---------------- Hardware encoding (docs/29 §7 V12) ----------------
+
+/** Video encoder args for the final encodes. Software x264 is the default and the only bit-for-bit repeatable one. */
+export const SOFTWARE_H264 = (crf: number) => ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf), '-profile:v', 'high', '-pix_fmt', 'yuv420p'];
+const HARDWARE_H264: Record<'nvenc' | 'qsv', (crf: number) => string[]> = {
+  nvenc: (crf) => ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', String(crf + 3), '-b:v', '0', '-profile:v', 'high', '-pix_fmt', 'yuv420p'],
+  qsv: (crf) => ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-global_quality', String(crf + 3), '-profile:v', 'high', '-pix_fmt', 'nv12'],
+};
+let hardwareBroken = false;
+/** Which encoder the last final encode used (health, tests). */
+export const encoderState = { last: 'libx264' as string, hardwareBroken: () => hardwareBroken, reset: () => (hardwareBroken = false) };
+
+/**
+ * Runs a final encode with RENDER_HW_ENCODER (h264_nvenc / h264_qsv) when set, and falls back to libx264 if the
+ * hardware encoder fails (no GPU, no driver, unsupported size). After one failure this process stops trying hardware,
+ * so a box without the driver pays for the failed attempt once. `build(video)` returns the full args with the
+ * encoder args spliced in. Hardware encodes are fast but not bit-for-bit repeatable, so leave it off where
+ * determinism hashes matter (tests, the V3 benchmark's determinism check).
+ */
+export async function encodeWithFallback(build: (video: string[]) => string[], crf: number, opts: { signal: AbortSignal; cwd?: string }, hw: 'none' | 'nvenc' | 'qsv' = config.RENDER_HW_ENCODER): Promise<string> {
+  if (hw !== 'none' && !hardwareBroken) {
+    try {
+      await ffmpeg(build(HARDWARE_H264[hw](crf)), { signal: opts.signal, cwd: opts.cwd });
+      encoderState.last = `h264_${hw}`;
+      return encoderState.last;
+    } catch (e) {
+      if (opts.signal.aborted) throw e;
+      hardwareBroken = true;
+      logger.warn({ encoder: hw, err: (e as Error).message.slice(0, 300) }, 'render: hardware encode failed; using libx264 from now on');
+    }
+  }
+  await ffmpeg(build(SOFTWARE_H264(crf)), { signal: opts.signal, cwd: opts.cwd });
+  encoderState.last = 'libx264';
+  return encoderState.last;
+}

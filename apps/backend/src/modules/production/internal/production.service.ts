@@ -111,8 +111,8 @@ export class ProductionService {
       });
     }
 
-    const versions = await this.prisma.mediaVersion.findMany({ where: { videoId, format: '9x16' }, orderBy: { version: 'desc' }, include: { qc: true } });
-    const extras = await this.prisma.mediaVersion.findMany({ where: { videoId, format: { not: '9x16' } } });
+    const versions = await this.prisma.mediaVersion.findMany({ where: { videoId, master: true }, orderBy: { version: 'desc' }, include: { qc: true } });
+    const extras = await this.prisma.mediaVersion.findMany({ where: { videoId, master: false } });
     const final = versions[0] ?? null;
     const nodes = run ? (await this.prisma.workflowStep.findMany({ where: { runId: run.id, status: { not: 'disabled' } }, select: { node: true } })).map((x) => x.node as NodeId) : [];
     const estimate = nodes.length ? await this.gateway.estimate(a.workspaceId, nodes, projectId, settings.videoMode) : { costUsd: 0 };
@@ -141,8 +141,8 @@ export class ProductionService {
   async versions(a: AuthContext, ref: VideoRef) {
     const { video } = await resolveVideo(this.prisma, a.workspaceId, ref);
     const rows = await this.prisma.mediaVersion.findMany({ where: { videoId: video.id }, orderBy: { version: 'desc' } });
-    // The 9:16 masters, each with its 1:1 / 16:9 copies (FR-REN-04).
-    return { items: rows.filter((v) => v.format === '9x16').map((v) => this.versionView(v, rows)) };
+    // The masters (docs/29 V9: in the project's format), each with its reframed copies (FR-REN-04).
+    return { items: rows.filter((v) => v.master).map((v) => this.versionView(v, rows)) };
   }
 
   async qc(a: AuthContext, versionId: string) {

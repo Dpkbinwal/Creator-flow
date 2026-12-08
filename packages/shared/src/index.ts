@@ -26,3 +26,5 @@ export * from './email';
 export * from './style';
 export * from './learning';
 export * from './intel';
+export * from './templates';
+export * from './contracts';

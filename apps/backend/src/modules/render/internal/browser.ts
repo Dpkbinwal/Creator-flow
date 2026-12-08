@@ -1,4 +1,5 @@
-// One shared headless Chromium (launched lazily, relaunched after a crash). Every job gets its own BrowserContext:
+// One shared headless Chromium (launched lazily, relaunched after a crash, and recycled after a number of pages so a
+// long-lived worker does not grow without bound: docs/29 §7 V1). Every job gets its own BrowserContext:
 // no storage, service workers blocked, every request except the scene document aborted and recorded, WebSockets
 // refused and recorded, deterministic Math.random / Date / performance.now (docs/07 §8.1, §8.3; spike S2).
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright';
@@ -52,39 +53,94 @@ export interface Sandbox {
   close: () => Promise<void>;
 }
 
-export class BrowserPool {
-  private browser: Promise<Browser> | null = null;
-  private closing = false;
+/** One launched Chromium: how many pages it has opened and how many are still open. */
+interface Generation {
+  browser: Promise<Browser>;
+  opened: number;
+  open: number;
+  retired: boolean;
+}
 
-  async get(): Promise<Browser> {
+export class BrowserPool {
+  private current: Generation | null = null;
+  /** Every Chromium still running (the current one and retired ones finishing their last pages). */
+  private readonly live = new Set<Generation>();
+  private closing = false;
+  /** Chromium launches and recycles so far (health and tests). */
+  readonly stats = { launches: 0, recycled: 0 };
+  /** Chromium processes still running. */
+  get running(): number {
+    return this.live.size;
+  }
+
+  /** `recycleAfter`: pages one Chromium may open before new pages go to a fresh one (0 = never). */
+  constructor(private readonly recycleAfter = 0) {}
+
+  /** The Chromium new pages go to, launching (or replacing a retired or crashed one) as needed. */
+  private async generation(): Promise<Generation> {
     if (this.closing) throw TransientError('Render engine is shutting down');
-    if (!this.browser) {
-      const p = chromium.launch({ headless: true, args: CHROMIUM_ARGS }).then(
+    if (!this.current || this.current.retired) {
+      const gen: Generation = { browser: null as unknown as Promise<Browser>, opened: 0, open: 0, retired: false };
+      this.stats.launches++;
+      gen.browser = chromium.launch({ headless: true, args: CHROMIUM_ARGS }).then(
         (b) => {
           b.on('disconnected', () => {
-            if (this.browser === p) this.browser = null;
-            if (!this.closing) logger.warn('render: Chromium disconnected; it will be relaunched on the next job');
+            this.live.delete(gen);
+            if (this.current === gen) this.current = null;
+            if (!this.closing && !gen.retired) logger.warn('render: Chromium disconnected; it will be relaunched on the next job');
           });
           return b;
         },
         (e: Error) => {
-          if (this.browser === p) this.browser = null;
+          this.live.delete(gen);
+          if (this.current === gen) this.current = null;
           throw TransientError(`Chromium failed to launch: ${e.message.split('\n')[0]}`);
         },
       );
-      this.browser = p;
+      this.current = gen;
+      this.live.add(gen);
     }
-    const b = await this.browser;
+    const gen = this.current;
+    const b = await gen.browser;
     if (!b.isConnected()) {
-      this.browser = null;
-      return this.get();
+      if (this.current === gen) this.current = null;
+      return this.generation();
     }
-    return b;
+    return gen;
+  }
+
+  async get(): Promise<Browser> {
+    return (await this.generation()).browser;
+  }
+
+  /** A page of `gen` closed: a retired Chromium is closed once its last page is. */
+  private release(gen: Generation): void {
+    gen.open = Math.max(0, gen.open - 1);
+    if (gen.retired && gen.open === 0) void gen.browser.then((b) => b.close()).catch(() => {});
+  }
+
+  /** Counts a new page on `gen`; past `recycleAfter` pages it is retired (in-flight pages finish on it). */
+  private track(gen: Generation): void {
+    gen.opened++;
+    gen.open++;
+    if (this.recycleAfter > 0 && gen.opened >= this.recycleAfter && !gen.retired) {
+      gen.retired = true;
+      this.stats.recycled++;
+      logger.info({ pages: gen.opened }, 'render: recycling Chromium');
+    }
   }
 
   /** Opens a locked-down page of `width`×`height` CSS px (deviceScaleFactor 1) and loads nothing yet. */
   async open(width: number, height: number): Promise<Sandbox> {
-    const browser = await this.get();
+    const gen = await this.generation();
+    const browser = await gen.browser;
+    this.track(gen);
+    let released = false;
+    const done = () => {
+      if (released) return;
+      released = true;
+      this.release(gen);
+    };
     let context: BrowserContext;
     try {
       context = await browser.newContext({
@@ -99,6 +155,7 @@ export class BrowserPool {
         reducedMotion: 'no-preference',
       });
     } catch (e) {
+      done();
       throw TransientError(`Chromium context failed: ${(e as Error).message.split('\n')[0]}`);
     }
     const networkAttempts: string[] = [];
@@ -142,11 +199,13 @@ export class BrowserPool {
         },
         close: async () => {
           await Promise.race([context.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
+          done();
         },
       };
       return sandbox;
     } catch (e) {
       await context.close().catch(() => {});
+      done();
       throw TransientError(`Chromium page failed: ${(e as Error).message.split('\n')[0]}`);
     }
   }
@@ -181,9 +240,10 @@ export class BrowserPool {
 
   async close(): Promise<void> {
     this.closing = true;
-    const b = this.browser;
-    this.browser = null;
-    if (b) await b.then((x) => x.close()).catch(() => {});
+    this.current = null;
+    const all = [...this.live];
+    this.live.clear();
+    await Promise.all(all.map((g) => g.browser.then((x) => x.close()).catch(() => {})));
   }
 }
 

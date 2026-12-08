@@ -11,12 +11,14 @@ import { ContentService } from './internal/content.service';
 import { PlaybookSummaryController } from './internal/playbook-summary.controller';
 import { PlaybookSummaryService } from './internal/playbook-summary.service';
 import { ContentProcessor } from './internal/processor.service';
+import { SceneLibraryController } from './internal/scene-library.controller';
+import { SceneLibraryService } from './internal/scene-library.service';
 
 /** Phase 4: content steps (niche, research, script, storyboard, voice) and the project's content documents. */
 @Module({
   imports: [AuditModule, AiGatewayModule, MediaModule, RenderModule, StyleModule, LearningModule, IntelModule],
-  controllers: [ContentController, PlaybookSummaryController],
-  providers: [ContentProcessor, ContentService, PlaybookSummaryService],
-  exports: [ContentProcessor, ContentService],
+  controllers: [ContentController, PlaybookSummaryController, SceneLibraryController],
+  providers: [ContentProcessor, ContentService, PlaybookSummaryService, SceneLibraryService],
+  exports: [ContentProcessor, ContentService, SceneLibraryService],
 })
 export class ContentModule {}

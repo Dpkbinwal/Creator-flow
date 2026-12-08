@@ -184,7 +184,7 @@ export class LaunchService {
   /** One answer per person per video; answering again replaces it (the latest final version is recorded). */
   async saveFeedback(a: AuthContext, projectId: string, body: UatFeedbackBody): Promise<UatFeedbackView> {
     const p = await this.project(a, projectId);
-    const latest = await this.prisma.mediaVersion.findFirst({ where: { projectId, format: '9x16' }, orderBy: { version: 'desc' }, select: { id: true } });
+    const latest = await this.prisma.mediaVersion.findFirst({ where: { projectId, master: true }, orderBy: { version: 'desc' }, select: { id: true } });
     if (!latest) throw Errors.conflict('This project has no finished video yet: UAT feedback is about a video.');
     const data = { usable: body.usable, minutes: body.minutes, approvalClear: body.approvalClear ?? null, hadErrors: body.hadErrors, errors: body.hadErrors ? body.errors ?? null : null, notes: body.notes ?? null, mediaVersionId: latest.id };
     const row = await this.prisma.uatFeedback.upsert({

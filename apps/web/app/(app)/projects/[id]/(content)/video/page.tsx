@@ -15,7 +15,7 @@ import { CaptionStylePicker } from '../../../../../../components/caption-style-p
 import { StyleMatchCard } from '../../../../../../components/style-match';
 import { SceneTrimButton } from '../../../../../../components/scene-trim';
 import { cx, Dialog, Facts, Note, NotGenerated, Skeleton } from '../../../../../../components/content';
-import { ApprovalBadge } from '../../../../../../components/review-ui';
+import { ApprovalBadge, ratioLabel } from '../../../../../../components/review-ui';
 import { Icon } from '../../../../../../components/icons';
 import { STATUS_LABEL, StatusDot } from '../../../../../../components/run';
 import { Badge, Button, Card, ErrorBanner, PageHeader, Select, Textarea } from '../../../../../../components/ui';
@@ -544,7 +544,7 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
               <SceneTrimButton videoId={v.videoId} projectId={projectId} scenes={v.scenes.map((s) => ({ sceneNo: s.sceneNo, durationMs: s.durationMs }))}
                 disabled={!regen.ok || rendering} onSaved={() => cmd.mutate({ runId: run.id, node: 'edit', command: 'regenerate' })} />
             )}
-            <Badge>{fmtClock(totalMs)} · {shown?.fps ?? FORMAT.fps} fps · 9:16</Badge>
+            <Badge>{fmtClock(totalMs)} · {shown?.fps ?? FORMAT.fps} fps · {ratioLabel(shown?.width, shown?.height)}</Badge>
           </div>
         </div>
         <div className="p-4 sm:p-5">
@@ -591,7 +591,9 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
                   preload="metadata"
                   onTimeUpdate={(e) => setT(e.currentTarget.currentTime * 1000)}
                   aria-label={`Final video v${shown.version}`}
-                  className="mx-auto aspect-[9/16] w-full max-w-[240px] rounded-ctl bg-black"
+                  // docs/29 V9: the player takes the master's own shape (9:16, 16:9 or 1:1).
+                  className={cx('mx-auto w-full rounded-ctl bg-black', shown.width > shown.height ? 'max-w-[480px]' : shown.width === shown.height ? 'max-w-[320px]' : 'max-w-[240px]')}
+                  style={{ aspectRatio: `${shown.width || 9} / ${shown.height || 16}` }}
                 />
                 <div className="min-w-0 space-y-4">
                   <Facts items={[
@@ -762,7 +764,7 @@ function QcTab({ projectId, v, run, gate }: { projectId: string; v: VideoView; r
         <Card>
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 sm:px-5">
             <h2 className="font-medium">Checks</h2>
-            {r && <span className="text-sm text-fg-3">{r.checks.length} automatic checks on the 9:16 render</span>}
+            {r && <span className="text-sm text-fg-3">{r.checks.length} automatic checks on the {ratioLabel(v.final.width, v.final.height)} render</span>}
           </div>
           <div className="px-4 sm:px-5">
             {r ? <QcChecks checks={r.checks} label="QC checks" /> : <p className="py-6 text-center text-sm text-fg-3">{checking ? 'Running the checks…' : 'No report yet.'}</p>}

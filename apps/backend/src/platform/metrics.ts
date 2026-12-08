@@ -87,6 +87,9 @@ export async function renderMetrics(): Promise<string> {
 /** Serves GET /metrics on its own port (works for api and worker-only processes). Optional bearer token. */
 export function startMetricsServer(port: number, token?: string): Server {
   const server = createServer((req, res) => {
+    // Liveness for worker-only processes, which serve no other HTTP (docs/29 §7 V1: the render worker's healthcheck).
+    // Reveals nothing, so it needs no token.
+    if (req.url === '/healthz' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'text/plain' }).end('ok'); return; }
     if (req.url !== '/metrics' || req.method !== 'GET') { res.writeHead(404).end(); return; }
     if (token && req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return; }
     renderMetrics().then((body) => res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' }).end(body), () => res.writeHead(500).end());

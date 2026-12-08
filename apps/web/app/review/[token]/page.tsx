@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog } from '../../../components/dialog';
 import { Icon } from '../../../components/icons';
 import {
-  APPROVAL_LABEL, ApprovalBadge, CommentComposer, CommentThread, cx, fmtAgo, fmtClock, fmtWhen, initials, ReviewPlayer, TimeChip, usePlayer, type PlayerApi,
+  APPROVAL_LABEL, ApprovalBadge, CommentComposer, CommentThread, cx, fmtAgo, fmtClock, fmtWhen, initials, ratioLabel, ReviewPlayer, TimeChip, usePlayer, type PlayerApi,
 } from '../../../components/review-ui';
 import { Button, Field, Input, PLATFORM_LABEL, Textarea } from '../../../components/ui';
 import { ApiError, type ReviewCommentView, type ReviewPortalView } from '../../../lib/api';
@@ -131,7 +131,7 @@ function Portal({ token, v }: { token: string; v: ReviewPortalView }) {
           <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-sm text-fg-2">
             <span className="rounded-full border border-line-2 px-2 py-px font-mono text-xs">Version {v.version}</span>
             <ApprovalBadge status={v.status} newerVersion={v.newerVersion} />
-            {v.durationMs ? <span className="font-mono text-xs text-fg-3">{fmtClock(v.durationMs)} · 9:16</span> : null}
+            {v.durationMs ? <span className="font-mono text-xs text-fg-3">{fmtClock(v.durationMs)} · {ratioLabel(v.width, v.height)}</span> : null}
             {due && v.status === 'pending' && (
               <span className={cx('inline-flex items-center gap-1', overdue ? 'font-medium text-bad' : 'text-fg-2')}>
                 <Icon name="clock" className="h-3.5 w-3.5" />{overdue ? 'Review was due' : 'Please review by'} {fmtWhen(v.dueAt!)}
@@ -174,6 +174,7 @@ function Portal({ token, v }: { token: string; v: ReviewPortalView }) {
               player={player}
               src={v.videoUrl}
               poster={v.posterUrl}
+              size={v}
               label={`${v.projectTitle}, version ${v.version}`}
               comments={v.comments}
               activeId={active}

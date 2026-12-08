@@ -41,6 +41,8 @@ export const ACTIONS = {
   'approval.read': r('see review status'),
   'intel.read': r('see sources and ideas'),
   'playbook.read': r('see client playbooks'),
+  'library.read': r('see the scene library'),
+  'motion_template.read': r('see Motion templates'),
   'billing.read': r('see billing', false),
   'help.read': r('search help', false),
   'mcp.connect': r('connect over MCP'),
@@ -50,6 +52,8 @@ export const ACTIONS = {
   'review.request': { minRole: 'editor', effect: 'write', keys: true, label: 'send a version for client review' },
   'source.manage': { minRole: 'editor', effect: 'write', keys: false, label: 'manage intel sources' },
   'playbook.edit': { minRole: 'editor', effect: 'write', keys: false, label: 'edit client playbooks' },
+  'library.manage': { minRole: 'editor', effect: 'write', keys: false, label: 'manage the scene library' },
+  'motion_template.manage': { minRole: 'editor', effect: 'write', keys: false, label: 'manage Motion templates' },
   // ── spend (costs AI budget) ──
   'run.start': { minRole: 'editor', effect: 'spend', keys: true, label: 'start pipeline runs' },
   'run.control': { minRole: 'editor', effect: 'spend', keys: false, label: 'pause, resume, retry or regenerate steps' },

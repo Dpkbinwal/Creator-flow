@@ -1,0 +1,58 @@
+# docs/29 §4.4: recording rules the dashboard and the autoscaler share, and alerts for the operator.
+# The app's own alerting (platform alerts e-mail, Ops page) stays the source of truth for business events; these cover
+# the machine: queues backing up, processes stalling, providers failing, scrape targets down.
+groups:
+  - name: creatorflow-recording
+    rules:
+      - record: cf:queue_age_seconds:max
+        expr: max by (queue) (cf_queue_oldest_waiting_seconds)
+      - record: cf:queue_waiting:sum
+        expr: max by (queue) (cf_queue_jobs{state=~"waiting|paused"})
+      - record: cf:step_seconds:p95
+        expr: histogram_quantile(0.95, sum by (le, node) (rate(cf_step_duration_seconds_bucket[15m])))
+      - record: cf:step_seconds:p50
+        expr: histogram_quantile(0.50, sum by (le, node) (rate(cf_step_duration_seconds_bucket[15m])))
+      - record: cf:provider_error_ratio
+        expr: sum by (provider) (rate(cf_provider_calls_total{outcome="error"}[10m])) / clamp_min(sum by (provider) (rate(cf_provider_calls_total[10m])), 1e-9)
+      - record: cf:ai_cost_usd:rate1h
+        expr: sum by (provider) (increase(cf_ai_cost_usd_total[1h]))
+      - record: cf:videos_finished:rate1h
+        expr: sum(increase(cf_step_duration_seconds_count{node="edit",outcome="succeeded"}[1h]))
+
+  - name: creatorflow-alerts
+    rules:
+      - alert: CreatorFlowTargetDown
+        expr: up{job="creatorflow", role="main"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "The backend metrics endpoint is down ({{ $labels.instance }})." }
+      - alert: RenderQueueBackedUp
+        expr: cf:queue_age_seconds:max{queue="render"} > 900
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Render jobs have waited over 15 min. Start the split render worker or add render capacity." }
+      - alert: OrchestrationQueueBackedUp
+        expr: cf:queue_age_seconds:max{queue="orchestration"} > 120
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Step control jobs wait over 2 min: workers are saturated or stuck." }
+      - alert: InteractiveQueueSlow
+        expr: cf:queue_age_seconds:max{queue="interactive"} > 30
+        for: 3m
+        labels: { severity: warning }
+        annotations: { summary: "People wait over 30 s for editor AI actions." }
+      - alert: ProviderErrorsHigh
+        expr: cf:provider_error_ratio > 0.25 and on (provider) sum by (provider) (rate(cf_provider_calls_total[10m])) > 0.01
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.provider }} fails over 25% of calls." }
+      - alert: EventLoopLag
+        expr: cf_event_loop_lag_seconds > 0.5
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Event loop p99 delay over 500 ms on {{ $labels.instance }}." }
+      - alert: PeriodicJobFailing
+        # The app labels these with `job`; Prometheus keeps its own job label and renames the app's to exported_job.
+        expr: increase(cf_periodic_runs_total{outcome="failed"}[30m]) > 3
+        labels: { severity: warning }
+        annotations: { summary: "Periodic job {{ $labels.exported_job }} failed more than 3 times in 30 min." }

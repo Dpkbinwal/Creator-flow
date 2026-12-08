@@ -113,25 +113,25 @@ model Session {
 }
 
 model Workspace {
-  id                    String            @id @default(uuid(7)) @db.Uuid
+  id                    String             @id @default(uuid(7)) @db.Uuid
   name                  String
-  timezone              String            @default("UTC")
-  defaultVideoMode      VideoMode         @default(cheap) @map("default_video_mode")
-  defaultRunMode        RunMode           @default(hybrid) @map("default_run_mode")
-  publishGraceMin       Int               @default(60) @map("publish_grace_min")
-  notificationSettings  Json?             @map("notification_settings")
-  aiMonthlyCap          Decimal           @default(60) @map("ai_monthly_cap") @db.Decimal(12, 2)
-  aiRunCap              Decimal           @default(6) @map("ai_run_cap") @db.Decimal(12, 2)
-  status                WorkspaceStatus   @default(active)
-  suspendedAt           DateTime?         @map("suspended_at") @db.Timestamptz(3)
-  suspendReason         String?           @map("suspend_reason")
-  createdVia            String            @default("seed") @map("created_via") // seed | signup | platform | member
-  limitOverrides        Json?             @map("limit_overrides") // super-admin overrides of plan limits
-  onboardingDismissedAt DateTime?         @map("onboarding_dismissed_at") @db.Timestamptz(3)
-  purgedAt              DateTime?         @map("purged_at") @db.Timestamptz(3) // deleted + 30 days: tenant data erased, tombstone kept
-  version               Int               @default(1)
-  createdAt             DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt             DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+  timezone              String             @default("UTC")
+  defaultVideoMode      VideoMode          @default(cheap) @map("default_video_mode")
+  defaultRunMode        RunMode            @default(hybrid) @map("default_run_mode")
+  publishGraceMin       Int                @default(60) @map("publish_grace_min")
+  notificationSettings  Json?              @map("notification_settings")
+  aiMonthlyCap          Decimal            @default(60) @map("ai_monthly_cap") @db.Decimal(12, 2)
+  aiRunCap              Decimal            @default(6) @map("ai_run_cap") @db.Decimal(12, 2)
+  status                WorkspaceStatus    @default(active)
+  suspendedAt           DateTime?          @map("suspended_at") @db.Timestamptz(3)
+  suspendReason         String?            @map("suspend_reason")
+  createdVia            String             @default("seed") @map("created_via") // seed | signup | platform | member
+  limitOverrides        Json?              @map("limit_overrides") // super-admin overrides of plan limits
+  onboardingDismissedAt DateTime?          @map("onboarding_dismissed_at") @db.Timestamptz(3)
+  purgedAt              DateTime?          @map("purged_at") @db.Timestamptz(3) // deleted + 30 days: tenant data erased, tombstone kept
+  version               Int                @default(1)
+  createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
   members               WorkspaceMember[]
   sessions              Session[]
   clients               Client[]
@@ -139,7 +139,7 @@ model Workspace {
   subscription          Subscription?
   billingProfile        BillingProfile?
   /// Staff-only labels (Admin Panel), e.g. "pilot", "vip".
-  staffTags             String[]          @default([]) @map("staff_tags")
+  staffTags             String[]           @default([]) @map("staff_tags")
   staffNotes            WorkspaceNote[]
   creditNotes           CreditNote[]
   couponRedemptions     CouponRedemption[]
@@ -255,30 +255,32 @@ model BrandKit {
 }
 
 model Project {
-  id            String        @id @default(uuid(7)) @db.Uuid
-  workspaceId   String        @map("workspace_id") @db.Uuid
-  clientId      String        @map("client_id") @db.Uuid
-  title         String
-  videoMode     VideoMode     @default(cheap) @map("video_mode")
-  platforms     Platform[]
-  language      String        @default("en")
-  publishAt     DateTime?     @map("publish_at") @db.Timestamptz(3)
-  status        ProjectStatus @default(draft)
-  noFreeTiers   Boolean       @default(false) @map("no_free_tiers")
-  budgetCap     Decimal?      @map("budget_cap") @db.Decimal(12, 6)
-  topic         String?
-  brief         String? // docs/23: the shared brief every video and idea in the project is generated for
-  targetSeconds Int           @default(60) @map("target_seconds")
-  voice         String?
-  voiceSpeed    Decimal       @default(1) @map("voice_speed") @db.Decimal(3, 2)
-  motionWriter  String?       @map("motion_writer") // FR-MOT-02: preferred Motion HTML provider; null = the workspace route
-  stockFootage  Boolean       @default(false) @map("stock_footage") // FR-VID-02: Cheap scenes try a stock clip first
-  extraFormats  String[]      @default([]) @map("extra_formats") // FR-REN-04: also render 1x1 and/or 16x9
-  version       Int           @default(1)
-  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
-  workspace     Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client        Client        @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  id                String        @id @default(uuid(7)) @db.Uuid
+  workspaceId       String        @map("workspace_id") @db.Uuid
+  clientId          String        @map("client_id") @db.Uuid
+  title             String
+  videoMode         VideoMode     @default(cheap) @map("video_mode")
+  platforms         Platform[]
+  language          String        @default("en")
+  publishAt         DateTime?     @map("publish_at") @db.Timestamptz(3)
+  status            ProjectStatus @default(draft)
+  noFreeTiers       Boolean       @default(false) @map("no_free_tiers")
+  budgetCap         Decimal?      @map("budget_cap") @db.Decimal(12, 6)
+  topic             String?
+  brief             String? // docs/23: the shared brief every video and idea in the project is generated for
+  targetSeconds     Int           @default(60) @map("target_seconds")
+  voice             String?
+  voiceSpeed        Decimal       @default(1) @map("voice_speed") @db.Decimal(3, 2)
+  motionWriter      String?       @map("motion_writer") // FR-MOT-02: preferred Motion HTML provider; null = the workspace route
+  stockFootage      Boolean       @default(false) @map("stock_footage") // FR-VID-02: Cheap scenes try a stock clip first
+  extraFormats      String[]      @default([]) @map("extra_formats") // FR-REN-04: also render reframed copies in these formats
+  aspectRatio       String        @default("9x16") @map("aspect_ratio") // docs/29 V9: the native format (9x16 | 16x9 | 1x1)
+  motionTemplateKey String?       @map("motion_template_key") // docs/29 V10: workspace Motion template (latest version)
+  version           Int           @default(1)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace         Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client            Client        @relation(fields: [clientId], references: [id], onDelete: Restrict)
 
   uatFeedback     UatFeedback[]
   videos          Video[]
@@ -326,7 +328,7 @@ model Video {
   voice         String?
   voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
   music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
-  captionStyle  String?   @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
+  captionStyle  String?     @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
   sceneTrims    Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
   platforms     Platform[] // empty = the project's
   slotAt        DateTime?   @map("slot_at") @db.Timestamptz(3) // the schedule slot it fills (or the manual publish time)
@@ -403,24 +405,24 @@ model StyleReference {
 
 /// docs/27 phase B: a project's Style Pack (what a vision model read from its style references), versioned.
 model StylePack {
-  id               String    @id @default(uuid(7)) @db.Uuid
-  workspaceId      String    @map("workspace_id") @db.Uuid
-  projectId        String    @map("project_id") @db.Uuid
-  version          Int
-  status           String    @default("queued") // queued | building | draft | failed | active | archived
-  attempts         Int       @default(0)
-  lockedAt         DateTime? @map("locked_at") @db.Timestamptz(3)
-  pack             Json?
-  styleRefAssetIds String[]  @default([]) @map("style_ref_asset_ids") @db.Uuid
-  styleRefRoles    String[]  @default([]) @map("style_ref_roles")
-  sourceKey        String    @map("source_key") // the references (id + analysis time) it was built from
-  providerId       String?   @map("provider_id")
-  error            String?
-  createdBy        String    @map("created_by") @db.Uuid
-  editedBy         String?   @map("edited_by") @db.Uuid
-  editedAt         DateTime? @map("edited_at") @db.Timestamptz(3)
-  approvedBy       String?   @map("approved_by") @db.Uuid
-  approvedAt       DateTime? @map("approved_at") @db.Timestamptz(3)
+  id                    String    @id @default(uuid(7)) @db.Uuid
+  workspaceId           String    @map("workspace_id") @db.Uuid
+  projectId             String    @map("project_id") @db.Uuid
+  version               Int
+  status                String    @default("queued") // queued | building | draft | failed | active | archived
+  attempts              Int       @default(0)
+  lockedAt              DateTime? @map("locked_at") @db.Timestamptz(3)
+  pack                  Json?
+  styleRefAssetIds      String[]  @default([]) @map("style_ref_asset_ids") @db.Uuid
+  styleRefRoles         String[]  @default([]) @map("style_ref_roles")
+  sourceKey             String    @map("source_key") // the references (id + analysis time) it was built from
+  providerId            String?   @map("provider_id")
+  error                 String?
+  createdBy             String    @map("created_by") @db.Uuid
+  editedBy              String?   @map("edited_by") @db.Uuid
+  editedAt              DateTime? @map("edited_at") @db.Timestamptz(3)
+  approvedBy            String?   @map("approved_by") @db.Uuid
+  approvedAt            DateTime? @map("approved_at") @db.Timestamptz(3)
   // docs/27 phase C: test rounds (3 stills + a short clip) and the original character sheet.
   testStatus            String    @default("none") @map("test_status") // none | queued | running | ready | failed
   testAttempts          Int       @default(0) @map("test_attempts")
@@ -430,9 +432,9 @@ model StylePack {
   tests                 Json? // the last finished round: shots, clip, notes, the pack hash it used
   characterSheetAssetId String?   @map("character_sheet_asset_id") @db.Uuid
   characterSheetBrief   String?   @map("character_sheet_brief") // the brief the sheet was drawn from
-  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
-  project          Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  project               Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@unique([projectId, version])
   @@index([workspaceId])
@@ -972,10 +974,51 @@ model Scene {
   hasCharacter      Boolean    @map("has_character")
   videoModeOverride String?    @map("video_mode_override")
   assetId           String?    @map("asset_id") @db.Uuid // FR-MED-03: a Media Library asset used instead of generating
+  entityIds         String[]   @default([]) @map("entity_ids") @db.Uuid // docs/29 V6: scene library entities in this scene
   storyboard        Storyboard @relation(fields: [storyboardId], references: [id], onDelete: Cascade)
 
   @@unique([storyboardId, sceneNo])
   @@map("scenes")
+}
+
+/// docs/29 §7 V10: one version of a workspace Motion template (brand tokens + allowed presets). Saves add versions.
+model MotionTemplate {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  key         String
+  version     Int
+  name        String
+  description String?
+  tokens      Json      @default("{}")
+  presets     String[]
+  createdBy   String?   @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  archivedAt  DateTime? @map("archived_at") @db.Timestamptz(3)
+
+  @@unique([workspaceId, key, version])
+  @@map("motion_templates")
+}
+
+/// docs/29 §7 V6: a client's recurring character, setting or prop (scene asset library). Scenes reference it by id.
+model SceneEntity {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  workspaceId      String    @map("workspace_id") @db.Uuid
+  clientId         String    @map("client_id") @db.Uuid
+  kind             String // character | setting | prop
+  name             String
+  aliases          String[]  @default([])
+  description      String
+  referenceAssetId String?   @map("reference_asset_id") @db.Uuid
+  seed             Int
+  licence          String?
+  isDefault        Boolean   @default(false) @map("is_default") // the client's main character: joins every character scene
+  createdBy        String?   @map("created_by") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  archivedAt       DateTime? @map("archived_at") @db.Timestamptz(3)
+
+  @@index([workspaceId])
+  @@map("scene_entities")
 }
 
 /// Stored files (S3/RustFS). Keys are content-addressed per workspace; idempotency_key makes writes repeatable.
@@ -1063,6 +1106,7 @@ model MediaVersion {
   runId        String?    @map("run_id") @db.Uuid
   version      Int
   format       String     @default("9x16")
+  master       Boolean    @default(true) // docs/29 V9: made natively by the pipeline (reviewed, approved, published); false = a reframed copy
   assetId      String     @map("asset_id") @db.Uuid
   thumbAssetId String?    @map("thumb_asset_id") @db.Uuid
   sha256       String
@@ -1310,31 +1354,31 @@ model SimPlatformPost {
 
 /// Lifetime metric totals of one post as of one UTC day (FR-ANL-01). Re-pulling a day upserts the same row.
 model AnalyticsSnapshot {
-  id          String   @id @default(uuid(7)) @db.Uuid
-  workspaceId String   @map("workspace_id") @db.Uuid
-  postId      String   @map("post_id") @db.Uuid
-  day         DateTime @db.Date
-  views       Int      @default(0)
-  likes       Int      @default(0)
-  comments    Int      @default(0)
-  shares      Int      @default(0)
-  watchTimeS  Int      @default(0) @map("watch_time_s")
+  id           String   @id @default(uuid(7)) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  postId       String   @map("post_id") @db.Uuid
+  day          DateTime @db.Date
+  views        Int      @default(0)
+  likes        Int      @default(0)
+  comments     Int      @default(0)
+  shares       Int      @default(0)
+  watchTimeS   Int      @default(0) @map("watch_time_s")
   // Change since the post's previous snapshot (stored so reads are plain indexed sums, NFR-PERF-02)
-  dViews      Int      @default(0) @map("d_views")
-  dLikes      Int      @default(0) @map("d_likes")
-  dComments   Int      @default(0) @map("d_comments")
-  dShares     Int      @default(0) @map("d_shares")
-  dWatchS     Int      @default(0) @map("d_watch_s")
-  retention   Json?
+  dViews       Int      @default(0) @map("d_views")
+  dLikes       Int      @default(0) @map("d_likes")
+  dComments    Int      @default(0) @map("d_comments")
+  dShares      Int      @default(0) @map("d_shares")
+  dWatchS      Int      @default(0) @map("d_watch_s")
+  retention    Json?
   /// docs/29 §9.1 (metric definitions m2): null = not reported by the platform or the granted scopes.
-  engagedViews Int?    @map("engaged_views")
-  avgViewPct  Float?   @map("avg_view_pct")
-  saves       Int?
-  reach       Int?
-  skipRate    Float?   @map("skip_rate")
-  follows     Int?
-  fetchedAt   DateTime @default(now()) @map("fetched_at") @db.Timestamptz(3)
-  post        Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  engagedViews Int?     @map("engaged_views")
+  avgViewPct   Float?   @map("avg_view_pct")
+  saves        Int?
+  reach        Int?
+  skipRate     Float?   @map("skip_rate")
+  follows      Int?
+  fetchedAt    DateTime @default(now()) @map("fetched_at") @db.Timestamptz(3)
+  post         Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@unique([postId, day])
   @@index([workspaceId, day])
@@ -1477,40 +1521,40 @@ model Subscription {
 }
 
 model Invoice {
-  id             String    @id @default(uuid(7)) @db.Uuid
-  workspaceId    String    @map("workspace_id") @db.Uuid
-  number         String    @unique
+  id             String       @id @default(uuid(7)) @db.Uuid
+  workspaceId    String       @map("workspace_id") @db.Uuid
+  number         String       @unique
   kind           String // subscription | renewal | upgrade
   status         String // paid | open | failed | void
-  planId         String    @map("plan_id")
-  periodStart    DateTime  @map("period_start") @db.Timestamptz(3)
-  periodEnd      DateTime  @map("period_end") @db.Timestamptz(3)
+  planId         String       @map("plan_id")
+  periodStart    DateTime     @map("period_start") @db.Timestamptz(3)
+  periodEnd      DateTime     @map("period_end") @db.Timestamptz(3)
   /// Amounts (total, subtotal, tax, lines) are in this currency: USD | INR.
-  currency       String    @default("USD")
-  subtotal       Decimal   @db.Decimal(12, 2)
-  taxTotal       Decimal   @default(0) @map("tax_total") @db.Decimal(12, 2)
-  taxLines       Json      @default("[]") @map("tax_lines")
+  currency       String       @default("USD")
+  subtotal       Decimal      @db.Decimal(12, 2)
+  taxTotal       Decimal      @default(0) @map("tax_total") @db.Decimal(12, 2)
+  taxLines       Json         @default("[]") @map("tax_lines")
   /// The buyer and seller as they were when the invoice was issued (tax invoice details).
   buyer          Json?
   seller         Json?
   /// What was due: subtotal + tax − creditApplied.
-  total          Decimal   @db.Decimal(12, 2)
-  creditApplied  Decimal   @default(0) @map("credit_applied") @db.Decimal(12, 2)
-  refundedTotal  Decimal   @default(0) @map("refunded_total") @db.Decimal(12, 2)
+  total          Decimal      @db.Decimal(12, 2)
+  creditApplied  Decimal      @default(0) @map("credit_applied") @db.Decimal(12, 2)
+  refundedTotal  Decimal      @default(0) @map("refunded_total") @db.Decimal(12, 2)
   /// Staff note, e.g. a bank-transfer reference for a payment marked by hand.
-  staffNote      String?   @map("staff_note")
+  staffNote      String?      @map("staff_note")
   creditNotes    CreditNote[]
-  lines          Json      @default("[]")
-  pmBrand        String?   @map("pm_brand")
-  pmLast4        String?   @map("pm_last4")
-  paymentRef     String?   @map("payment_ref")
-  failureReason  String?   @map("failure_reason")
-  attempts       Int       @default(0)
-  idempotencyKey String    @unique @map("idempotency_key")
-  simulated      Boolean   @default(true)
-  issuedAt       DateTime  @default(now()) @map("issued_at") @db.Timestamptz(3)
-  paidAt         DateTime? @map("paid_at") @db.Timestamptz(3)
-  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lines          Json         @default("[]")
+  pmBrand        String?      @map("pm_brand")
+  pmLast4        String?      @map("pm_last4")
+  paymentRef     String?      @map("payment_ref")
+  failureReason  String?      @map("failure_reason")
+  attempts       Int          @default(0)
+  idempotencyKey String       @unique @map("idempotency_key")
+  simulated      Boolean      @default(true)
+  issuedAt       DateTime     @default(now()) @map("issued_at") @db.Timestamptz(3)
+  paidAt         DateTime?    @map("paid_at") @db.Timestamptz(3)
+  workspace      Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, issuedAt])
   @@map("invoices")
@@ -1695,19 +1739,19 @@ model PlanCatalog {
 
 /// Platform-wide trial settings (one row, id "default").
 model BillingSettings {
-  id        String   @id @default("default")
-  trialDays Int      @default(14) @map("trial_days")
-  trialPlan String   @default("agency") @map("trial_plan")
-  gstRatePct      Decimal @default(18) @map("gst_rate_pct") @db.Decimal(5, 2)
-  sellerLegalName String? @map("seller_legal_name")
-  sellerGstin     String? @map("seller_gstin")
+  id                 String   @id @default("default")
+  trialDays          Int      @default(14) @map("trial_days")
+  trialPlan          String   @default("agency") @map("trial_plan")
+  gstRatePct         Decimal  @default(18) @map("gst_rate_pct") @db.Decimal(5, 2)
+  sellerLegalName    String?  @map("seller_legal_name")
+  sellerGstin        String?  @map("seller_gstin")
   /// GST state code (e.g. "29" Karnataka): same state as the buyer → CGST + SGST, else IGST.
-  sellerState     String? @map("seller_state")
-  sellerAddress   String? @map("seller_address")
+  sellerState        String?  @map("seller_state")
+  sellerAddress      String?  @map("seller_address")
   /// Reports only: rupees per dollar, to compare INR revenue with USD AI cost. Null = not set.
   reportingInrPerUsd Decimal? @map("reporting_inr_per_usd") @db.Decimal(10, 4)
-  updatedBy String?  @map("updated_by") @db.Uuid
-  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  updatedBy          String?  @map("updated_by") @db.Uuid
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("billing_settings")
 }
@@ -1774,18 +1818,18 @@ model BillingProfile {
 
 /// A refund (money returned) or account credit against an invoice, with its share of the GST. Numbered CN-YYYY-NNNNN.
 model CreditNote {
-  id          String    @id @default(uuid(7)) @db.Uuid
-  workspaceId String    @map("workspace_id") @db.Uuid
-  invoiceId   String    @map("invoice_id") @db.Uuid
-  number      String    @unique
+  id               String    @id @default(uuid(7)) @db.Uuid
+  workspaceId      String    @map("workspace_id") @db.Uuid
+  invoiceId        String    @map("invoice_id") @db.Uuid
+  number           String    @unique
   /// refund | credit
-  kind        String
-  currency    String
-  subtotal    Decimal   @db.Decimal(12, 2)
-  taxTotal    Decimal   @default(0) @map("tax_total") @db.Decimal(12, 2)
-  taxLines    Json      @default("[]") @map("tax_lines")
-  total       Decimal   @db.Decimal(12, 2)
-  reason      String
+  kind             String
+  currency         String
+  subtotal         Decimal   @db.Decimal(12, 2)
+  taxTotal         Decimal   @default(0) @map("tax_total") @db.Decimal(12, 2)
+  taxLines         Json      @default("[]") @map("tax_lines")
+  total            Decimal   @db.Decimal(12, 2)
+  reason           String
   /// Refunds only: provider (through Razorpay) | manual (returned by bank, recorded only)
   refundMethod     String?   @map("refund_method")
   /// requested | pending | processed | failed
@@ -1793,10 +1837,10 @@ model CreditNote {
   providerRefundId String?   @unique @map("provider_refund_id")
   refundError      String?   @map("refund_error")
   refundedAt       DateTime? @map("refunded_at") @db.Timestamptz(3)
-  createdBy   String?   @map("created_by") @db.Uuid
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  invoice     Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  createdBy        String?   @map("created_by") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoice          Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
   @@index([workspaceId, createdAt])
   @@index([invoiceId])
@@ -2052,24 +2096,24 @@ model ClientPlaybook {
 
 /// A client's source: an RSS/Atom feed or a web page, fetched by workers through the SSRF-safe fetcher.
 model IntelSource {
-  id            String    @id @default(uuid(7)) @db.Uuid
-  workspaceId   String    @map("workspace_id") @db.Uuid
-  clientId      String    @map("client_id") @db.Uuid
+  id            String      @id @default(uuid(7)) @db.Uuid
+  workspaceId   String      @map("workspace_id") @db.Uuid
+  clientId      String      @map("client_id") @db.Uuid
   kind          String // rss | web
   url           String
   title         String
-  status        String    @default("active") // active | paused | error
-  lastError     String?   @map("last_error")
-  failCount     Int       @default(0) @map("fail_count")
+  status        String      @default("active") // active | paused | error
+  lastError     String?     @map("last_error")
+  failCount     Int         @default(0) @map("fail_count")
   etag          String?
-  lastModified  String?   @map("last_modified")
-  fetchEveryMin Int       @default(180) @map("fetch_every_min")
-  nextFetchAt   DateTime? @default(now()) @map("next_fetch_at") @db.Timestamptz(3)
-  lastFetchedAt DateTime? @map("last_fetched_at") @db.Timestamptz(3)
-  leaseUntil    DateTime? @map("lease_until") @db.Timestamptz(3)
-  createdBy     String?   @map("created_by") @db.Uuid
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  lastModified  String?     @map("last_modified")
+  fetchEveryMin Int         @default(180) @map("fetch_every_min")
+  nextFetchAt   DateTime?   @default(now()) @map("next_fetch_at") @db.Timestamptz(3)
+  lastFetchedAt DateTime?   @map("last_fetched_at") @db.Timestamptz(3)
+  leaseUntil    DateTime?   @map("lease_until") @db.Timestamptz(3)
+  createdBy     String?     @map("created_by") @db.Uuid
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   items         IntelItem[]
 
   @@unique([clientId, url])
@@ -2080,22 +2124,22 @@ model IntelSource {
 
 /// One article / page version. content_hash = exact dedupe; simhash = near-duplicate check within the client.
 model IntelItem {
-  id          String                    @id @default(uuid(7)) @db.Uuid
-  workspaceId String                    @map("workspace_id") @db.Uuid
-  clientId    String                    @map("client_id") @db.Uuid
-  sourceId    String                    @map("source_id") @db.Uuid
+  id          String                   @id @default(uuid(7)) @db.Uuid
+  workspaceId String                   @map("workspace_id") @db.Uuid
+  clientId    String                   @map("client_id") @db.Uuid
+  sourceId    String                   @map("source_id") @db.Uuid
   url         String
   title       String
   author      String?
-  publishedAt DateTime?                 @map("published_at") @db.Timestamptz(3)
+  publishedAt DateTime?                @map("published_at") @db.Timestamptz(3)
   text        String
-  contentHash String                    @map("content_hash")
+  contentHash String                   @map("content_hash")
   simhash     BigInt
   keywords    String[]
-  duplicateOf String?                   @map("duplicate_of") @db.Uuid
-  fetchedAt   DateTime                  @default(now()) @map("fetched_at") @db.Timestamptz(3)
+  duplicateOf String?                  @map("duplicate_of") @db.Uuid
+  fetchedAt   DateTime                 @default(now()) @map("fetched_at") @db.Timestamptz(3)
   tsv         Unsupported("tsvector")?
-  source      IntelSource               @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  source      IntelSource              @relation(fields: [sourceId], references: [id], onDelete: Cascade)
   chunks      IntelChunk[]
 
   @@unique([clientId, contentHash])

@@ -27,9 +27,9 @@ export class ApprovalProcessor {
     const versionId = (out?.data as { mediaVersionId?: string } | null)?.mediaVersionId;
     const version = versionId
       ? await this.prisma.mediaVersion.findUnique({ where: { id: versionId } })
-      : await this.prisma.mediaVersion.findFirst({ where: { videoId: run.videoId, format: '9x16' }, orderBy: { version: 'desc' } });
+      : await this.prisma.mediaVersion.findFirst({ where: { videoId: run.videoId, master: true }, orderBy: { version: 'desc' } });
     if (!version) throw PermanentError('There is no rendered video to send for approval yet. Run Auto edit & render first.');
-    const sameVideoNewer = await this.prisma.mediaVersion.count({ where: { videoId: run.videoId, format: '9x16', version: { gt: version.version } } });
+    const sameVideoNewer = await this.prisma.mediaVersion.count({ where: { videoId: run.videoId, master: true, version: { gt: version.version } } });
     if (sameVideoNewer) throw PermanentError(`Version ${version.version} was replaced by a newer render. Re-render in this run to review the newest video.`);
 
     const live = await this.prisma.approval.findFirst({ where: { mediaVersionId: version.id, status: { not: 'void' } }, select: { id: true } });

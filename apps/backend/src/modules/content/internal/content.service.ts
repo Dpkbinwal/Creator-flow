@@ -18,6 +18,7 @@ import type { AuthContext } from '../../auth/public';
 import { MediaService } from '../../media/public';
 import { RenderService } from '../../render/public';
 import { voiceLines } from './voice-lines';
+import { SceneLibraryService } from './scene-library.service';
 import { scenePrompt } from './prompts';
 
 type Tx = Prisma.TransactionClient;
@@ -59,6 +60,7 @@ export class ContentService implements OnModuleInit {
     private readonly budget: AiBudget,
     private readonly media: MediaService,
     private readonly render: RenderService,
+    private readonly library: SceneLibraryService,
   ) {}
 
   private async project(a: AuthContext, projectId: string) {
@@ -288,6 +290,12 @@ export class ContentService implements OnModuleInit {
     const scenes = [...sb.scenes].sort((x, y) => x.sceneNo - y.sceneNo);
     const assetIds = scenes.map((c) => c.assetId).filter((x): x is string => !!x);
     const assets = new Map((assetIds.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: assetIds } }, select: { id: true, mime: true } }) : []).map((m) => [m.id, m.mime]));
+    // docs/29 V6: the library entities the scenes reference (archived ones still show on the version that used them).
+    const entityIds = [...new Set(scenes.flatMap((c) => c.entityIds))];
+    const entities = new Map((entityIds.length ? await this.prisma.sceneEntity.findMany({ where: { id: { in: entityIds } }, select: { id: true, kind: true, name: true, referenceAssetId: true, archivedAt: true } }) : []).map((e) => [e.id, e]));
+    const entityView = (ids: string[]) => ids.map((id) => entities.get(id)).filter((e): e is NonNullable<typeof e> => !!e).map((e) => ({
+      id: e.id, kind: e.kind as 'character' | 'setting' | 'prop', name: e.name, referenceUrl: e.referenceAssetId ? this.media.fileUrl(e.referenceAssetId) : null, archived: !!e.archivedAt,
+    }));
     const assetView = (id: string | null) => {
       const mime = id ? assets.get(id) : undefined;
       return id && mime ? { id, url: this.media.fileUrl(id), kind: mime.startsWith('video/') ? 'video' as const : 'image' as const } : null;
@@ -304,6 +312,7 @@ export class ContentService implements OnModuleInit {
         transition: c.transition as StoryboardView['scenes'][number]['transition'], hasCharacter: c.hasCharacter,
         videoModeOverride: c.videoModeOverride as StoryboardView['scenes'][number]['videoModeOverride'],
         asset: assetView(c.assetId),
+        entities: entityView(c.entityIds),
       })),
     };
   }
@@ -334,7 +343,7 @@ export class ContentService implements OnModuleInit {
         scenes: {
           create: sb.scenes.map((c) => {
             const x = c.sceneNo === sceneNo ? { ...c, ...patch } : c;
-            return { workspaceId: a.workspaceId, sceneNo: x.sceneNo, durationMs: x.durationMs, narration: x.narration, caption: x.caption, prompt: x.prompt, camera: x.camera, movement: x.movement, transition: x.transition, hasCharacter: x.hasCharacter, videoModeOverride: x.videoModeOverride, assetId: x.assetId };
+            return { workspaceId: a.workspaceId, sceneNo: x.sceneNo, durationMs: x.durationMs, narration: x.narration, caption: x.caption, prompt: x.prompt, camera: x.camera, movement: x.movement, transition: x.transition, hasCharacter: x.hasCharacter, videoModeOverride: x.videoModeOverride, assetId: x.assetId, entityIds: x.entityIds };
           }),
         },
       },
@@ -349,6 +358,11 @@ export class ContentService implements OnModuleInit {
       const asset = await this.prisma.mediaAsset.findFirst({ where: { id: input.assetId, workspaceId: a.workspaceId }, select: { mime: true } });
       if (!asset) throw Errors.notFound('Media asset');
       if (!/^(image|video)\//.test(asset.mime)) throw new AppError(400, 'VALIDATION_FAILED', 'Only a picture or a video clip can be used for a scene.');
+    }
+    if (input.entityIds?.length) {
+      // docs/29 V6: only live entities from this project's client library.
+      const project = await this.prisma.project.findFirstOrThrow({ where: { id: scene.storyboard.projectId, workspaceId: a.workspaceId }, select: { clientId: true } });
+      await this.library.assertUsable(a.workspaceId, project.clientId, input.entityIds);
     }
     const sb = await this.prisma.$transaction((tx) => this.copyStoryboard(tx, a, scene.storyboard, scene.sceneNo, input as Partial<Scene>, 'edited'));
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'content.scene.edit', targetType: 'project', targetId: scene.storyboard.projectId, after: { sceneNo: scene.sceneNo, ...input, version: sb.version }, ip: a.ip });

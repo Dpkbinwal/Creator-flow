@@ -1,0 +1,104 @@
+# docs/29 §4.4 / Stage 7: autoscale workers on QUEUE AGE PER LANE, not CPU (ADR-009 #4).
+#
+# For the hosted shape (Kubernetes + KEDA 2.x + the Prometheus from ops/observability or a managed one). Each lane runs
+# as its own Deployment of the backend image with ROLE=worker and WORKER_QUEUES=<lane> (see workers.yaml). KEDA reads
+# the recording rule cf:queue_age_seconds:max (ops/observability/rules.yml) and adds replicas while the oldest waiting
+# job in that lane is older than the target; it removes them after the cooldown once the lane is drained.
+#
+# Targets follow what a person waits for:
+#   interactive   10 s  (someone is looking at a spinner in the editor)
+#   orchestration 30 s  (step control: advancing runs, gates)
+#   ai-cloud      60 s  (provider API calls; bounded by provider rate limits, so the max stays low)
+#   render        300 s (8 vCPU nodes; a Motion video is 12–20 core-minutes, docs/29 §12)
+#   system        none  (singleton scheduled jobs: exactly one replica, never scaled)
+#
+# Floors keep one warm replica per lane except render, which may scale to zero off-hours (its first job then waits for
+# a node: activationThreshold keeps a single stray job from waking a node for less than 2 minutes of waiting).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: creatorflow-worker-interactive
+  labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: interactive }
+spec:
+  scaleTargetRef: { name: creatorflow-worker-interactive }
+  minReplicaCount: 1
+  maxReplicaCount: 4
+  pollingInterval: 10
+  cooldownPeriod: 300
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: max(cf:queue_age_seconds:max{queue="interactive"})
+        threshold: "10"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: creatorflow-worker-orchestration
+  labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: orchestration }
+spec:
+  scaleTargetRef: { name: creatorflow-worker-orchestration }
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  pollingInterval: 15
+  cooldownPeriod: 300
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: max(cf:queue_age_seconds:max{queue="orchestration"})
+        threshold: "30"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: creatorflow-worker-ai-cloud
+  labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: ai-cloud }
+spec:
+  scaleTargetRef: { name: creatorflow-worker-ai-cloud }
+  minReplicaCount: 1
+  # More replicas do not beat a provider's rate limit; the gateway's per-provider limits still apply across replicas.
+  maxReplicaCount: 4
+  pollingInterval: 15
+  cooldownPeriod: 600
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: max(cf:queue_age_seconds:max{queue="ai-cloud"})
+        threshold: "60"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: creatorflow-worker-render
+  labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: render }
+spec:
+  scaleTargetRef: { name: creatorflow-worker-render }
+  minReplicaCount: 0
+  # docs/29 §12: 4–6 render nodes of 8 vCPU at the 10k-videos-a-month peak.
+  maxReplicaCount: 6
+  pollingInterval: 20
+  # A render takes minutes; do not tear a node down between two videos.
+  cooldownPeriod: 900
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 600
+          policies: [{ type: Pods, value: 1, periodSeconds: 300 }]
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: max(cf:queue_age_seconds:max{queue="render"})
+        threshold: "300"
+        activationThreshold: "120"
+    # Also wake from zero when render jobs are waiting at all for a while (the age gauge needs a scrape to move).
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        query: max(cf:queue_waiting:sum{queue="render"})
+        threshold: "4"
+        activationThreshold: "0"

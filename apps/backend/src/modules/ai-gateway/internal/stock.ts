@@ -11,7 +11,9 @@ import { BadOutputError } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { vendorJson, vendorRequest } from './http';
 
-export interface StockInput { query: string; durationMs: number }
+/** docs/29 V9: the shape the scene is rendered in (the project's aspect ratio). */
+export type StockOrientation = 'portrait' | 'landscape' | 'square';
+export interface StockInput { query: string; durationMs: number; orientation?: StockOrientation }
 export interface StockClip { mp4: Buffer; sourceUrl: string; author: string; licence: string; widthPx: number; heightPx: number; durationS: number }
 export interface StockAdapter {
   stock(input: StockInput, key: string, signal: AbortSignal): Promise<{ data: StockClip | null; units: Record<string, number> }>;
@@ -26,17 +28,19 @@ const TARGET_W = 1080;
 export interface Candidate { pageUrl: string; author: string; durationS: number; files: { url: string; width: number; height: number; bytes?: number }[] }
 
 /** The best file across candidates for a scene of `durationMs`, or null. Exported for tests. */
-export function pickClip(candidates: Candidate[], durationMs: number): { c: Candidate; f: Candidate['files'][number] } | null {
+export function pickClip(candidates: Candidate[], durationMs: number, orientation: StockOrientation = 'portrait'): { c: Candidate; f: Candidate['files'][number] } | null {
+  const [rw, rh] = orientation === 'landscape' ? [16, 9] : orientation === 'square' ? [1, 1] : [9, 16];
   const needS = durationMs / 1000 / MAX_STRETCH;
   let best: { c: Candidate; f: Candidate['files'][number]; score: number } | null = null;
   for (const c of candidates) {
     if (!(c.durationS >= needS)) continue; // too short even when slowed down
     for (const f of c.files) {
       if (!f.url || !(f.width > 0) || !(f.height > 0)) continue;
-      const portrait = f.height > f.width;
-      const covers = Math.min(f.width / 9, f.height / 16) * 9 >= TARGET_W * 0.6; // still sharp after the vertical crop
-      // Lower is better: portrait first, then sharp enough, then the smallest such file.
-      const score = (portrait ? 0 : 1e9) + (covers ? 0 : 1e8) + (covers ? f.width * f.height : -f.width * f.height);
+      const shaped = orientation === 'square' ? true : orientation === 'landscape' ? f.width > f.height : f.height > f.width;
+      // The short side left after cropping to the scene's shape must stay sharp (1080 px short side = TARGET_W).
+      const covers = Math.min(f.width / rw, f.height / rh) * Math.min(rw, rh) >= TARGET_W * 0.6;
+      // Lower is better: the scene's orientation first, then sharp enough, then the smallest such file.
+      const score = (shaped ? 0 : 1e9) + (covers ? 0 : 1e8) + (covers ? f.width * f.height : -f.width * f.height);
       if (!best || score < best.score) best = { c, f, score };
     }
   }
@@ -62,13 +66,13 @@ export function pexelsAdapter(): StockAdapter {
   const VENDOR = 'Pexels';
   return {
     async stock(input, key, signal) {
-      const q = new URLSearchParams({ query: input.query, orientation: 'portrait', size: 'medium', per_page: '15' });
+      const q = new URLSearchParams({ query: input.query, orientation: input.orientation ?? 'portrait', size: 'medium', per_page: '15' });
       const r = await vendorJson<PexelsSearch>(VENDOR, `${config.PEXELS_BASE_URL}/videos/search?${q}`, { method: 'GET', headers: { authorization: key } }, signal);
       const candidates: Candidate[] = (r.videos ?? []).map((v) => ({
         pageUrl: v.url, author: v.user?.name ?? 'Pexels contributor', durationS: v.duration,
         files: (v.video_files ?? []).filter((f) => !f.file_type || f.file_type === 'video/mp4').map((f) => ({ url: f.link, width: f.width ?? 0, height: f.height ?? 0 })),
       }));
-      const pick = pickClip(candidates, input.durationMs);
+      const pick = pickClip(candidates, input.durationMs, input.orientation);
       if (!pick) return { data: null, units: { searches: 1 } };
       const mp4 = await download(VENDOR, pick.f.url, signal);
       return { data: { mp4, sourceUrl: pick.c.pageUrl, author: pick.c.author, licence: 'Pexels License', widthPx: pick.f.width, heightPx: pick.f.height, durationS: pick.c.durationS }, units: { searches: 1 } };
@@ -94,7 +98,7 @@ export function pixabayAdapter(): StockAdapter {
         pageUrl: h.pageURL, author: h.user ?? 'Pixabay contributor', durationS: h.duration,
         files: Object.values(h.videos ?? {}).filter((f): f is PixabayFile => !!f?.url).map((f) => ({ url: f.url, width: f.width, height: f.height, bytes: f.size })),
       }));
-      const pick = pickClip(candidates, input.durationMs);
+      const pick = pickClip(candidates, input.durationMs, input.orientation);
       if (!pick) return { data: null, units: { searches: 1 } };
       const mp4 = await download(VENDOR, pick.f.url, signal);
       return { data: { mp4, sourceUrl: pick.c.pageUrl, author: pick.c.author, licence: 'Pixabay Content License', widthPx: pick.f.width, heightPx: pick.f.height, durationS: pick.c.durationS }, units: { searches: 1 } };

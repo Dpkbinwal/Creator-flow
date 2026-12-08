@@ -91,7 +91,9 @@ export function runQc(i: {
   const m = i.captions ? assMargins(i.captions) : null;
   if (!m) add('safe_area', 'Safe area', i.captions ? 'warn' : 'pass', i.captions ? 'Could not read the caption style' : 'No captions to place');
   else {
-    const vOk = m.vertical >= m.playY * 0.12;
+    // docs/29 V9: the clear band the platform UI needs depends on the frame shape (vertical 12 %, square 8 %, horizontal 5 %).
+    const minV = m.playX > m.playY ? 0.05 : m.playX === m.playY ? 0.08 : 0.12;
+    const vOk = m.vertical >= m.playY * minV;
     const hOk = m.left >= m.playX * 0.05 && m.right >= m.playX * 0.05;
     add('safe_area', 'Safe area', vOk && hOk ? 'pass' : 'fail', `Captions ${Math.round((m.vertical / m.playY) * 100)} % from the ${m.alignment >= 7 ? 'top' : 'bottom'}, side margins ${Math.round((m.left / m.playX) * 100)} % / ${Math.round((m.right / m.playX) * 100)} %`);
   }

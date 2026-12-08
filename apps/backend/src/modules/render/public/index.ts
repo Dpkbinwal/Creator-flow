@@ -4,3 +4,4 @@ export { RenderService } from '../internal/render.service';
 export { contrast } from '../internal/captions';
 export type { Analysis, MotionCheck, Palette, Probe, WordTiming } from '../internal/types';
 export type { ReferenceResult, ReferenceSheet } from '../internal/reference';
+export type { AssembleFiles } from '../internal/assemble';

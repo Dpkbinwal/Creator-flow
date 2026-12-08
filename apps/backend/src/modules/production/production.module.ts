@@ -8,12 +8,14 @@ import { StyleModule } from '../style/public';
 import { ProductionController } from './internal/production.controller';
 import { ProductionService } from './internal/production.service';
 import { ProductionProcessor } from './internal/processor.service';
+import { MotionTemplateController } from './internal/templates.controller';
+import { MotionTemplateService } from './internal/templates.service';
 
 /** Phase 5: visuals and render — scene images and clips by video mode, Motion HTML, final assembly, QC, Video Studio. */
 @Module({
   imports: [AuditModule, AiGatewayModule, MediaModule, RenderModule, ApprovalModule, StyleModule],
-  controllers: [ProductionController],
-  providers: [ProductionProcessor, ProductionService],
-  exports: [ProductionProcessor, ProductionService],
+  controllers: [ProductionController, MotionTemplateController],
+  providers: [ProductionProcessor, ProductionService, MotionTemplateService],
+  exports: [ProductionProcessor, ProductionService, MotionTemplateService],
 })
 export class ProductionModule {}

@@ -14,6 +14,7 @@ import { BrandLogoField } from '../../../../components/brand-logo';
 import { ClientOffboardingCard } from '../../../../components/client-offboarding';
 import { PlaybookCard } from '../../../../components/playbook-card';
 import { IntelCard } from '../../../../components/intel-card';
+import { SceneLibraryCard } from '../../../../components/scene-library';
 import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Project, type RunSummary } from '../../../../lib/api';
 import { useNicheLock } from '../../../../lib/niche-lock';
 import { useMe } from '../../../../lib/session';
@@ -196,6 +197,8 @@ export default function ClientDetail() {
           <IntelCard clientId={c.id} onUse={(o) => { setNp({ title: o.title.slice(0, 120), videoMode: '', topic: o.title.slice(0, 300), opportunityId: o.id }); setNewOpen(true); }} />
 
           <PlaybookCard clientId={c.id} clientName={c.name} />
+
+          <SceneLibraryCard clientId={c.id} clientName={c.name} readOnly={!!c.archivedAt} />
 
           {/* Brand kit */}
           <Card className="overflow-hidden">

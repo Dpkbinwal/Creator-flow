@@ -48,7 +48,7 @@ export class ProjectsService {
     // Per-project video counts for the project cards: all videos, ones with a final render, ones published.
     const ids = r.items.map((p) => p.id);
     const vids = ids.length ? await db.video.findMany({ where: { projectId: { in: ids } }, select: { id: true, projectId: true, status: true } }) : [];
-    const rendered = new Set(vids.length ? (await db.mediaVersion.findMany({ where: { videoId: { in: vids.map((v) => v.id) }, format: '9x16' }, select: { videoId: true }, distinct: ['videoId'] })).map((m) => m.videoId) : []);
+    const rendered = new Set(vids.length ? (await db.mediaVersion.findMany({ where: { videoId: { in: vids.map((v) => v.id) }, master: true }, select: { videoId: true }, distinct: ['videoId'] })).map((m) => m.videoId) : []);
     const counts = (pid: string) => {
       const mine = vids.filter((v) => v.projectId === pid && v.status !== 'cancelled');
       return { total: mine.length, rendered: mine.filter((v) => rendered.has(v.id)).length, published: mine.filter((v) => v.status === 'published').length };
@@ -63,6 +63,7 @@ export class ProjectsService {
     if (!client) throw Errors.notFound('Client');
     if (client.archivedAt) throw Errors.conflict('This client is archived.');
     const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
+    if (input.motionTemplateKey) await this.assertTemplate(a.workspaceId, input.motionTemplateKey);
 
     const p = await db.$transaction(async (tx) => {
       const created = await tx.project.create({
@@ -81,6 +82,8 @@ export class ProjectsService {
           motionWriter: input.motionWriter ?? null,
           stockFootage: input.stockFootage ?? false,
           extraFormats: input.extraFormats ?? [],
+          aspectRatio: input.aspectRatio ?? '9x16',
+          motionTemplateKey: input.motionTemplateKey ?? null,
           ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}),
         },
         include: { client: { select: { name: true } } },
@@ -93,6 +96,12 @@ export class ProjectsService {
     return projectView(p);
   }
 
+  /** docs/29 V10: a project can only point at a live Motion template of its own workspace. */
+  private async assertTemplate(workspaceId: string, key: string): Promise<void> {
+    const t = await this.prisma.tenant(workspaceId).motionTemplate.findFirst({ where: { key, archivedAt: null }, select: { id: true } });
+    if (!t) throw Errors.validation([{ path: 'motionTemplateKey', message: 'No Motion template with that key in this workspace.' }]);
+  }
+
   async get(a: AuthContext, id: string): Promise<ProjectView> {
     Policy.assert(a, 'project.read');
     return projectView(await this.find(a.workspaceId, id));
@@ -102,6 +111,7 @@ export class ProjectsService {
   async update(a: AuthContext, id: string, version: number, input: z.infer<typeof UpdateProjectBody>): Promise<ProjectView> {
     Policy.assert(a, 'project.update');
     const before = await this.find(a.workspaceId, id);
+    if (input.motionTemplateKey) await this.assertTemplate(a.workspaceId, input.motionTemplateKey);
     const data = {
       ...input,
       ...(input.publishAt !== undefined ? { publishAt: input.publishAt ? new Date(input.publishAt) : null } : {}),

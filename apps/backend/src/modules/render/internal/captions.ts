@@ -126,6 +126,17 @@ function beats(phrases: Phrase[], maxWords: number): Phrase[] {
  * from the phrase start), so libass renders them frame-exact with no extra tooling. Scale pops only grow the vertical
  * axis where words share a line, so the line does not jump sideways while it plays.
  */
+/**
+ * docs/29 V9: caption placement per frame shape. Vertical (Reels/Shorts) keeps the bottom ~20 % clear for the platform's
+ * own UI; a horizontal video only needs a small margin and has room for longer lines; square sits in between.
+ * Vertical returns 1s, so 9:16 captions are byte-identical to before.
+ */
+export function captionShape(W: number, H: number) {
+  if (W > H) return { margin: 0.45, size: 1.3, chars: 1.7 };
+  if (W === H) return { margin: 0.7, size: 1.1, chars: 1.25 };
+  return { margin: 1, size: 1, chars: 1 };
+}
+
 function styledCaptions(input: CaptionsInput, style: Exclude<CaptionStyle, 'karaoke'>): string {
   const { width: W, height: H } = input;
   const marginL = Math.round(W * 0.08);
@@ -145,9 +156,10 @@ function styledCaptions(input: CaptionsInput, style: Exclude<CaptionStyle, 'kara
     typewriter: { maxChars: 20, size: 0.047, alignV: 0.22, charW: 0.58 },
     clean: { maxChars: 26, size: 0.038, alignV: 0.2, charW: 0.55 },
   }[style];
-  const maxChars = Math.max(8, Math.min(40, Math.round(input.maxCharsPerLine ?? cfg.maxChars)));
-  const marginV = Math.round(H * cfg.alignV);
-  const fontSize = Math.max(8, Math.round(Math.min(H * cfg.size, (W - marginL - marginR) / (maxChars * cfg.charW))));
+  const shape = captionShape(W, H);
+  const maxChars = Math.max(8, Math.min(shape.chars > 1 ? 48 : 40, Math.round(input.maxCharsPerLine ?? cfg.maxChars * shape.chars)));
+  const marginV = Math.round(H * cfg.alignV * shape.margin);
+  const fontSize = Math.max(8, Math.round(Math.min(H * cfg.size * shape.size, (W - marginL - marginR) / (maxChars * cfg.charW))));
   const outlineW = style === 'clean' ? Math.round(fontSize * 0.35) : Math.max(1, Math.round(fontSize * (style === 'word_pop' ? 0.12 : 0.09) * 10) / 10);
   const shadow = style === 'clean' ? 0 : Math.max(0, Math.round(fontSize * 0.05));
   // Clean = BorderStyle 3: the outline colour becomes a translucent box behind the text.
@@ -230,12 +242,13 @@ function styledCaptions(input: CaptionsInput, style: Exclude<CaptionStyle, 'kara
 export function captionsAss(input: CaptionsInput): string {
   if (input.style && input.style !== 'karaoke') return styledCaptions(input, input.style);
   const { width: W, height: H } = input;
-  const maxChars = Math.max(8, Math.min(40, Math.round(input.maxCharsPerLine ?? 18)));
+  const shape = captionShape(W, H);
+  const maxChars = Math.max(8, Math.min(shape.chars > 1 ? 48 : 40, Math.round(input.maxCharsPerLine ?? 18 * shape.chars)));
   const marginL = Math.round(W * 0.08);
   const marginR = Math.round(W * 0.12); // right-hand action rail (like/comment/share)
-  const marginV = Math.round(H * 0.22); // bottom ~20 % holds the caption/description UI
+  const marginV = Math.round(H * 0.22 * shape.margin); // vertical: the bottom ~20 % holds the caption/description UI
   // Big, but a full line must fit between the margins (bold sans ≈ 0.58 em per character).
-  const fontSize = Math.max(8, Math.round(Math.min(H * 0.047, (W - marginL - marginR) / (maxChars * 0.58))));
+  const fontSize = Math.max(8, Math.round(Math.min(H * 0.047 * shape.size, (W - marginL - marginR) / (maxChars * 0.58))));
   const outlineW = Math.max(1, Math.round(fontSize * 0.09) * 10) / 10;
   const shadow = Math.max(0, Math.round(fontSize * 0.04));
   const font = (input.font ?? 'Arial').replace(/[,\r\n]/g, ' ').trim() || 'Arial';

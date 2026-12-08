@@ -132,9 +132,23 @@ export const BrandKitBody = z
   .strict();
 
 // ---------- projects ----------
-/** FR-REN-04: formats a render can also be made in (9:16 is always made). */
-export const EXTRA_FORMATS = ['1x1', '16x9'] as const;
-export type ExtraFormat = (typeof EXTRA_FORMATS)[number];
+/**
+ * docs/29 §7 V9: the formats a project can render in natively. The project's aspect ratio is its master format (made
+ * by the pipeline: image prompts, Motion layout, captions and QC all in that shape); FR-REN-04 extra formats are
+ * reframed copies of the master (the whole picture on a blurred fill).
+ */
+export const ASPECT_RATIOS = ['9x16', '16x9', '1x1'] as const;
+export type AspectRatio = (typeof ASPECT_RATIOS)[number];
+export const ASPECT_LABEL: Record<AspectRatio, string> = { '9x16': 'Vertical 9:16', '16x9': 'Horizontal 16:9', '1x1': 'Square 1:1' };
+/** Pixel size of a format, from the render size's short and long side (1080 and 1920 by default). */
+export function formatSize(format: string, short: number, long: number): { width: number; height: number } {
+  if (format === '16x9') return { width: long, height: short };
+  if (format === '1x1') return { width: short, height: short };
+  return { width: short, height: long };
+}
+/** FR-REN-04: formats a render can also be copied to (any format but the project's own). */
+export const EXTRA_FORMATS = ASPECT_RATIOS;
+export type ExtraFormat = AspectRatio;
 export const CreateProjectBody = z
   .object({
     clientId: z.string().uuid(),
@@ -153,8 +167,12 @@ export const CreateProjectBody = z
     motionWriter: z.string().refine((id) => !!providerDef(id)?.capabilities.includes('motion_html'), 'Not a Motion HTML writer').nullish(),
     // FR-VID-02: Cheap-mode scenes try a matching stock clip (Pexels/Pixabay) before the Ken Burns still
     stockFootage: z.boolean().optional(),
-    // FR-REN-04: also make 1:1 and/or 16:9 versions of every render
+    // FR-REN-04: also make reframed copies of every render in these formats
     extraFormats: z.array(z.enum(EXTRA_FORMATS)).max(2).refine((xs) => new Set(xs).size === xs.length, 'Each format once').optional(),
+    // docs/29 V9: the format the pipeline renders natively (default vertical 9:16)
+    aspectRatio: z.enum(ASPECT_RATIOS).optional(),
+    // docs/29 V10: the workspace Motion template its Motion scenes use (latest version); null = brand kit and look only
+    motionTemplateKey: z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}$/).nullish(),
   })
   .strict();
 export const UpdateProjectBody = CreateProjectBody.omit({ clientId: true })

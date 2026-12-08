@@ -134,6 +134,7 @@ const DEFS: Omit<ToolDef, 'scope'>[] = [
         videoMode: MODE,
         targetSeconds: { type: 'integer', minimum: 15, maximum: 180, description: 'Video length in seconds (default 60)' },
         platforms: { type: 'array', items: { type: 'string', enum: ['youtube', 'instagram', 'facebook', 'threads'] }, maxItems: 4, description: 'Where the videos will be posted' },
+        aspectRatio: { type: 'string', enum: ['9x16', '16x9', '1x1'], description: 'Video shape: 9x16 vertical (Reels, Shorts; default), 16x9 horizontal (YouTube), 1x1 square' },
       },
       required: ['clientId', 'title'],
       additionalProperties: false,

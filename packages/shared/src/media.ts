@@ -32,7 +32,7 @@ export interface MediaVersionView {
   id: string; version: number; format: string; url: string; downloadUrl: string; thumbUrl: string | null; sha256: string;
   durationMs: number; width: number; height: number; fps: number; sizeBytes: number; runId: string | null; createdAt: string;
   qcStatus: 'pending' | 'pass' | 'warn' | 'fail' | 'overridden';
-  /** FR-REN-04: the 1:1 / 16:9 copies made from this 9:16 master (download only; review and publishing use the master). */
+  /** FR-REN-04: reframed copies made from this master (download only; review and publishing use the master). */
   extraFormats?: { id: string; format: string; width: number; height: number; sizeBytes: number; url: string; downloadUrl: string }[];
 }
 export interface VideoView {

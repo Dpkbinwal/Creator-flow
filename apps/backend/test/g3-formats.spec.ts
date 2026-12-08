@@ -79,7 +79,7 @@ describe('FR-REN-04: 1:1 and 16:9 versions', () => {
     const square = rows.find((x) => x.format === '1x1')!;
     const refused = await agent.post(`${API}/versions/${square.id}/approvals`).set('X-CSRF-Token', csrf).send({});
     expect(refused.status).toBe(409);
-    expect(refused.body.error.message).toMatch(/9:16/);
+    expect(refused.body.error.message).toMatch(/main version/); // docs/29 V9: the master may be any shape
     expect((await agent.post(`${API}/versions/${master.id}/approvals`).set('X-CSRF-Token', csrf).send({})).status).toBe(201);
   });
 });

@@ -190,10 +190,27 @@ export function safeKey(key: string): string {
 }
 
 /** Creates a fresh temp dir under `root/tmp`; the returned cleanup removes it (retrying while Windows releases handles). */
+/** Temp dirs held by jobs of this process: the timed sweep never removes these, however old. */
+const liveTemp = new Set<string>();
+export const isLiveTemp = (dir: string) => liveTemp.has(path.resolve(dir));
+
 export async function makeTempDir(root: string): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const dir = path.join(root, 'tmp', randomUUID());
-  await fsp.mkdir(dir, { recursive: true });
-  return { dir, cleanup: () => fsp.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {}) };
+  const dir = path.resolve(root, 'tmp', randomUUID());
+  liveTemp.add(dir);
+  try {
+    await fsp.mkdir(dir, { recursive: true });
+  } catch (e) {
+    liveTemp.delete(dir);
+    throw e;
+  }
+  return {
+    dir,
+    cleanup: () =>
+      fsp
+        .rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+        .catch(() => {})
+        .finally(() => liveTemp.delete(dir)),
+  };
 }
 
 /** Deterministic PRNG (mulberry32) seeded from a string. */

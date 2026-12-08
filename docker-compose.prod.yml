@@ -76,6 +76,8 @@ services:
       # Cloudflare → cloudflared → web → backend all cross private Docker networks; the edge sends the real client IP.
       TRUST_PROXY: ${TRUST_PROXY:-loopback, linklocal, uniquelocal}
       CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-cf-connecting-ip}
+      # docs/29 §4.4: /metrics on the internal network only (Prometheus in the observability profile scrapes it).
+      METRICS_PORT: 9464
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -97,6 +99,35 @@ services:
     depends_on:
       backend: { condition: service_healthy }
 
+  # docs/29 §7 V1: rendering on its own machine (or its own cores). Off unless started with --profile split-render.
+  # This worker serves only the render lane (Chromium Motion pages, FFmpeg encodes), so a long render never delays
+  # scripts, approvals or publishing. When it runs, set WORKER_QUEUES=orchestration,ai-cloud,system,interactive in
+  # .env.production so the main backend stops taking render jobs. It has its own temp volume and sweeps it itself.
+  # On another machine: run this service there with DATABASE_URL / REDIS_URL / S3_ENDPOINT pointing at this host.
+  render-worker:
+    <<: *restart
+    profiles: [split-render]
+    image: creatorflow-backend:${RELEASE:-latest}
+    env_file: .env.production
+    environment:
+      NODE_ENV: production
+      ROLE: worker
+      WORKER_QUEUES: render
+      METRICS_PORT: 9464
+      DATABASE_URL: postgresql://creatorflow:${POSTGRES_PASSWORD}@postgres:5432/creatorflow
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://storage:9000}
+      GIT_SHA: ${GIT_SHA:-}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9464/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+      retries: 4
+    depends_on:
+      backend: { condition: service_healthy }
+    volumes: [models:/data/hf, render-worker:/data/render]
+
   # HTTPS for the team and the client review links without opening ports: Cloudflare Tunnel → web:3000.
   tunnel:
     <<: *restart
@@ -112,9 +143,49 @@ services:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN}
     depends_on: [web]
 
+  # docs/29 §4.4 metrics dashboard. Off unless started with --profile observability. Grafana binds to this machine
+  # only (http://127.0.0.1:3001, user admin, password GRAFANA_ADMIN_PASSWORD); Prometheus stays internal. The dashboard
+  # "CreatorFlow · Operations" and the alert rules are provisioned from ops/observability (edit there, not in the UI).
+  prometheus:
+    <<: *restart
+    profiles: [observability]
+    image: prom/prometheus:v3.5.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d", "--web.enable-lifecycle"]
+    configs:
+      - { source: metrics_token, target: /etc/prometheus/metrics-token }
+    volumes:
+      - ./ops/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/observability/rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus:/prometheus
+    depends_on: [backend]
+
+  grafana:
+    <<: *restart
+    profiles: [observability]
+    image: grafana/grafana-oss:12.1.1
+    ports: ["127.0.0.1:3001:3000"] # this machine only
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD for --profile observability}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/creatorflow-ops.json
+    volumes:
+      - ./ops/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    depends_on: [prometheus]
+
+configs:
+  # The scrape token: METRICS_TOKEN from .env.production (any value works when the backend has none set).
+  metrics_token:
+    content: ${METRICS_TOKEN:-unset}
+
 volumes:
   pgdata:
   redisdata:
   storagedata:
   models:
   render:
+  render-worker:
+  prometheus:
+  grafana:

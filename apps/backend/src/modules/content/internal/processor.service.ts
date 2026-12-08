@@ -13,6 +13,7 @@ import { graphicScenes, lookRef, storyboardLookLines, storyboardStyle, StyleLook
 import { digest, SKILL_PINS, skillByVersion, skillNamed, type ContextProvider } from './skills';
 import { factCheckPrompt, fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, splitSentences, storyboardPrompt, type Prompt, type TrendSignal } from './prompts';
 import { trendSignalsFor } from './trends';
+import { SceneLibraryService } from './scene-library.service';
 
 export const CONTENT_NODES: NodeId[] = ['niche', 'research', 'script', 'story', 'voice'];
 
@@ -48,6 +49,7 @@ export class ContentProcessor {
     private readonly looks: StyleLookService,
     private readonly learning: LearningService,
     private readonly intel: IntelService,
+    private readonly library: SceneLibraryService,
   ) {}
 
   handles(node: string) {
@@ -328,13 +330,19 @@ export class ContentProcessor {
     const graphic = look && ctx.project.videoMode !== 'motion' ? new Set(graphicScenes(look.pack, scenes)) : new Set<number>();
     // Durations are re-fitted to the script length; scene numbering follows the script (FR-SB-01).
     const durations = fitDurations(value.scenes.map((s) => s.durationMs), totalMs);
-    const cards = value.scenes.map((s, k) => ({
+    // docs/29 §7 V6: scenes are tagged with the client's library entities they mention; the main character joins
+    // every character scene and replaces an invented one (its description, and its reference image when it has one).
+    const library = await this.library.forClient(ctx.project.workspaceId, ctx.project.clientId);
+    const main = library.find((e) => e.isDefault && e.kind === 'character') ?? null;
+    if (main && value.scenes.some((s) => s.hasCharacter)) value.character = { description: main.description.slice(0, 600) };
+    const cards = this.library.tag(value.scenes.map((s, k) => ({
       ...s, sceneNo: k + 1, durationMs: durations[k], narration: scenes[k]?.text ?? '', caption: scenes[k]?.caption ?? '',
       videoModeOverride: s.videoModeOverride ?? (graphic.has(k + 1) ? ('motion' as const) : null),
-    }));
+    })), library);
+    const characterRef = main && value.character && main.referenceAssetId ? main.referenceAssetId : null;
     const id = randomUUID();
     return this.result(
-      { storyboardId: id, scriptId: script.id, scriptVersion: script.version, style: value.style, character: value.character, totalMs, scenes: cards, promptVersion: storyboardPrompt.version, stylePack: lookRef(look), graphicScenes: [...graphic] },
+      { storyboardId: id, scriptId: script.id, scriptVersion: script.version, style: value.style, character: value.character, totalMs, scenes: cards, promptVersion: storyboardPrompt.version, stylePack: lookRef(look), graphicScenes: [...graphic], entities: library.filter((e) => cards.some((c) => c.entityIds.includes(e.id))).map((e) => ({ id: e.id, kind: e.kind, name: e.name })) },
       calls,
       async (tx) => {
         if (await tx.storyboard.findUnique({ where: { sourceKey: ctx.sourceKey } })) return;
@@ -342,8 +350,8 @@ export class ContentProcessor {
         await tx.storyboard.create({
           data: {
             id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, scriptId: script.id, version: v + 1, style: value.style,
-            character: value.character ? json(value.character) : Prisma.DbNull, source: 'generated', providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
-            scenes: { create: cards.map((c) => ({ workspaceId: ctx.project.workspaceId, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt, camera: c.camera, movement: c.movement, transition: c.transition, hasCharacter: c.hasCharacter, videoModeOverride: c.videoModeOverride })) },
+            character: value.character ? json(value.character) : Prisma.DbNull, characterRefAssetId: characterRef, source: 'generated', providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
+            scenes: { create: cards.map((c) => ({ workspaceId: ctx.project.workspaceId, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt, camera: c.camera, movement: c.movement, transition: c.transition, hasCharacter: c.hasCharacter, videoModeOverride: c.videoModeOverride, entityIds: c.entityIds })) },
           },
         });
       },

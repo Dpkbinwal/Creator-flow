@@ -10,7 +10,7 @@ import { DecisionNote, linkCls, ReviewLinks, SendForReviewButton } from '../../.
 import { Icon, type IconName } from '../../../components/icons';
 import { Avatar, EmptyHero, SearchBox, StatTile } from '../../../components/list-kit';
 import {
-  ApprovalBadge, CommentComposer, CommentThread, cx, fmtAgo, fmtClock, fmtDay, fmtWhen, ReviewPlayer, usePlayer,
+  ApprovalBadge, CommentComposer, CommentThread, cx, fmtAgo, fmtClock, fmtDay, fmtWhen, ratioLabel, ReviewPlayer, usePlayer,
 } from '../../../components/review-ui';
 import { Breadcrumbs, Card, Empty, ErrorBanner, Skeleton } from '../../../components/ui';
 import { ApiError, type ApprovalView } from '../../../lib/api';
@@ -285,7 +285,7 @@ function ApprovalDetail({ id }: { id: string }) {
               {a.clientEmail && <span className="inline-flex items-center gap-1 text-fg-3"><Icon name="mail" className="h-3.5 w-3.5" />{a.clientEmail}</span>}
               {a.dueAt && <span className={cx('inline-flex items-center gap-1', late ? 'font-medium text-bad' : 'text-fg-3')}><Icon name="calendar" className="h-3.5 w-3.5" />Due {fmtWhen(a.dueAt)}{late ? ' · overdue' : ''}</span>}
             </p>
-            <p className="mt-1.5 font-mono text-xs text-fg-3">v{a.version} · 9:16{a.durationMs ? ` · ${fmtClock(a.durationMs)}` : ''} · <span title={`SHA-256 ${a.sha256}`}>sha {a.sha256.slice(0, 10)}…</span></p>
+            <p className="mt-1.5 font-mono text-xs text-fg-3">v{a.version} · {ratioLabel(a.width, a.height)}{a.durationMs ? ` · ${fmtClock(a.durationMs)}` : ''} · <span title={`SHA-256 ${a.sha256}`}>sha {a.sha256.slice(0, 10)}…</span></p>
           </div>
           <div className="flex flex-wrap gap-2">
             {a.status === 'approved' && (
@@ -331,6 +331,7 @@ function ApprovalDetail({ id }: { id: string }) {
             player={player}
             src={a.videoUrl}
             poster={a.thumbUrl}
+            size={a}
             label={`${a.projectTitle} v${a.version}`}
             comments={comments}
             activeId={active}

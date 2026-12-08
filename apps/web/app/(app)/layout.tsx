@@ -34,6 +34,7 @@ const NAV: NavGroup[] = [
     { label: 'Voice Studio', icon: 'mic', tab: 'voice' },
     { label: 'AI Video Studio', icon: 'video', tab: 'video' },
     { label: 'Media Library', icon: 'image', href: '/media' },
+    { label: 'Motion templates', icon: 'palette', href: '/templates' },
   ] },
   { title: 'Deliver', items: [
     { label: 'Client Approval', icon: 'check', href: '/approvals', count: 'approvals' },

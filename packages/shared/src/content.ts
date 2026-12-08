@@ -154,6 +154,8 @@ export interface SceneView extends StoryScene {
   id: string; narration: string; caption: string;
   /** FR-MED-03: a Media Library picture or clip used instead of generating this scene's visual. */
   asset: { id: string; url: string; kind: 'image' | 'video' } | null;
+  /** docs/29 V6: the scene library entities in this scene (characters, settings, props). */
+  entities: { id: string; kind: 'character' | 'setting' | 'prop'; name: string; referenceUrl: string | null; archived: boolean }[];
 }
 export interface StoryboardView {
   id: string; version: number; scriptId: string; scriptVersion: number; stale: boolean; style: string;
@@ -195,6 +197,8 @@ export const PatchSceneBody = z
     videoModeOverride: StoryScene.shape.videoModeOverride.optional(),
     /** FR-MED-03: use a Media Library asset for this scene; null = generate again. */
     assetId: z.string().uuid().nullable().optional(),
+    /** docs/29 V6: the scene library entities (characters, settings, props) in this scene; [] = none. */
+    entityIds: z.array(z.string().uuid()).max(8).optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, 'Nothing to change');
@@ -205,6 +209,78 @@ export const VoicePreviewBody = z
 export const ProjectVoiceBody = z
   .object({ voice: z.string().refine((v) => VOICES.some((x) => x.id === v), 'Unknown voice'), speed: z.number().min(0.5).max(2) })
   .strict();
+
+// ───────────────────────── scene asset library (docs/29 §7 V6) ─────────────────────────
+
+export const SCENE_ENTITY_KINDS = ['character', 'setting', 'prop'] as const;
+export type SceneEntityKind = (typeof SCENE_ENTITY_KINDS)[number];
+export const SCENE_ENTITY_LABEL: Record<SceneEntityKind, string> = { character: 'Character', setting: 'Setting', prop: 'Prop' };
+const entityName = z.string().trim().min(1, 'Give it a name.').max(60);
+export const CreateSceneEntityBody = z
+  .object({
+    kind: z.enum(SCENE_ENTITY_KINDS),
+    name: entityName,
+    /** Other words scenes may use for it ("the café", "Maya"); matched like the name. */
+    aliases: z.array(entityName).max(8).default([]),
+    description: z.string().trim().min(10, 'Describe it in a sentence or two (10+ characters).').max(600),
+    /** An image from the Media Library that shows it (a character sheet, the real kitchen, the product). */
+    referenceAssetId: z.string().uuid().nullable().optional(),
+    licence: z.string().trim().max(200).nullable().optional(),
+    /** The client's main character: added to every scene with a character. */
+    isDefault: z.boolean().optional(),
+  })
+  .strict()
+  .refine((v) => !v.isDefault || v.kind === 'character', { message: 'Only a character can be the main character.', path: ['isDefault'] });
+export const UpdateSceneEntityBody = z
+  .object({
+    name: entityName.optional(),
+    aliases: z.array(entityName).max(8).optional(),
+    description: z.string().trim().min(10).max(600).optional(),
+    referenceAssetId: z.string().uuid().nullable().optional(),
+    licence: z.string().trim().max(200).nullable().optional(),
+    isDefault: z.boolean().optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, 'Nothing to change');
+export interface SceneEntityView {
+  id: string;
+  clientId: string;
+  kind: SceneEntityKind;
+  name: string;
+  aliases: string[];
+  description: string;
+  referenceAssetId: string | null;
+  referenceUrl: string | null;
+  seed: number;
+  licence: string | null;
+  isDefault: boolean;
+  /** Storyboard scenes that use it (all versions of every video of the client). */
+  sceneCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * docs/29 V6: which library entities a scene shows, from its words. An entity matches when its name or an alias
+ * appears as whole words in the scene's narration, caption or visual prompt (case-insensitive); the client's main
+ * character joins every scene that has a character. The storyboard editor can change the result per scene.
+ */
+export function matchSceneEntities(
+  scene: { narration?: string; caption?: string; prompt: string; hasCharacter: boolean },
+  entities: { id: string; kind: string; name: string; aliases: string[]; isDefault: boolean }[],
+): string[] {
+  const text = ` ${[scene.narration ?? '', scene.caption ?? '', scene.prompt].join(' ').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  const said = (w: string) => {
+    const t = w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    return t.length > 0 && text.includes(` ${t} `);
+  };
+  const out: string[] = [];
+  for (const e of entities) {
+    const hit = said(e.name) || e.aliases.some(said) || (e.isDefault && e.kind === 'character' && scene.hasCharacter);
+    if (hit && !out.includes(e.id)) out.push(e.id);
+  }
+  return out.slice(0, 8);
+}
 
 // ───────────────────────── fact check (docs/29 §8.3) ─────────────────────────
 

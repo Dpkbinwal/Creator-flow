@@ -7,7 +7,7 @@ import { promises as fsp } from 'fs';
 import * as path from 'path';
 import { PermanentError } from '@cf/shared';
 import { musicBed, parseWavHeader, type BedStyle } from './audio';
-import { ffmpeg, probeFile } from './ffmpeg';
+import { encodeWithFallback, ffmpeg, probeFile } from './ffmpeg';
 import { JobScope, makeTempDir } from './util';
 
 export interface AssembleInput {
@@ -51,23 +51,61 @@ export async function measureLoudness(inputs: string[], graph: string, scope: Jo
   return { i, tp };
 }
 
+/**
+ * docs/29 §7 V12: the same assembly from files on disk (clips, voice, intro/outro) to `outFile`, so the caller can
+ * stream media from storage to disk and back without holding whole videos in memory.
+ */
+export interface AssembleFiles extends Omit<AssembleInput, 'clips' | 'voiceWav' | 'intro' | 'outro'> {
+  clips: string[];
+  voice: string;
+  intro?: { file: string; ms: number } | null;
+  outro?: { file: string; ms: number } | null;
+}
+
+/** Buffer in, Buffer out (small inputs, tests). Writes the inputs to a temp dir and runs {@link assembleFiles}. */
 export async function assemble(input: AssembleInput, workRoot: string, scope: JobScope): Promise<{ mp4: Buffer; durationMs: number }> {
+  if (!input.clips.length) throw PermanentError('assemble needs at least one clip');
+  const tmp = await makeTempDir(workRoot);
+  try {
+    const f = (name: string) => path.join(tmp.dir, name);
+    const clips = input.clips.map((_, i) => f(`in-clip-${String(i).padStart(3, '0')}.mp4`));
+    await Promise.all(input.clips.map((c, i) => fsp.writeFile(clips[i], c)));
+    await fsp.writeFile(f('in-voice.wav'), input.voiceWav);
+    if (input.intro) await fsp.writeFile(f('in-intro.mp4'), input.intro.clip);
+    if (input.outro) await fsp.writeFile(f('in-outro.mp4'), input.outro.clip);
+    const { durationMs } = await assembleFiles(
+      {
+        ...input,
+        clips,
+        voice: f('in-voice.wav'),
+        intro: input.intro ? { file: f('in-intro.mp4'), ms: input.intro.ms } : null,
+        outro: input.outro ? { file: f('in-outro.mp4'), ms: input.outro.ms } : null,
+      },
+      f('final.mp4'),
+      workRoot,
+      scope,
+    );
+    return { mp4: await fsp.readFile(f('final.mp4')), durationMs };
+  } finally {
+    await tmp.cleanup();
+  }
+}
+
+export async function assembleFiles(input: AssembleFiles, outFile: string, workRoot: string, scope: JobScope): Promise<{ durationMs: number }> {
   const { width: W, height: H, fps } = input;
   if (!input.clips.length) throw PermanentError('assemble needs at least one clip');
   const tmp = await makeTempDir(workRoot);
   try {
-    const clipFiles = input.clips.map((_, i) => `clip-${String(i).padStart(3, '0')}.mp4`);
-    await Promise.all(input.clips.map((c, i) => fsp.writeFile(path.join(tmp.dir, clipFiles[i]), c)));
-    await fsp.writeFile(path.join(tmp.dir, 'voice.wav'), input.voiceWav);
-    const wav = parseWavHeader(input.voiceWav);
-    const voiceMs = wav?.durationMs ?? (await probeFile(path.join(tmp.dir, 'voice.wav'), scope.signal)).durationMs;
+    const clipFiles = input.clips.map((c) => path.resolve(c));
+    const voiceFile = path.resolve(input.voice);
+    // The voice is a WAV of a few MB at most; its header gives the exact length (ffprobe is the fallback).
+    const wav = parseWavHeader(await fsp.readFile(voiceFile));
+    const voiceMs = wav?.durationMs ?? (await probeFile(voiceFile, scope.signal)).durationMs;
     if (!(voiceMs > 0)) throw PermanentError('The voice track is empty or unreadable');
     const introMs = input.intro ? input.intro.ms : 0;
     const outroMs = input.outro ? input.outro.ms : 0;
     const VS = (voiceMs / 1000).toFixed(3); // the scenes span the voice
     const D = ((introMs + voiceMs + outroMs) / 1000).toFixed(3); // the whole video
-    if (input.intro) await fsp.writeFile(path.join(tmp.dir, 'intro.mp4'), input.intro.clip);
-    if (input.outro) await fsp.writeFile(path.join(tmp.dir, 'outro.mp4'), input.outro.clip);
     const hasCaptions = !!input.captionsAss?.trim();
     if (hasCaptions) await fsp.writeFile(path.join(tmp.dir, 'captions.ass'), input.captionsAss!, 'utf8');
     const hasFonts = hasCaptions && !!input.fonts?.length;
@@ -91,7 +129,7 @@ export async function assemble(input: AssembleInput, workRoot: string, scope: Jo
         `[vm][duck]amix=inputs=2:duration=first:normalize=0[mix]`,
       ].join(';');
     };
-    const audioInputs = ['voice.wav', ...(hasMusic ? ['music.wav'] : [])];
+    const audioInputs = [voiceFile, ...(hasMusic ? ['music.wav'] : [])];
     // Loudness: measured gain + limiter, re-measured until within tolerance (single-pass loudnorm undershoots on
     // peaky speech because its true-peak limiter holds the level down).
     let gain = 0;
@@ -128,24 +166,28 @@ export async function assemble(input: AssembleInput, workRoot: string, scope: Jo
     const vout = `[vall]trim=duration=${D},setpts=PTS-STARTPTS${hasCaptions ? `,subtitles=filename=captions.ass${hasFonts ? ':fontsdir=fonts' : ''}` : ''},format=yuv420p[vout]`;
     const graph = [...vparts, concat, fitted, ...bookends, vout, audioGraph(V, M), `${chain(gain)},aresample=48000[aout]`].join(';');
 
-    const args = [
-      '-y', '-loglevel', 'error',
+    const inputs = [
       ...clipFiles.flatMap((f) => ['-i', f]),
-      '-i', 'voice.wav',
+      '-i', voiceFile,
       ...(hasMusic ? ['-i', 'music.wav'] : []),
-      ...(input.intro ? ['-i', 'intro.mp4'] : []),
-      ...(input.outro ? ['-i', 'outro.mp4'] : []),
-      '-filter_complex', graph,
-      '-map', '[vout]', '-map', '[aout]',
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(fps), '-g', String(fps * 2),
-      '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
-      '-t', D, '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', 'out.mp4',
+      ...(input.intro ? ['-i', path.resolve(input.intro.file)] : []),
+      ...(input.outro ? ['-i', path.resolve(input.outro.file)] : []),
     ];
-    await ffmpeg(args, { signal: scope.signal, cwd: tmp.dir });
-    const outFile = path.join(tmp.dir, 'out.mp4');
-    const p = await probeFile(outFile, scope.signal);
-    const mp4 = await fsp.readFile(outFile);
-    return { mp4, durationMs: p.durationMs };
+    const out = path.resolve(outFile);
+    await encodeWithFallback(
+      (video) => [
+        '-y', '-loglevel', 'error', ...inputs,
+        '-filter_complex', graph,
+        '-map', '[vout]', '-map', '[aout]',
+        ...video, '-r', String(fps), '-g', String(fps * 2),
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
+        '-t', D, '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', out,
+      ],
+      20,
+      { signal: scope.signal, cwd: tmp.dir },
+    );
+    const p = await probeFile(out, scope.signal);
+    return { durationMs: p.durationMs };
   } finally {
     await tmp.cleanup();
   }

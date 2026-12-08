@@ -183,6 +183,14 @@ const schema = z.object({
   MOTION_VALIDATE_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000), // contract check, incl. infinite-loop kill
   MOTION_RENDER_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000), // per-scene render (docs/07 §8.4: 5 min)
   RENDER_CHECKPOINT_TTL_H: z.coerce.number().positive().default(24), // abandoned Motion checkpoints older than this are swept
+  // docs/29 §7 V1: each render process sweeps its own work dir on a timer (a render box has its own disk, so the
+  // cluster-wide retention job never sees it); temp dirs no job of this process holds are removed past RENDER_TEMP_TTL_MIN.
+  RENDER_SWEEP_MS: z.coerce.number().int().nonnegative().default(15 * 60_000), // 0 = startup only
+  RENDER_TEMP_TTL_MIN: z.coerce.number().positive().default(120),
+  // docs/29 §7 V12: final encodes on an NVIDIA (nvenc) or Intel (qsv) GPU, falling back to libx264. Off by default:
+  // hardware encodes are not bit-for-bit repeatable.
+  RENDER_HW_ENCODER: z.enum(['none', 'nvenc', 'qsv']).default('none'),
+  RENDER_BROWSER_RECYCLE_AFTER: z.coerce.number().int().nonnegative().default(200), // pages per Chromium before a fresh one (0 = never)
   RENDER_WIDTH: z.coerce.number().int().positive().default(1080), // output format used by the pipeline (tests shrink it)
   RENDER_HEIGHT: z.coerce.number().int().positive().default(1920),
   RENDER_FPS: z.coerce.number().int().positive().default(30),

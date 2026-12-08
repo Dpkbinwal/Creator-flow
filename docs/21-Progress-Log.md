@@ -170,6 +170,57 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Scene asset library (V6) and Motion template registry (V10) ✅
+- **V6 scene library** (migration 0068 `scene_entities`, `scenes.entity_ids`):
+  - On the client page, **Scene library** lists the client's characters, settings and props. Each has a name, aliases, a description, an optional reference picture from the Media Library, a seed and a licence note. One character can be the **main character**. Up to 40 per client; names are unique per kind.
+  - API: `GET/POST /clients/:id/library`, `PATCH/DELETE /library/:id` (policy `library.read` / `library.manage`, closed to API keys). Changes are audited (`library.entity.*`).
+  - Storyboards tag each scene with the entities its narration, caption or prompt names (whole words, aliases count); the main character joins every character scene and replaces an invented one.
+  - The image step adds each tagged entity's description to the prompt and uses the library reference picture when the scene has none. A generated character sheet is saved back to the library, so later videos reuse it.
+  - The storyboard editor shows the tags on each scene and can change them (only to this client's live entities).
+- **V10 Motion templates** (migration 0069 `motion_templates`, `projects.motion_template_key`):
+  - A template is data: a name, brand tokens (background, text and accent colours, weight, case, type style, motion easing, energy) and the presets the Motion writer may use. Every save is a new version; old versions stay.
+  - It must keep at least one of Hook, Kinetic text or Sketch explainer, so any scene can be drawn.
+  - **Route:** `/templates` (sidebar **Motion templates**, after Media Library). Editor on the left, a live sandboxed preview on the right (layout, shape and the client brand kit to fill unset tokens), version history with restore, archive.
+  - Project settings has a **Motion template** picker. A project can only name a live template of its own workspace.
+  - Runs use the latest version: tokens override the brand kit and approved look; the deterministic chooser and the writer prompt keep to the allowed presets; a writer that picks another preset is sent back to repair. Each Motion scene output records `motionTemplate {key, version}`.
+  - API: `GET/POST /motion-templates`, `POST /motion-templates/preview`, `GET /motion-templates/:key/versions`, `PUT/DELETE /motion-templates/:key` (policy `motion_template.read` / `.manage`). Archiving clears projects that used it; re-creating the name continues its versions.
+- **Tests:** `stage6-scene-library.spec.ts` and `stage6-templates.spec.ts` 8/8. Backend and web typecheck clean.
+
+### 2026-12-08 — Video engine v2: native formats (V9), render reliability (V1), streaming media (V12), benchmark harness (V3) ✅
+- **V9 native aspect ratios:**
+  - Every project has a **Video shape**: 9:16, 16:9 or 1:1. Set it in Project settings, or with `aspectRatio` on `POST /projects` and the MCP `create_project` tool.
+  - The video is made in that shape from the start:
+    - image prompts get a composition hint;
+    - stock search asks Pexels for landscape, portrait or square clips;
+    - Motion scenes lay out for the frame;
+    - captions move lower and get bigger, with longer lines, on wide frames;
+    - QC checks resolution and caption safe areas against that shape.
+  - Its version is the **master** (`media_versions.master`, migration 0067). Review, approval, launch and publishing use the master.
+  - Extra formats are reframed copies (`master = false`) and cannot be sent for review. A 16:9 project can now ask for a 9:16 copy.
+  - The video page, review page and approvals list size the player to the video's shape.
+- **V1 render reliability:**
+  - Chromium is recycled after `RENDER_BROWSER_RECYCLE_AFTER` pages (200). Pages still open finish on the old browser, which closes after its last page.
+  - Each render process sweeps its own work dir every `RENDER_SWEEP_MS` (15 min): temp dirs older than `RENDER_TEMP_TTL_MIN` that no job of the process holds, and old Motion checkpoints. A render box has its own disk, so the cluster-wide retention job never cleaned it.
+  - The watchdog still starts at slot acquire, now covered by a test.
+  - New gauges: `cf_render_jobs_running/waiting`, `cf_render_browsers`, `cf_render_browser_recycles_total`, `cf_render_swept_dirs_total`. Worker-only processes answer `/healthz` on the metrics port.
+  - `docker-compose.prod.yml` has a `render-worker` service under the `split-render` profile (`ROLE=worker`, `WORKER_QUEUES=render`, its own temp volume).
+- **V12 streaming media:**
+  - `MediaService.putFile` and `downloadToFile` stream (hash in one pass, upload from the file).
+  - Edit downloads clips and voice into one work dir, assembles file to file (`assembleFiles`), and uploads the master and each reframed copy from disk.
+  - QC streams the master to disk once; probe, analysis and every scene frame read that file. QC used to load it into memory and rewrite it to a temp file for every frame.
+  - Optional `RENDER_HW_ENCODER=nvenc|qsv` with a libx264 fallback, sticky after the first failure. Off by default, because hardware encodes are not bit-for-bit repeatable.
+- **V3 benchmark harness:**
+  - `pnpm --filter @cf/backend bench -- --modes cheap,motion,premium --runs 2 --seconds 60` boots the real app with simulated AI at near-zero latency.
+  - It reports p50/p95 wall time per video and step, Motion capture and encode frames per second per core, peak memory, a determinism hash check and AI cost per minute.
+  - It uses its own `creatorflow_bench` database, created and migrated on first use. The first full run shared the test database, and a Jest run wiped it mid-benchmark.
+  - A failed run is now recorded in the report instead of stopping the benchmark.
+  - The published report needs a run on a quiet machine (see below).
+- **Tests:**
+  - `stage6-formats` 3/3 (sizes, a native 16:9 master with a 9:16 copy and QC pass, a square Motion project);
+  - `stage6-render-reliability` 5/5 (recycling, timed sweep, watchdog, gauges, `/healthz`);
+  - `stage6-streaming` 3/3 (file put/get, a real run where edit and QC load no clip or render into memory, encoder fallback).
+
+
 ### 2026-12-08 — Platform guide in the app (/guide) ✅
 - **Route:** `/guide` (signed-in), shown as **Platform guide** at the end of the sidebar Admin group. Settings → Help links to it.
 - **Source:** the page renders `docs/30-Platform-Guide.md` directly when it is built (and on every request in dev), so the doc and the page cannot drift. The web Dockerfile copies the file into the image.

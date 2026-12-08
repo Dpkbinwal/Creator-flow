@@ -123,7 +123,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     if (!rows.length) return [];
     const versions = await this.prisma.mediaVersion.findMany({ where: { id: { in: rows.map((r) => r.mediaVersionId) } } });
     const projects = await this.prisma.project.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.projectId))] } }, select: { id: true, title: true, clientId: true, client: { select: { name: true } } } });
-    const latest = await this.prisma.mediaVersion.groupBy({ by: ['videoId'], where: { videoId: { in: [...new Set(rows.map((r) => r.videoId))] }, format: '9x16' }, _max: { version: true } });
+    const latest = await this.prisma.mediaVersion.groupBy({ by: ['videoId'], where: { videoId: { in: [...new Set(rows.map((r) => r.videoId))] }, master: true }, _max: { version: true } });
     const videos = await this.prisma.video.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.videoId))] } }, select: { id: true, title: true, seq: true } });
     const userIds = [...new Set(rows.flatMap((r) => r.links.map((l) => l.createdBy)).filter((x): x is string => !!x))];
     const users = userIds.length ? await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [];
@@ -138,7 +138,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
         id: r.id, status: r.status as ApprovalStatus, projectId: r.projectId, projectTitle: p.title, clientId: p.clientId, clientName: p.client.name,
         videoId: r.videoId, videoTitle: vid ? videoTitle(p, vid) : p.title,
         runId: r.runId, mediaVersionId: r.mediaVersionId, version: v.version, sha256: r.sha256,
-        videoUrl: this.media.fileUrl(v.assetId), thumbUrl: v.thumbAssetId ? this.media.fileUrl(v.thumbAssetId) : null, durationMs: v.durationMs,
+        videoUrl: this.media.fileUrl(v.assetId), thumbUrl: v.thumbAssetId ? this.media.fileUrl(v.thumbAssetId) : null, durationMs: v.durationMs, width: v.width, height: v.height,
         dueAt: r.dueAt?.toISOString() ?? null, overdue: !!r.dueAt && r.dueAt < now && (r.status === 'pending' || r.status === 'changes_requested'),
         message: r.message, clientEmail: r.clientEmail, decidedAt: r.decidedAt?.toISOString() ?? null, decidedByName: r.decidedByName, decisionComment: r.decisionComment,
         createdAt: r.createdAt.toISOString(), commentCount: r.comments.length, openCommentCount: r.comments.filter((c) => !c.resolvedAt).length,
@@ -223,7 +223,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   async ensureLive(tx: Tx, v: { id: string; workspaceId: string; projectId: string; videoId: string; runId: string | null; version: number; sha256: string }, createdBy: string | null, id?: string) {
     const live = await tx.approval.findFirst({ where: { mediaVersionId: v.id, status: { not: 'void' } } });
     if (live) return { approval: live, created: false };
-    const newer = await tx.mediaVersion.count({ where: { videoId: v.videoId, format: '9x16', version: { gt: v.version } } });
+    const newer = await tx.mediaVersion.count({ where: { videoId: v.videoId, master: true, version: { gt: v.version } } });
     if (newer) throw conflict(`Version ${v.version} was replaced by a newer render. Send the newest version instead.`);
     const approval = await tx.approval.create({ data: { ...(id ? { id } : {}), workspaceId: v.workspaceId, projectId: v.projectId, videoId: v.videoId, runId: v.runId, mediaVersionId: v.id, sha256: v.sha256, createdBy } });
     return { approval, created: true };
@@ -233,7 +233,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const v = await this.prisma.mediaVersion.findFirst({ where: { id: versionId, workspaceId: a.workspaceId } });
     if (!v) throw Errors.notFound('Media version');
     // FR-REN-04: 1:1 / 16:9 copies are downloads; the client reviews (and posts publish) the 9:16 master they come from.
-    if (v.format !== '9x16') throw conflict(`This is the ${v.format.replace('x', ':')} copy of v${v.version}. Send the 9:16 version for review.`);
+    if (!v.master) throw conflict(`This is the ${v.format.replace('x', ':')} copy of v${v.version}. Send the main version for review.`);
     const token = randomBytes(32).toString('base64url'); // 256 bits; only its hash is stored
     const days = body.expiresInDays ?? REVIEW_TTL_DAYS_DEFAULT;
     let reopened: Approval | null = null;
@@ -418,7 +418,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const v = r.mediaVersion;
     const p = await this.prisma.project.findUniqueOrThrow({ where: { id: r.projectId }, include: { client: { include: { brandKit: true } }, workspace: { select: { name: true } } } });
     const settings = settingsOf(p, await this.prisma.video.findUniqueOrThrow({ where: { id: r.videoId } }));
-    const versions = await this.prisma.mediaVersion.findMany({ where: { videoId: r.videoId, format: '9x16' }, orderBy: { version: 'desc' }, include: { approvals: { orderBy: { createdAt: 'desc' }, take: 1 } } });
+    const versions = await this.prisma.mediaVersion.findMany({ where: { videoId: r.videoId, master: true }, orderBy: { version: 'desc' }, include: { approvals: { orderBy: { createdAt: 'desc' }, take: 1 } } });
     const colors = (p.client.brandKit?.colors ?? {}) as Record<string, string>;
     return {
       approvalId: r.id, status: r.status as ApprovalStatus, workspaceName: p.workspace.name, clientName: p.client.name, projectTitle: settings.title,

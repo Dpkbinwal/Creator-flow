@@ -87,7 +87,7 @@ export type CallRequest =
    * FR-VID-02: a stock clip for a Cheap-mode scene. Returns StockClip | null (null = no good match: use Ken Burns).
    * `png` is the scene's still, used only by the simulator to stand in for footage.
    */
-  | { kind: 'stock'; query: string; durationMs: number; png: Buffer }
+  | { kind: 'stock'; query: string; durationMs: number; png: Buffer; orientation?: 'portrait' | 'landscape' | 'square' }
   /** Phase 2/3 stand-in for nodes whose real processors arrive later (image, video). */
   | { kind: 'node'; req: NodeRequest };
 

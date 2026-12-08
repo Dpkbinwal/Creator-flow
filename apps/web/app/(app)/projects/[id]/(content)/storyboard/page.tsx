@@ -10,6 +10,7 @@ import { CAMERAS, MOVEMENTS, PatchSceneBody, TRANSITIONS, VIDEO_MODE_OVERRIDES }
 import { cx, Facts, Note, NotGenerated, RegenerateButton, SimulatedHint, Skeleton } from '../../../../../../components/content';
 import { Icon } from '../../../../../../components/icons';
 import { SceneAssetPicker, useClearSceneAsset } from '../../../../../../components/scene-asset';
+import { SceneEntities } from '../../../../../../components/scene-library';
 import { Counter } from '../../../../../../components/script';
 import { Badge, Button, Card, ErrorBanner, Input, MODE_LABEL, PageHeader, Select, Textarea } from '../../../../../../components/ui';
 import { api, type SceneView, type StoryboardView } from '../../../../../../lib/api';
@@ -138,6 +139,7 @@ export default function StoryboardStudio() {
             scene={s}
             start={starts[i]}
             projectMode={project.data?.data.videoMode}
+            clientId={project.data?.data.clientId}
             editing={editing.has(s.sceneNo)}
             onEditing={(on) => setEdit(s.sceneNo, on)}
           />
@@ -162,8 +164,8 @@ const toForm = (s: SceneView): Form => ({
   hasCharacter: s.hasCharacter, videoModeOverride: s.videoModeOverride ?? '',
 });
 
-function SceneCard({ projectId, scene: s, start, projectMode, editing, onEditing }: {
-  projectId: string; scene: SceneView; start: number; projectMode?: string; editing: boolean; onEditing: (on: boolean) => void;
+function SceneCard({ projectId, scene: s, start, projectMode, clientId, editing, onEditing }: {
+  projectId: string; scene: SceneView; start: number; projectMode?: string; clientId?: string; editing: boolean; onEditing: (on: boolean) => void;
 }) {
   const qc = useQueryClient();
   const scope = useScope(projectId);
@@ -278,6 +280,7 @@ function SceneCard({ projectId, scene: s, start, projectMode, editing, onEditing
                 ['Visual', s.asset ? `From the Media Library (${s.asset.kind === 'video' ? 'clip' : 'picture'})` : 'Generated'],
               ]}
             />
+            <SceneEntities sceneId={s.id} sceneNo={s.sceneNo} clientId={clientId} entities={s.entities ?? []} onSaved={(v) => done(v, `Scene ${s.sceneNo}: library items saved.`)} />
             {libOpen && <SceneAssetPicker sceneId={s.id} sceneNo={s.sceneNo} currentId={s.asset?.id ?? null} onClose={() => setLibOpen(false)} onSaved={(v) => done(v, `Scene ${s.sceneNo} now uses the library item.`)} />}
             <ErrorBanner error={clearAsset.error} />
             <div>

@@ -142,6 +142,24 @@ People continue a run from the run page with Retry, Skip, Regenerate or the gate
 - After that, or for any other failure, the run waits at `qc_review` for a person.
 - A person can override with a written reason. The override is audited.
 
+**Video shape (native formats):**
+- Each project has a shape: vertical 9:16, wide 16:9 or square 1:1 (Project settings → **Video shape**).
+- The whole video is made in that shape: image prompts, stock search, Motion layouts, captions and QC.
+- That render is the **master**. Review, approval and publishing always use the master.
+- **Extra formats** are reframed copies for download (the whole video on a blurred fill). They cannot be sent for review.
+
+**Scene library (consistent characters, places and products):**
+- On a client page, **Scene library** keeps the client's recurring characters, settings and props: a description, an optional reference picture, a licence note. One character can be the main character.
+- A new storyboard tags each scene with the entries its words name (names and aliases, whole words). The main character joins every scene with a person.
+- The image step adds each entry's description to the prompt and uses its reference picture, so the presenter or the product looks the same in every video.
+- The storyboard shows the tags on each scene; change them there.
+
+**Motion templates:**
+- **Motion templates** (`/templates`) holds the agency's Motion looks: brand colours, text weight and case, type style, motion feel, and which animated layouts the writer may use.
+- Edit on the left, watch the live preview on the right. Every save is a new version; restore an old one from Version history.
+- Pick a template in Project settings → **Motion template**. Motion scenes then use its latest version; anything it leaves unset comes from the client's brand kit and approved look.
+- Each Motion scene records the template key and version it was made with.
+
 **Approval rules:**
 - A new render voids every earlier approval of that video.
 - Only the exact approved version can be scheduled or published, and the check is repeated at upload.
@@ -498,7 +516,8 @@ The tick intervals are set by `*_TICK_MS` settings in `.env`.
 |---|---|
 | Runs, steps, gates, the live log | **Runs** → a run |
 | Scenes, Motion previews, edit, QC report (with blamed scenes) | **Projects** → a project → **Video** (tabs `#scenes`, `#motion`, `#edit`, `#qc`) |
-| Client sources, ranked ideas, playbook and its summary | **Clients** → a client |
+| Client sources, ranked ideas, playbook and its summary, scene library | **Clients** → a client |
+| Motion templates and their live preview | **Motion templates** (`/templates`) |
 | AI providers, routes, keys, budget | **AI models** (`/ai`) |
 | API keys, connected apps, webhooks | **Settings → Developers** |
 | Who did what, and through which key or app | **Audit** |

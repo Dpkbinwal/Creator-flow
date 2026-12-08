@@ -1,0 +1,136 @@
+# docs/29 §4.5 hosted shape: one Deployment per queue lane, all from the backend image (ROLE=worker, WORKER_QUEUES).
+# The API (ROLE=api, ×2 behind the load balancer, also serving /ws) and migrations as a one-off release Job are not
+# shown here. Secrets come from the `creatorflow-env` Secret (the .env.production keys, from the secret manager).
+# Autoscaling for these Deployments: autoscaling.yaml. Every pod serves /metrics and /healthz on 9464.
+#
+# Lanes (platform/queues.ts): orchestration, ai-cloud, render, interactive, system. `system` runs the singleton
+# scheduled jobs; keep it at exactly one replica (the scheduler is safe with more, it just gains nothing).
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: creatorflow-worker-render, labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: render } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { creatorflow.io/lane: render } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: render }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9464" }
+    spec:
+      # Workers finish or hand back their jobs on SIGTERM (docs/29 §4.5 graceful shutdown); a render can take minutes.
+      terminationGracePeriodSeconds: 900
+      nodeSelector: { creatorflow.io/pool: render } # 8 vCPU nodes with the Chromium + FFmpeg image
+      containers:
+        - name: worker
+          image: creatorflow-backend:RELEASE
+          envFrom: [{ secretRef: { name: creatorflow-env } }]
+          env:
+            - { name: ROLE, value: worker }
+            - { name: WORKER_QUEUES, value: render }
+            - { name: METRICS_PORT, value: "9464" }
+            - { name: RENDER_HW_ENCODER, value: none }
+          resources:
+            requests: { cpu: "7", memory: 6Gi }
+            limits: { memory: 10Gi }
+          ports: [{ name: metrics, containerPort: 9464 }]
+          livenessProbe: { httpGet: { path: /healthz, port: 9464 }, periodSeconds: 15, failureThreshold: 4 }
+          volumeMounts: [{ name: render-tmp, mountPath: /data/render }]
+      volumes:
+        - name: render-tmp
+          emptyDir: { sizeLimit: 40Gi } # swept by the worker itself (RENDER_SWEEP_MS)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: creatorflow-worker-ai-cloud, labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: ai-cloud } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { creatorflow.io/lane: ai-cloud } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: ai-cloud }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9464" }
+    spec:
+      terminationGracePeriodSeconds: 330
+      containers:
+        - name: worker
+          image: creatorflow-backend:RELEASE
+          envFrom: [{ secretRef: { name: creatorflow-env } }]
+          env:
+            - { name: ROLE, value: worker }
+            - { name: WORKER_QUEUES, value: ai-cloud }
+            - { name: METRICS_PORT, value: "9464" }
+          resources: { requests: { cpu: 500m, memory: 768Mi }, limits: { memory: 1536Mi } }
+          ports: [{ name: metrics, containerPort: 9464 }]
+          livenessProbe: { httpGet: { path: /healthz, port: 9464 }, periodSeconds: 15, failureThreshold: 4 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: creatorflow-worker-orchestration, labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: orchestration } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { creatorflow.io/lane: orchestration } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: orchestration }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9464" }
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: creatorflow-backend:RELEASE
+          envFrom: [{ secretRef: { name: creatorflow-env } }]
+          env:
+            - { name: ROLE, value: worker }
+            - { name: WORKER_QUEUES, value: orchestration }
+            - { name: METRICS_PORT, value: "9464" }
+          resources: { requests: { cpu: 250m, memory: 512Mi }, limits: { memory: 1Gi } }
+          ports: [{ name: metrics, containerPort: 9464 }]
+          livenessProbe: { httpGet: { path: /healthz, port: 9464 }, periodSeconds: 15, failureThreshold: 4 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: creatorflow-worker-interactive, labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: interactive } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { creatorflow.io/lane: interactive } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: interactive }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9464" }
+    spec:
+      terminationGracePeriodSeconds: 330
+      containers:
+        - name: worker
+          image: creatorflow-backend:RELEASE
+          envFrom: [{ secretRef: { name: creatorflow-env } }]
+          env:
+            - { name: ROLE, value: worker }
+            - { name: WORKER_QUEUES, value: interactive }
+            - { name: METRICS_PORT, value: "9464" }
+          resources: { requests: { cpu: 250m, memory: 512Mi }, limits: { memory: 1Gi } }
+          ports: [{ name: metrics, containerPort: 9464 }]
+          livenessProbe: { httpGet: { path: /healthz, port: 9464 }, periodSeconds: 15, failureThreshold: 4 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: creatorflow-worker-system, labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: system } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { creatorflow.io/lane: system } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: creatorflow, creatorflow.io/lane: system }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9464" }
+    spec:
+      terminationGracePeriodSeconds: 120
+      containers:
+        - name: worker
+          image: creatorflow-backend:RELEASE
+          envFrom: [{ secretRef: { name: creatorflow-env } }]
+          env:
+            - { name: ROLE, value: worker }
+            - { name: WORKER_QUEUES, value: system }
+            - { name: METRICS_PORT, value: "9464" }
+          resources: { requests: { cpu: 250m, memory: 512Mi }, limits: { memory: 1Gi } }
+          ports: [{ name: metrics, containerPort: 9464 }]
+          livenessProbe: { httpGet: { path: /healthz, port: 9464 }, periodSeconds: 15, failureThreshold: 4 }

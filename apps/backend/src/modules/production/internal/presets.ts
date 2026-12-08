@@ -611,10 +611,14 @@ export function choosePreset(i: MotionInput, seedHash: number): { preset: Preset
     ...free,
     ...(weighted ? (['kinetic', 'sketch'] as PresetId[]) : []),
   ];
-  for (const p of order) {
+  // docs/29 V10: a project template narrows the choice to its presets (it always keeps one that fits any scene).
+  const allowed = i.allowedPresets?.length ? new Set(i.allowedPresets) : null;
+  const ok = (p: PresetId) => !allowed || allowed.has(p);
+  for (const p of [...order, ...(allowed ? [...allowed] : [])].filter(ok)) {
     const got = tryFill(p);
     if (got) return got;
   }
+  if (allowed && !allowed.has('hook')) return allowed.has('kinetic') ? { preset: 'kinetic', slots: { lines: [clip(cap || i.brandName, 28)] } } : { preset: 'sketch', slots: { title: clip(cap || i.brandName, 32), points: [clip(cap || i.brandName, 44)] } };
   return { preset: 'hook', slots: { headline: clip(cap || i.brandName, 48) } };
 }
 

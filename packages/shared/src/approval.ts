@@ -98,6 +98,8 @@ export interface ApprovalView {
   videoId?: string; videoTitle?: string;
   runId: string | null; mediaVersionId: string; version: number; sha256: string;
   videoUrl: string; thumbUrl: string | null; durationMs: number | null;
+  /** docs/29 V9: the version's frame (9:16, 16:9 or 1:1). */
+  width?: number; height?: number;
   dueAt: string | null; overdue: boolean; message: string | null; clientEmail: string | null;
   decidedAt: string | null; decidedByName: string | null; decisionComment: string | null;
   createdAt: string; commentCount: number; openCommentCount: number;

@@ -13,7 +13,9 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
+import { createReadStream, createWriteStream } from 'fs';
 import { Readable, Transform } from 'stream';
+import { pipeline } from 'stream/promises';
 import { config, s3ForcePathStyle } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
@@ -118,7 +120,56 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     const sha256 = createHash('sha256').update(input.body).digest('hex');
     const storageKey = `ws/${input.workspaceId}/${input.kind}/${sha256}.${extFor(input.mime)}`;
     await this.upload(storageKey, input.body, input.mime);
+    return this.register(input, storageKey, sha256, input.body.length);
+  }
 
+  /**
+   * docs/29 §7 V12: {@link put} from a file on disk, streamed (hashed in one pass, then uploaded from the file), so a
+   * rendered video never has to sit in memory. Same idempotency and content addressing as put().
+   */
+  async putFile(input: Omit<PutMediaInput, 'body'> & { file: string }): Promise<PutMediaResult> {
+    if (!input.idempotencyKey) throw Errors.validation({ idempotencyKey: 'required' });
+    if (!MEDIA_KINDS.includes(input.kind)) throw Errors.validation({ kind: `must be one of ${MEDIA_KINDS.join(', ')}` });
+    const existing = await this.prisma.mediaAsset.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
+    if (existing) return this.reuse(existing, input.workspaceId);
+
+    const hash = createHash('sha256');
+    let bytes = 0;
+    await pipeline(createReadStream(input.file), new Transform({ transform(chunk: Buffer, _e, cb) { hash.update(chunk); bytes += chunk.length; cb(); } }));
+    const sha256 = hash.digest('hex');
+    const storageKey = `ws/${input.workspaceId}/${input.kind}/${sha256}.${extFor(input.mime)}`;
+    await this.ensureBucket();
+    try {
+      const head = await this.s3.send(new HeadObjectCommand({ Bucket: config.S3_BUCKET, Key: storageKey })).catch((err) => {
+        if (isNotFound(err)) return null;
+        throw err;
+      });
+      if (!head || head.ContentLength !== bytes) {
+        await this.s3.send(new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: storageKey, Body: createReadStream(input.file), ContentType: input.mime, ContentLength: bytes }));
+      }
+    } catch (err) {
+      throw this.mapError(err, 'Media bucket');
+    }
+    return this.register(input, storageKey, sha256, bytes);
+  }
+
+  /** docs/29 §7 V12: streams a stored file to `file` on disk (for FFmpeg), never buffering it whole. */
+  async downloadToFile(assetId: string, file: string): Promise<{ bytes: number; mime: string }> {
+    const asset = await this.find(assetId);
+    if (!asset) throw Errors.notFound('Media asset');
+    await this.ensureBucket();
+    try {
+      const out = await this.s3.send(new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: asset.storageKey }));
+      if (!out.Body) throw Errors.notFound('Media file');
+      await pipeline(out.Body as Readable, createWriteStream(file));
+      return { bytes: asset.bytes, mime: asset.mime };
+    } catch (err) {
+      throw this.mapError(err, 'Media file');
+    }
+  }
+
+  /** Registers the media_assets row for an object already in storage (the tail of put / putFile). */
+  private async register(input: Omit<PutMediaInput, 'body'>, storageKey: string, sha256: string, bytes: number): Promise<PutMediaResult> {
     try {
       const row = await this.prisma.mediaAsset.create({
         data: {
@@ -129,7 +180,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
           kind: input.kind,
           storageKey,
           sha256,
-          bytes: input.body.length,
+          bytes,
           mime: input.mime,
           durationMs: input.durationMs == null ? null : Math.round(input.durationMs),
           providerId: input.providerId ?? null,

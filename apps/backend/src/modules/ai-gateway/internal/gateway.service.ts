@@ -252,7 +252,7 @@ export class AiGatewayService {
         return { data: r.data, units: r.units, simulated: false };
       }
       if (request.kind === 'stock' && live.stock) {
-        const r = await live.stock({ query: request.query, durationMs: request.durationMs }, key.secret!, signal);
+        const r = await live.stock({ query: request.query, durationMs: request.durationMs, orientation: request.orientation }, key.secret!, signal);
         return { data: r.data, units: r.units, simulated: false };
       }
       // Live mode must never answer with simulated output; the router moves on to the next provider.

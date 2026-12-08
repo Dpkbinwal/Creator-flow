@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import type { QcCheck } from '@cf/shared';
 
-export const SCENE_QC_VERSION = 'scene-qc@1';
+export const SCENE_QC_VERSION = 'scene-qc@2'; // @2: any frame shape (docs/29 V9)
 /** Automatic regenerations per scene before a person decides (docs/29 §7 V8). */
 export const SCENE_QC_MAX_AUTO = 2;
 
@@ -30,7 +30,7 @@ export type SceneJudgement = z.infer<typeof SceneJudgement>;
 export interface SceneQcInput { scenes: { sceneNo: number; caption: string; hasCharacter: boolean }[]; character: string | null }
 
 export const sceneJudgeSystem = [
-  'You check the frames of a short vertical video, one frame from the middle of each scene, in order.',
+  'You check the frames of a short video, one frame from the middle of each scene, in order.',
   'For each scene report only clear problems:',
   '- garbled_text: letters or words in the picture that are malformed, misspelled or nonsense (AI-made text);',
   '- caption_collision: the burned-in caption covers other text or a face;',

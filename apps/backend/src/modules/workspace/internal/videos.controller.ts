@@ -44,7 +44,7 @@ export class VideosController {
 
   private async summaries(project: Project, rows: Video[]): Promise<VideoSummary[]> {
     const finals = rows.length
-      ? await this.prisma.mediaVersion.findMany({ where: { videoId: { in: rows.map((v) => v.id) }, format: '9x16' }, orderBy: { version: 'desc' }, select: { videoId: true, version: true, thumbAssetId: true } })
+      ? await this.prisma.mediaVersion.findMany({ where: { videoId: { in: rows.map((v) => v.id) }, master: true }, orderBy: { version: 'desc' }, select: { videoId: true, version: true, thumbAssetId: true } })
       : [];
     return rows.map((v) => {
       const s = settingsOf(project, v);

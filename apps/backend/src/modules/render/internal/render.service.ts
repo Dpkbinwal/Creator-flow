@@ -7,13 +7,14 @@ import * as path from 'path';
 import { BadOutputError, PermanentError, TransientError } from '@cf/shared';
 import { config, renderWorkDir } from '../../../platform/config';
 import { diskInfo, purgeTemp } from '../../../platform/disk';
+import { addGauges } from '../../../platform/metrics';
 import { logger } from '../../../platform/logger';
 import { analyzeFile } from './analyze';
 import { parseWavHeader } from './audio';
-import { assemble as assembleVideo } from './assemble';
+import { assemble as assembleVideo, assembleFiles as assembleVideoFiles, type AssembleFiles } from './assemble';
 import { BrowserPool, LoadTimeout } from './browser';
 import { captionsAss as buildCaptions, type CaptionsInput } from './captions';
-import { ffmpeg, isJpeg, isPng, probeFile } from './ffmpeg';
+import { encodeWithFallback, ffmpeg, isJpeg, isPng, probeFile } from './ffmpeg';
 import { renderMotion as renderMotionFrames, validateMotion as validateMotionPage } from './motion';
 import { cinematicFilter, frameCount, kenBurnsFilter } from './motion-still';
 import { measureReference, type ReferenceResult } from './reference';
@@ -22,7 +23,7 @@ import type { Analysis, MotionCheck, Palette, Probe, WordTiming } from './types'
 
 /** conformClip: a provider clip may be slowed down at most this much to fill its scene (more looks like slow motion). */
 const MAX_STRETCH = 1.6;
-import { abortError, assertDims, JobScope, makeTempDir, raceAbort, safeKey, Semaphore } from './util';
+import { abortError, assertDims, isLiveTemp, JobScope, makeTempDir, raceAbort, safeKey, Semaphore } from './util';
 
 export interface RenderOptions {
   workDir: string;
@@ -31,13 +32,22 @@ export interface RenderOptions {
   validateTimeoutMs: number;
   renderTimeoutMs: number;
   checkpointTtlH: number;
+  /** Timed sweep of the work dir (0 = only at startup) and the age past which unheld temp dirs go. */
+  sweepMs: number;
+  tempTtlMs: number;
+  /** Pages per Chromium before a fresh one is launched (0 = never). */
+  browserRecycleAfter: number;
 }
 export const RENDER_OPTIONS = Symbol('RENDER_OPTIONS');
 
 @Injectable()
 export class RenderService implements OnModuleInit, OnModuleDestroy {
   private readonly opts: RenderOptions;
-  private readonly pool = new BrowserPool();
+  private readonly pool: BrowserPool;
+  private sweepTimer: NodeJS.Timeout | null = null;
+  private dropGauges: (() => void) | null = null;
+  /** Timed sweeps so far and what they removed (health and tests). */
+  readonly sweeps = { runs: 0, removed: 0 };
   private readonly sem: Semaphore;
   private readonly shutdown = new AbortController();
 
@@ -49,8 +59,12 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
       validateTimeoutMs: config.MOTION_VALIDATE_TIMEOUT_MS,
       renderTimeoutMs: config.MOTION_RENDER_TIMEOUT_MS,
       checkpointTtlH: config.RENDER_CHECKPOINT_TTL_H,
+      sweepMs: config.RENDER_SWEEP_MS,
+      tempTtlMs: config.RENDER_TEMP_TTL_MIN * 60_000,
+      browserRecycleAfter: config.RENDER_BROWSER_RECYCLE_AFTER,
       ...(overrides ?? {}),
     };
+    this.pool = new BrowserPool(this.opts.browserRecycleAfter);
     this.sem = new Semaphore(this.opts.concurrency);
   }
 
@@ -59,11 +73,33 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     return { running: this.sem.running, waiting: this.sem.waiting };
   }
 
+  /** Chromium launches / recycles and how many processes are up (health and tests). */
+  get browser(): { launches: number; recycled: number; running: number } {
+    return { ...this.pool.stats, running: this.pool.running };
+  }
+
   async onModuleInit(): Promise<void> {
     await this.sweep().catch((e: Error) => logger.warn({ err: e.message }, 'render: checkpoint sweep failed'));
+    if (this.opts.sweepMs > 0) {
+      this.sweepTimer = setInterval(() => void this.sweep().catch((e: Error) => logger.warn({ err: e.message }, 'render: timed sweep failed')), this.opts.sweepMs);
+      this.sweepTimer.unref();
+    }
+    // docs/29 §4.4 / V1: each render process reports its own heavy-job slots, Chromium recycling and sweeps.
+    this.dropGauges = addGauges(async () => {
+      const g = (name: string, help: string, v: number, type = 'gauge') => [`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`, `${name} ${v}`].join('\n');
+      return [
+        g('cf_render_jobs_running', 'Heavy render jobs holding a slot', this.sem.running),
+        g('cf_render_jobs_waiting', 'Heavy render jobs waiting for a slot', this.sem.waiting),
+        g('cf_render_browsers', 'Chromium processes running', this.pool.running),
+        g('cf_render_browser_recycles_total', 'Chromium processes retired after RENDER_BROWSER_RECYCLE_AFTER pages', this.pool.stats.recycled, 'counter'),
+        g('cf_render_swept_dirs_total', 'Abandoned render temp dirs removed by the timed sweep', this.sweeps.removed, 'counter'),
+      ].join('\n');
+    });
   }
 
   async onModuleDestroy(): Promise<void> {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.dropGauges?.();
     this.shutdown.abort(TransientError('Render engine shutting down'));
     await this.pool.close();
   }
@@ -180,34 +216,72 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * FR-REN-04: the 9:16 master as another frame (1:1 or 16:9): the whole master, fitted to the height, over a blurred and
-   * dimmed fill of itself, so nothing (captions, logo) is cropped. Audio is copied as is (already loudness-normalised).
+   * FR-REN-04: the master as another frame (docs/29 V9: from any of 9:16, 16:9 and 1:1 to another): the whole master,
+   * fitted inside the frame, over a blurred and dimmed fill of itself, so nothing (captions, logo) is cropped. Audio is
+   * copied as is (already loudness-normalised).
    */
   async reframe(mp4: Buffer, opts: { width: number; height: number; fps: number }, signal: AbortSignal): Promise<Buffer> {
     assertDims(opts.width, opts.height, opts.fps);
+    return this.withWorkDir(async (dir) => {
+      await fsp.writeFile(path.join(dir, 'in.mp4'), mp4);
+      await this.reframeFile(path.join(dir, 'in.mp4'), path.join(dir, 'out.mp4'), opts, signal);
+      return fsp.readFile(path.join(dir, 'out.mp4'));
+    });
+  }
+
+  /** docs/29 §7 V12: {@link reframe} from a file to a file (nothing held in memory). */
+  async reframeFile(inFile: string, outFile: string, opts: { width: number; height: number; fps: number }, signal: AbortSignal): Promise<void> {
+    assertDims(opts.width, opts.height, opts.fps);
     const { width: W, height: H, fps } = opts;
+    const input = path.resolve(inFile);
+    const output = path.resolve(outFile);
     const blur = Math.max(2, Math.round(Math.min(W, H) / 40));
     const graph = [
       '[0:v]split=2[a][b]',
       `[a]scale=${W}:${H}:force_original_aspect_ratio=increase:flags=bilinear,crop=${W}:${H},boxblur=${blur}:2,eq=brightness=-0.12:saturation=0.85[bg]`,
-      `[b]scale=-2:${H}:flags=bicubic,setsar=1[fg]`,
-      `[bg][fg]overlay=x=(W-w)/2:y=0,format=yuv420p[v]`,
+      `[b]scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=bicubic,setsar=1[fg]`,
+      `[bg][fg]overlay=x=(W-w)/2:y=(H-h)/2,format=yuv420p[v]`,
     ].join(';');
-    return this.heavy(signal, 15 * 60_000, () => TransientError('Reframe timed out'), async (scope) => {
-      const tmp = await makeTempDir(this.opts.workDir);
-      try {
-        await fsp.writeFile(path.join(tmp.dir, 'in.mp4'), mp4);
-        await ffmpeg(
-          ['-y', '-loglevel', 'error', '-i', 'in.mp4', '-filter_complex', graph, '-map', '[v]', '-map', '0:a?',
-            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-r', String(fps), '-g', String(fps * 2),
-            '-c:a', 'copy', '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', 'out.mp4'],
-          { signal: scope.signal, cwd: tmp.dir },
-        );
-        return await fsp.readFile(path.join(tmp.dir, 'out.mp4'));
-      } finally {
-        await tmp.cleanup();
-      }
+    await this.heavy(signal, 15 * 60_000, () => TransientError('Reframe timed out'), async (scope) => {
+      await encodeWithFallback(
+        (video) => ['-y', '-loglevel', 'error', '-i', input, '-filter_complex', graph, '-map', '[v]', '-map', '0:a?',
+          ...video, '-r', String(fps), '-g', String(fps * 2),
+          '-c:a', 'copy', '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', output],
+        20,
+        { signal: scope.signal },
+      );
     });
+  }
+
+  /** docs/29 §7 V12: final assembly from files on disk to `outFile` (see assembleFiles). */
+  async assembleFiles(input: AssembleFiles, outFile: string, signal: AbortSignal): Promise<{ durationMs: number }> {
+    assertDims(input.width, input.height, input.fps);
+    return this.heavy(signal, 15 * 60_000, () => TransientError('Final assembly timed out'), (scope) => assembleVideoFiles(input, outFile, this.opts.workDir, scope));
+  }
+
+  /**
+   * A private temp dir in the render work dir for the duration of `fn` (held, so the timed sweep leaves it alone),
+   * removed afterwards whatever happens. For callers that stream media to disk and back (docs/29 §7 V12).
+   */
+  async withWorkDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+    const tmp = await makeTempDir(this.opts.workDir);
+    try {
+      return await fn(tmp.dir);
+    } finally {
+      await tmp.cleanup();
+    }
+  }
+
+  /** {@link probe} of a file on disk. */
+  async probePath(file: string): Promise<Probe> {
+    const st = await fsp.stat(file);
+    return { ...(await probeFile(path.resolve(file), this.shutdown.signal)), sizeBytes: st.size };
+  }
+
+  /** {@link analyze} of a file on disk. */
+  async analyzePath(file: string, signal: AbortSignal): Promise<Analysis> {
+    const f = path.resolve(file);
+    return this.heavy(signal, 10 * 60_000, () => TransientError('Analysis timed out'), async (scope) => analyzeFile(f, await probeFile(f, scope.signal), scope.signal));
   }
 
   /**
@@ -340,9 +414,16 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
 
   /** JPEG frame at atMs (for thumbnails), scaled to maxWidth. Works for MP4 and PNG/JPEG inputs. */
   async thumbnail(file: Buffer, opts: { atMs?: number; maxWidth?: number }): Promise<Buffer> {
-    const maxW = Math.max(16, Math.round(opts.maxWidth ?? 540));
     const still = isPng(file) || isJpeg(file);
-    return this.withTempFile(file, still ? 'image' : 'media', async (f) => {
+    return this.withTempFile(file, still ? 'image' : 'media', (f) => this.thumbnailPath(f, { ...opts, still }));
+  }
+
+  /** {@link thumbnail} of a file on disk (`still`: the file is a PNG/JPEG, not a video). */
+  async thumbnailPath(file: string, opts: { atMs?: number; maxWidth?: number; still?: boolean }): Promise<Buffer> {
+    const maxW = Math.max(16, Math.round(opts.maxWidth ?? 540));
+    const still = !!opts.still;
+    const f = path.resolve(file);
+    {
       const grab = async (atMs: number | null) => {
         const r = await ffmpeg(
           [
@@ -358,7 +439,7 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
       if (!jpg.length && !still) jpg = await grab(null); // past the end: fall back to the first frame
       if (!jpg.length) throw BadOutputError('Could not extract a frame for the thumbnail');
       return jpg;
-    });
+    }
   }
 
   // ---------------- internals ----------------
@@ -432,18 +513,32 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     return k === 'tmp' ? safeKey(`${key}#`) : k;
   }
 
-  /** Removes abandoned Motion checkpoints and temp dirs older than RENDER_CHECKPOINT_TTL_H. */
-  private async sweep(): Promise<void> {
-    const cutoff = Date.now() - this.opts.checkpointTtlH * 3_600_000;
+  /**
+   * Removes what crashed or killed jobs left behind (docs/29 §7 V1): temp dirs older than RENDER_TEMP_TTL_MIN that no
+   * job of this process holds, and Motion checkpoints older than RENDER_CHECKPOINT_TTL_H. Runs at startup and on a
+   * timer. Returns how many dirs it removed.
+   */
+  async sweep(): Promise<number> {
+    const now = Date.now();
+    const checkpointCutoff = now - this.opts.checkpointTtlH * 3_600_000;
+    const tempCutoff = now - this.opts.tempTtlMs;
     const root = this.opts.workDir;
+    let removed = 0;
     const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
     for (const e of entries) {
       if (!e.isDirectory()) continue;
-      const dirs = e.name === 'tmp' ? (await fsp.readdir(path.join(root, 'tmp')).catch(() => [])).map((d) => path.join(root, 'tmp', d)) : [path.join(root, e.name)];
+      const temp = e.name === 'tmp';
+      const dirs = temp ? (await fsp.readdir(path.join(root, 'tmp')).catch(() => [])).map((d) => path.join(root, 'tmp', d)) : [path.join(root, e.name)];
       for (const d of dirs) {
+        if (temp && isLiveTemp(d)) continue;
         const st = await fsp.stat(d).catch(() => null);
-        if (st && st.mtimeMs < cutoff) await fsp.rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
+        if (!st || st.mtimeMs >= (temp ? tempCutoff : checkpointCutoff)) continue;
+        await fsp.rm(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).then(() => removed++, () => {});
       }
     }
+    this.sweeps.runs++;
+    this.sweeps.removed += removed;
+    if (removed) logger.info({ removed, root }, 'render: swept abandoned temp files');
+    return removed;
   }
 }

@@ -125,10 +125,13 @@ export function markersFrom(comments: ReviewCommentView[]): Marker[] {
  * The 9:16 review player (max 70 vh): poster, a big play button, a scrub bar with a marker per comment (click a
  * marker to jump there), time, mute and full screen. Keyboard: Space / K play-pause, J / L ±5 s, arrows ±1 s.
  */
-export function ReviewPlayer({ player, src, poster, label, comments, activeId, onMarker, globalKeys, className, brand }: {
+export function ReviewPlayer({ player, src, poster, label, comments, activeId, onMarker, globalKeys, className, brand, size }: {
   player: PlayerApi; src: string; poster?: string | null; label: string; comments: ReviewCommentView[]; activeId?: string | null;
   onMarker?: (id: string) => void; globalKeys?: boolean; className?: string; brand?: React.ReactNode;
+  /** docs/29 V9: the video's frame; the player takes its shape (9:16 when unknown). */
+  size?: { width?: number | null; height?: number | null } | null;
 }) {
+  const shape = frameStyle(size);
   const { ref, el, t, duration, playing, buffering, seek, toggle } = player;
   const [muted, setMuted] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -185,7 +188,7 @@ export function ReviewPlayer({ player, src, poster, label, comments, activeId, o
 
   return (
     <div className={cx('flex flex-col gap-2.5', className)} role="region" aria-label={`${label} player`}>
-      <div ref={frame} className="relative mx-auto aspect-[9/16] w-full max-h-[70vh] max-w-[calc(70vh*9/16)] overflow-hidden rounded-[14px] bg-black">
+      <div ref={frame} className="relative mx-auto w-full max-h-[70vh] overflow-hidden rounded-[14px] bg-black" style={shape}>
         <video
           ref={ref}
           src={file.src}
@@ -287,6 +290,19 @@ export function ReviewPlayer({ player, src, poster, label, comments, activeId, o
 }
 
 // ───────────────────────── comments ─────────────────────────
+
+/** docs/29 V9: a player frame in the video's own shape, at most 70 % of the viewport high. */
+export function frameStyle(size?: { width?: number | null; height?: number | null } | null): React.CSSProperties {
+  const w = size?.width && size.width > 0 ? size.width : 9;
+  const h = size?.height && size.height > 0 ? size.height : 16;
+  return { aspectRatio: `${w} / ${h}`, maxWidth: `calc(70vh * ${w} / ${h})` };
+}
+
+/** "9:16", "16:9" or "1:1" for a frame size (9:16 when unknown). */
+export function ratioLabel(width?: number | null, height?: number | null): string {
+  if (!width || !height) return '9:16';
+  return width > height ? '16:9' : width === height ? '1:1' : '9:16';
+}
 
 export function TimeChip({ ms, onSeek }: { ms: number; onSeek?: (ms: number) => void }) {
   const cls = 'rounded-[5px] bg-accent-soft px-1.5 py-px font-mono text-xs text-accent';
