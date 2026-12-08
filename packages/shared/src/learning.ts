@@ -11,8 +11,38 @@ export type ContentGoal = (typeof CONTENT_GOALS)[number];
 export const OUTCOME_WINDOWS = { '72h': 72, '7d': 168, '30d': 720 } as const;
 export type OutcomeWindow = keyof typeof OUTCOME_WINDOWS;
 
-/** Version of the metric definitions behind a frozen outcome; bump when a formula or a platform metric changes. */
-export const METRIC_DEF_VERSION = 'm1';
+/**
+ * Version of the metric definitions behind a frozen outcome; bump when a formula or a platform metric changes.
+ * m1: views, likes, comments, shares, watch time. m2 (docs/29 §9.1): adds engaged views, hook hold (3-second skip rate
+ * or the retention curve), completion, saves and follows; the composite uses them when the account's baseline has them.
+ */
+export const METRIC_DEF_VERSION = 'm2';
+
+/** docs/29 §9.1: the richer numbers a platform may report beside the counters (null or absent = not reported). */
+export interface RichMetrics {
+  /** YouTube engagedViews (views past the first seconds), the basis YouTube itself moved to in 2025. */
+  engagedViews?: number | null;
+  /** Average share of the video watched, 0–100. */
+  avgViewPct?: number | null;
+  saves?: number | null;
+  reach?: number | null;
+  /** Share of plays skipped within 3 seconds, 0–1 (Instagram reels_skip_rate): a direct hook metric. */
+  skipRate?: number | null;
+  /** Followers or subscribers gained from the post. */
+  follows?: number | null;
+}
+
+const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+/** Share still watching after the hook (0–1): 1 − the 3-second skip rate, else the retention curve's second point. */
+export function hookHoldOf(m: RichMetrics & { retention?: number[] | null }): number | null {
+  if (m.skipRate != null) return clamp01(1 - m.skipRate);
+  return m.retention && m.retention.length > 1 ? clamp01(m.retention[1]! / 100) : null;
+}
+/** Average share of the video watched (0–1): the platform's average view %, else the curve's last point. */
+export function completionOf(m: RichMetrics & { retention?: number[] | null }): number | null {
+  if (m.avgViewPct != null) return clamp01(m.avgViewPct / 100);
+  return m.retention?.length ? clamp01(m.retention[m.retention.length - 1]! / 100) : null;
+}
 
 /** Below these sample sizes the playbook says "not enough data" instead of guessing. */
 export const PLAYBOOK_MIN_POSTS = 6;

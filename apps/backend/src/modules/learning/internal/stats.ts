@@ -1,8 +1,12 @@
 // Pure statistics for the learning loop (docs/29 §9). No database, no clock: every function is deterministic given its
 // inputs (Thompson sampling takes its random source), so the numbers in a playbook can be checked by hand.
-import { HOOK_TYPES, type ContentGoal, type HookType } from '@cf/shared';
+import { completionOf, HOOK_TYPES, hookHoldOf, type ContentGoal, type HookType, type RichMetrics } from '@cf/shared';
 
-export interface Rates { views: number; engagementRate: number; shareRate: number; watchPerView: number }
+export interface Rates {
+  views: number; engagementRate: number; shareRate: number; watchPerView: number;
+  /** m2 (docs/29 §9.1), null = not reported: share still watching after the hook, share watched, saves and follows per view. */
+  hookHold?: number | null; completion?: number | null; saveRate?: number | null; followRate?: number | null;
+}
 
 /**
  * Composite weights per client goal. Reach is log(views) so one viral post does not swamp the rest; it is never the
@@ -14,6 +18,16 @@ export const WEIGHTS: Record<ContentGoal, { reach: number; engagement: number; s
   conversion: { reach: 0.15, engagement: 0.25, share: 0.2, watch: 0.4 },
 };
 
+/**
+ * m2 terms and their weights per goal. A term counts only when the post and at least MIN_BASELINE baseline posts have
+ * it; the core score above then keeps the rest of the weight, so an account without these numbers scores exactly as m1.
+ */
+export const EXTRA_WEIGHTS: Record<ContentGoal, { hookHold: number; completion: number; saveRate: number; followRate: number }> = {
+  reach: { hookHold: 0.15, completion: 0.1, saveRate: 0.05, followRate: 0.05 },
+  community: { hookHold: 0.1, completion: 0.05, saveRate: 0.15, followRate: 0.1 },
+  conversion: { hookHold: 0.1, completion: 0.15, saveRate: 0.1, followRate: 0.15 },
+};
+
 /** Fewer earlier posts than this on the account = no baseline yet; the outcome is stored with score 0 and not learned from. */
 export const MIN_BASELINE = 3;
 export const BASELINE_POSTS = 20;
@@ -21,13 +35,22 @@ export const BASELINE_POSTS = 20;
 export const SHRINK_K = 4;
 const Z_CAP = 4;
 
-export function ratesOf(m: { views: number; likes: number; comments: number; shares: number; watchTimeS: number }): Rates {
+type Counters = { views: number; likes: number; comments: number; shares: number; watchTimeS: number };
+
+export function ratesOf(m: Counters & RichMetrics & { retention?: number[] | null }): Rates {
   const v = Math.max(0, m.views);
+  const hookHold = hookHoldOf(m);
+  const completion = completionOf(m);
+  const per = m.reach ? m.reach : v; // saves per reach when reach is known (docs/29 §9.2)
   return {
     views: v,
     engagementRate: v ? (m.likes + m.comments + m.shares) / v : 0,
     shareRate: v ? m.shares / v : 0,
     watchPerView: v ? m.watchTimeS / v : 0,
+    hookHold,
+    completion,
+    saveRate: m.saves != null && per ? m.saves / per : null,
+    followRate: m.follows != null && v ? m.follows / v : null,
   };
 }
 
@@ -52,7 +75,16 @@ export function compositeScore(post: Rates, baseline: Rates[], goal: ContentGoal
     + w.engagement * z(post.engagementRate, baseline.map((b) => b.engagementRate))
     + w.share * z(post.shareRate, baseline.map((b) => b.shareRate))
     + w.watch * z(post.watchPerView, baseline.map((b) => b.watchPerView));
-  return Math.round(s * 1000) / 1000;
+  // m2 terms the post and enough of its baseline have; the core keeps the remaining weight.
+  let extra = 0, used = 0;
+  for (const [k, wk] of Object.entries(EXTRA_WEIGHTS[goal]) as [keyof (typeof EXTRA_WEIGHTS)['reach'], number][]) {
+    const x = post[k];
+    const xs = baseline.map((b) => b[k]).filter((y): y is number => y != null);
+    if (x == null || xs.length < MIN_BASELINE) continue;
+    extra += wk * z(x, xs);
+    used += wk;
+  }
+  return Math.round(((1 - used) * s + extra) * 1000) / 1000;
 }
 
 /** Shrunken (Bayesian, normal prior at 0) mean effect: small groups are pulled toward "no difference". */

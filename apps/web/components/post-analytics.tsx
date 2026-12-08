@@ -3,7 +3,7 @@
 // new views from GET /posts/:id/analytics. Kept apart from components/publishing.tsx (which renders it) so the two
 // files do not import each other.
 import { useState } from 'react';
-import type { SocialPlatform } from '../lib/api';
+import type { PostAnalytics, SocialPlatform } from '../lib/api';
 import { dailyNew, fmtDay, fmtHours, fmtInt, fmtRate, PLATFORM_COLOR, usePostAnalytics } from '../lib/analytics';
 
 /** A tiny line of daily values. Each day has a hover title; the numbers are also in the list under it. */
@@ -57,6 +57,7 @@ export function PostAnalyticsBlock({ postId, platform }: { postId: string; platf
               <div key={k} className="min-w-0"><dt className="truncate text-xs text-fg-3">{k}</dt><dd className="truncate font-medium tabular-nums">{v}</dd></div>
             ))}
           </dl>
+          {a.attention && <Attention at={a.attention} color={PLATFORM_COLOR[platform] ?? 'var(--accent)'} />}
           <div className="mt-3">
             <p className="mb-1 flex items-center justify-between gap-2 text-xs text-fg-3">
               <span>New views per day (UTC)</span>
@@ -77,5 +78,44 @@ export function PostAnalyticsBlock({ postId, platform }: { postId: string; platf
         </>
       )}
     </section>
+  );
+}
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+/**
+ * docs/29 §9.1: how the post held attention: the numbers the learning loop scores on (engaged views, hook hold,
+ * completion, saves, follows) and the retention curve. Only what the platform reports is shown.
+ */
+function Attention({ at, color }: { at: NonNullable<PostAnalytics['attention']>; color: string }) {
+  const items = ([
+    ['Engaged views', at.engagedViews !== null ? fmtInt(at.engagedViews) : null, 'Views past the first seconds (YouTube)'],
+    ['Hook hold', at.hookHold !== null ? pct(at.hookHold) : null, 'Share still watching after the first 3 seconds'],
+    ['Avg watched', at.completion !== null ? pct(at.completion) : null, 'Average share of the video watched'],
+    ['Saves', at.saves !== null ? fmtInt(at.saves) : null, at.reach ? `Saved by ${pct(at.saves! / at.reach)} of the ${fmtInt(at.reach)} people reached` : 'Times saved'],
+    ['Follows', at.follows !== null ? fmtInt(at.follows) : null, 'Followers or subscribers gained from this post'],
+  ] as const).filter((x) => x[1] !== null);
+  if (!items.length && !at.retention) return null;
+  return (
+    <div data-testid="post-attention" className="mt-3 rounded-[8px] bg-surface-2/60 p-2.5">
+      <p className="text-xs font-medium text-fg-2">How it held attention</p>
+      {items.length > 0 && (
+        <dl className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-5">
+          {items.map(([k, v, hint]) => (
+            <div key={k} className="min-w-0" title={hint}><dt className="truncate text-xs text-fg-3">{k}</dt><dd className="truncate font-medium tabular-nums">{v}</dd></div>
+          ))}
+        </dl>
+      )}
+      {at.retention && at.retention.length > 1 && (
+        <figure className="mt-2">
+          <div role="img" aria-label={`Retention: ${at.retention.map((r, i) => `${i * 10}% through, ${r}% watching`).join('; ')}`} className="flex h-12 items-end gap-1">
+            {at.retention.map((r, i) => (
+              <span key={i} className="flex-1 rounded-t-[3px]" style={{ height: `${Math.max(4, r)}%`, background: color, opacity: 0.35 + 0.65 * (r / 100) }} />
+            ))}
+          </div>
+          <figcaption className="mt-1 flex justify-between text-[11px] text-fg-3"><span>Start</span><span>Share of viewers still watching</span><span>End</span></figcaption>
+        </figure>
+      )}
+    </div>
   );
 }

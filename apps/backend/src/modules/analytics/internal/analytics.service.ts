@@ -2,8 +2,7 @@ import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy }
 import { Prisma, type AnalyticsSnapshot, type Post } from '@prisma/client';
 import {
   ANALYTICS_TRACK_DAYS,
-  type AnalyticsKpi, type AnalyticsQuery, type AnalyticsSummary, type MetricTotals, type PostAnalytics, type ProjectAnalytics, type PullResult, type SocialPlatform,
-} from '@cf/shared';
+  type AnalyticsKpi, type AnalyticsQuery, type AnalyticsSummary, type MetricTotals, type PostAnalytics, type ProjectAnalytics, type PullResult, type SocialPlatform, completionOf, hookHoldOf } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
 import { PeriodicJobs } from '../../../platform/scheduler';
 import { Errors } from '../../../platform/errors';
@@ -85,7 +84,12 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     if (!token) return `${p.account.displayName} needs to be reconnected`;
     const m = await this.accounts.adapterFor(p.account).metrics({ ...this.accounts.ref(p.account), accessToken: token }, p.externalPostId!, new Date(dayDate(day).getTime() + DAY - 1));
     if (!m) return 'the post is no longer on the platform';
-    const data = { views: m.views, likes: m.likes, comments: m.comments, shares: m.shares, watchTimeS: m.watchTimeS, retention: m.retention ?? undefined, fetchedAt: new Date() };
+    const r = m.rich ?? {};
+    const data = {
+      views: m.views, likes: m.likes, comments: m.comments, shares: m.shares, watchTimeS: m.watchTimeS, retention: m.retention ?? undefined, fetchedAt: new Date(),
+      // docs/29 §9.1 (m2): null when the platform or the account's scopes do not report it.
+      engagedViews: r.engagedViews ?? null, avgViewPct: r.avgViewPct ?? null, saves: r.saves ?? null, reach: r.reach ?? null, skipRate: r.skipRate ?? null, follows: r.follows ?? null,
+    };
     await this.prisma.analyticsSnapshot.upsert({ where: { postId_day: { postId: p.id, day: dayDate(day) } }, create: { workspaceId: p.workspaceId, postId: p.id, day: dayDate(day), ...data }, update: data });
     await this.recomputeDeltas(p.id, day);
     return null;
@@ -316,6 +320,14 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
       trackingUntil: p.publishedAt && p.status === 'published' ? addDays(dayStr(p.publishedAt), ANALYTICS_TRACK_DAYS) : null,
       days: snaps.map((s) => ({ day: dayStr(s.day), ...totalsOf(s), retention: (s.retention as number[] | null) ?? null })),
       totals: last ? totalsOf(last) : null, engagementRate: last ? round(er(totalsOf(last))) : null,
+      attention: last ? (() => {
+        const rich = { ...last, retention: (last.retention as number[] | null) ?? null };
+        const hold = hookHoldOf(rich), done = completionOf(rich);
+        return {
+          engagedViews: last.engagedViews, hookHold: hold === null ? null : round(hold), completion: done === null ? null : round(done),
+          saves: last.saves, reach: last.reach, follows: last.follows, retention: rich.retention,
+        };
+      })() : null,
     };
   }
 

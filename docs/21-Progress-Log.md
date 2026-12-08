@@ -170,6 +170,40 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 5 batch 28: richer platform metrics, metric definitions m2 (docs/29 §9.1) ✅
+- **New numbers per platform**, all best effort, so the counters still arrive when a richer call is refused:
+  - **YouTube:**
+    - `yt-analytics.readonly` is now requested. It is added to docs/24 §2 with its justification and the demo step, before the Google verification is submitted.
+    - With it, YouTube Analytics gives engaged views (falling back without it if the project lacks the metric), average view %, watch time, shares, subscribers gained, and the `audienceWatchRatio` curve kept as 10 points.
+    - Channels connected before keep working without it.
+  - **Instagram:** reel reach, saves, average watch time and `reels_skip_rate`, in a second call that a non-reel may refuse.
+  - **Facebook:** `fb_reels_total_plays`, `post_video_avg_time_watched` and unique reach.
+  - **Threads:** unchanged (views, replies, reposts, quotes, shares; no watch time).
+  - **Simulator:** reports the same set per platform, deterministically.
+- **Storage:**
+  - Migration 0065 adds the following, all null when not reported:
+    - on `analytics_snapshots`: `engaged_views`, `avg_view_pct`, `saves`, `reach`, `skip_rate`, `follows`;
+    - on `post_outcomes`: `engaged_views`, `hook_hold`, `completion`, `save_rate`, `follow_rate`.
+  - `METRIC_DEF_VERSION` is now `m2`.
+- **Learning:**
+  - **New terms** (shared `hookHoldOf` / `completionOf`):
+    - hook hold = 1 − 3-second skip rate, else the retention curve's second point;
+    - completion = average view %, else the curve's end;
+    - saves per reach;
+    - follows per view.
+  - **How they enter the score:** the composite adds them with per-goal weights only when the post and at least 3 baseline posts have them. The four core terms keep the rest of the weight, so an account without them scores exactly as m1 (tested).
+- **Web:**
+  - The post's Performance card gains "How it held attention": engaged views, hook hold, average watched, saves (with the share of reach) and follows, shown only when reported.
+  - It also shows a 10-bar retention curve with a full text alternative.
+- **Tests:**
+  - `test/stage5-metrics.spec.ts` 7/7:
+    - m1 equality without rich numbers;
+    - hook hold and saves raising the score;
+    - the curve fallbacks;
+    - YouTube Analytics parsing, and counters only without the scope;
+    - the simulator's per-platform numbers.
+  - Regressions pass (45/45): stage5-learning (now checks `METRIC_DEF_VERSION`), phase8, analytics-retention, youtube, g4-meta.
+
 ### 2026-12-08 — Stage 2 batch 27: trace context from request to provider call (docs/29 §4.4) ✅
 - **W3C Trace Context** (`platform/trace.ts`), with no new dependencies.
 - **HTTP:**

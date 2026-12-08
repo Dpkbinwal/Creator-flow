@@ -1326,6 +1326,13 @@ model AnalyticsSnapshot {
   dShares     Int      @default(0) @map("d_shares")
   dWatchS     Int      @default(0) @map("d_watch_s")
   retention   Json?
+  /// docs/29 §9.1 (metric definitions m2): null = not reported by the platform or the granted scopes.
+  engagedViews Int?    @map("engaged_views")
+  avgViewPct  Float?   @map("avg_view_pct")
+  saves       Int?
+  reach       Int?
+  skipRate    Float?   @map("skip_rate")
+  follows     Int?
   fetchedAt   DateTime @default(now()) @map("fetched_at") @db.Timestamptz(3)
   post        Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
 
@@ -1997,6 +2004,13 @@ model PostOutcome {
   engagementRate Float    @map("engagement_rate")
   shareRate      Float    @map("share_rate")
   watchPerView   Float    @map("watch_per_view")
+  /// docs/29 §9.1 m2 rates (null = not reported): hook hold (1 − 3-second skip rate, else the retention curve),
+  /// completion (average share watched), saves and follows per view.
+  engagedViews   Int?     @map("engaged_views")
+  hookHold       Float?   @map("hook_hold")
+  completion     Float?
+  saveRate       Float?   @map("save_rate")
+  followRate     Float?   @map("follow_rate")
   score          Float // composite, in standard deviations from the account's baseline
   baselineN      Int      @map("baseline_n") // posts in the baseline; under 3 = score 0 (no baseline yet)
   goal           String

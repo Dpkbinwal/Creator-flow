@@ -11,7 +11,8 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API = 'https://www.googleapis.com/youtube/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/youtube/v3/videos';
 /** upload = post videos; readonly = channel name, video status, statistics, our own uploads list (for recovery). */
-export const YOUTUBE_SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly'];
+export const YOUTUBE_SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly'];
+const ANALYTICS = 'https://youtubeanalytics.googleapis.com/v2/reports';
 const DAY = 86_400_000;
 
 export interface YouTubeConfig { clientId: string; clientSecret: string; redirectUri: string; dailyUploads: number }
@@ -195,12 +196,49 @@ export class YouTubeAdapter implements PlatformAdapter {
 
   permalink(externalId: string) { return `https://www.youtube.com/shorts/${externalId}`; }
 
-  /** Lifetime counters from the Data API (views, likes, comments). Watch time and retention need YouTube Analytics (later). */
+  /**
+   * Lifetime counters from the Data API (views, likes, comments), then, when the channel granted yt-analytics.readonly,
+   * the YouTube Analytics numbers docs/29 §9.1 learns from: engaged views, average view %, watch time, shares,
+   * subscribers gained and the audienceWatchRatio retention curve. Analytics is best effort: without the scope (or
+   * before YouTube has processed the video) the counters still arrive.
+   */
   async metrics(account: AccountRef, externalId: string): Promise<PostMetrics | null> {
     const { body } = await this.call<{ items?: { statistics: { viewCount?: string; likeCount?: string; commentCount?: string } }[] }>(
       `${API}/videos?part=statistics&id=${encodeURIComponent(externalId)}`, { headers: this.auth(account) }, 'YouTube statistics');
     const st = body.items?.[0]?.statistics;
     if (!st) return null;
-    return { views: Number(st.viewCount ?? 0), likes: Number(st.likeCount ?? 0), comments: Number(st.commentCount ?? 0), shares: 0, watchTimeS: 0, retention: null };
+    const base: PostMetrics = { views: Number(st.viewCount ?? 0), likes: Number(st.likeCount ?? 0), comments: Number(st.commentCount ?? 0), shares: 0, watchTimeS: 0, retention: null };
+    const a = await this.analytics(account, externalId).catch(() => null);
+    return a ? { ...base, ...a } : base;
+  }
+
+  private async report(account: AccountRef, externalId: string, params: Record<string, string>) {
+    const q = new URLSearchParams({ ids: 'channel==MINE', startDate: '2020-01-01', endDate: new Date().toISOString().slice(0, 10), filters: `video==${externalId}`, ...params });
+    const { body } = await this.call<{ columnHeaders?: { name: string }[]; rows?: (number | string)[][] }>(`${ANALYTICS}?${q}`, { headers: this.auth(account) }, 'YouTube Analytics');
+    return { cols: (body.columnHeaders ?? []).map((c) => c.name), rows: body.rows ?? [] };
+  }
+
+  private async analytics(account: AccountRef, externalId: string): Promise<Partial<PostMetrics> | null> {
+    const core = 'averageViewPercentage,estimatedMinutesWatched,shares,subscribersGained';
+    // engagedViews is newer than the rest of the API: ask for it, and fall back without it if the project lacks it.
+    const r = await this.report(account, externalId, { metrics: `engagedViews,${core}` }).catch(() => this.report(account, externalId, { metrics: core }));
+    const row = r.rows[0];
+    if (!row) return null;
+    const v = (name: string) => { const i = r.cols.indexOf(name); return i >= 0 && row[i] !== undefined ? Number(row[i]) : null; };
+    // Retention: audienceWatchRatio at 100 points of the video, kept as 10 points in percent like the other platforms.
+    let retention: number[] | null = null;
+    try {
+      const c = await this.report(account, externalId, { dimensions: 'elapsedVideoTimeRatio', metrics: 'audienceWatchRatio', sort: 'elapsedVideoTimeRatio' });
+      const ratio = c.cols.indexOf('audienceWatchRatio');
+      const pts = c.rows.map((x) => Number(x[ratio]));
+      if (pts.length >= 10) retention = Array.from({ length: 10 }, (_, i) => Math.round(Math.min(1, pts[Math.floor((i * pts.length) / 10)]!) * 100));
+    } catch { /* the curve needs enough views; the rest still counts */ }
+    const minutes = v('estimatedMinutesWatched');
+    return {
+      shares: v('shares') ?? 0,
+      watchTimeS: minutes !== null ? Math.round(minutes * 60) : 0,
+      retention,
+      rich: { engagedViews: v('engagedViews'), avgViewPct: v('averageViewPercentage'), follows: v('subscribersGained') },
+    };
   }
 }

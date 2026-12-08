@@ -9,7 +9,7 @@ import { PrismaClient } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import request from 'supertest';
 import type TestAgent from 'supertest/lib/agent';
-import { classifyHook } from '@cf/shared';
+import { classifyHook, METRIC_DEF_VERSION } from '@cf/shared';
 import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 import { hashPassword } from '../src/modules/auth/public';
@@ -138,7 +138,7 @@ describe('outcomes and features', () => {
     const first = await prisma.post.findUniqueOrThrow({ where: { id: posts[0]! } });
     expect(dayStr(w7[0]!.asOfDay)).toBe(dayStr(new Date(first.publishedAt!.getTime() + 7 * DAY)));
     expect(w7[0]!.views).toBe(2700);
-    expect(w7.every((o) => o.metricDef === 'm1' && o.goal === 'reach')).toBe(true);
+    expect(w7.every((o) => o.metricDef === METRIC_DEF_VERSION && o.goal === 'reach')).toBe(true);
     // Strong posts score above weak ones once a baseline exists.
     const scoreOf = (id: string) => w7.find((o) => o.postId === id)!.score;
     expect(scoreOf(posts[3]!)).toBeGreaterThan(0);

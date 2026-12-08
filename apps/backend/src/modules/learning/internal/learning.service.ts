@@ -145,12 +145,13 @@ export class LearningService implements OnApplicationBootstrap {
       where: { accountId: p.accountId, window, asOfDay: { lt: snap.day } }, orderBy: { asOfDay: 'desc' }, take: BASELINE_POSTS,
     });
     const m = { views: snap.views, likes: snap.likes, comments: snap.comments, shares: snap.shares, watchTimeS: snap.watchTimeS };
-    const r = ratesOf(m);
+    const r = ratesOf({ ...m, engagedViews: snap.engagedViews, avgViewPct: snap.avgViewPct, saves: snap.saves, reach: snap.reach, skipRate: snap.skipRate, follows: snap.follows, retention: (snap.retention as number[] | null) ?? null });
     const score = compositeScore(r, baseline.map(toRates), goal);
     await this.prisma.postOutcome.createMany({
       data: [{
         workspaceId: p.workspaceId, clientId: p.clientId, accountId: p.accountId, postId: p.id, platform: p.platform, window, asOfDay: snap.day, ...m,
-        engagementRate: r.engagementRate, shareRate: r.shareRate, watchPerView: r.watchPerView, score, baselineN: baseline.length, goal, metricDef: METRIC_DEF_VERSION,
+        engagementRate: r.engagementRate, shareRate: r.shareRate, watchPerView: r.watchPerView, score,
+        engagedViews: snap.engagedViews, hookHold: r.hookHold ?? null, completion: r.completion ?? null, saveRate: r.saveRate ?? null, followRate: r.followRate ?? null, baselineN: baseline.length, goal, metricDef: METRIC_DEF_VERSION,
       }],
       skipDuplicates: true,
     });
@@ -365,8 +366,8 @@ function stable(v: unknown): string {
   return JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 }
 
-function toRates(o: { views: number; engagementRate: number; shareRate: number; watchPerView: number }): Rates {
-  return { views: o.views, engagementRate: o.engagementRate, shareRate: o.shareRate, watchPerView: o.watchPerView };
+function toRates(o: Rates): Rates {
+  return { views: o.views, engagementRate: o.engagementRate, shareRate: o.shareRate, watchPerView: o.watchPerView, hookHold: o.hookHold ?? null, completion: o.completion ?? null, saveRate: o.saveRate ?? null, followRate: o.followRate ?? null };
 }
 
 function suggest(arms: Arm[], seed: string): PlaybookSuggestion {

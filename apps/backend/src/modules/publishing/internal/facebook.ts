@@ -11,7 +11,7 @@
 import { PermanentError, TransientError } from '@cf/shared';
 import type { PrismaService } from '../../../platform/platform.module';
 import { exchangeLongLived, facebookAuthorizeUrl, facebookUserToken, Graph, insightValues, type Fetch } from './meta-graph';
-import type { AccountRef, Handle, PlatformAdapter, PostMetrics, RemoteStatus, Tokens, UploadInput } from './platforms';
+import { richOf, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
 
 export const FACEBOOK_SCOPES = ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'publish_video', 'read_insights', 'business_management'];
 export interface FacebookConfig { appId: string; appSecret: string; redirectUri: string; version: string; graphBase: string; dailyReels: number }
@@ -136,12 +136,17 @@ export class FacebookAdapter implements PlatformAdapter {
     try {
       const counts = await this.graph.call<{ likes?: { summary?: { total_count?: number } }; comments?: { summary?: { total_count?: number } } }>(
         'GET', externalId, { fields: 'likes.limit(0).summary(true),comments.limit(0).summary(true)' }, this.token(account), 'Facebook Reel counts');
-      let views = 0;
+      let views = 0, avgMs: number | undefined, reach: number | undefined;
       try {
-        const ins = await this.graph.call<Parameters<typeof insightValues>[0]>('GET', `${externalId}/video_insights`, { metric: 'blue_reels_play_count' }, this.token(account), 'Facebook Reel insights');
-        views = insightValues(ins).blue_reels_play_count ?? 0;
+        const ins = insightValues(await this.graph.call<Parameters<typeof insightValues>[0]>('GET', `${externalId}/video_insights`, { metric: 'blue_reels_play_count,fb_reels_total_plays,post_video_avg_time_watched,post_impressions_unique' }, this.token(account), 'Facebook Reel insights'));
+        views = ins.fb_reels_total_plays ?? ins.blue_reels_play_count ?? 0;
+        avgMs = ins.post_video_avg_time_watched;
+        reach = ins.post_impressions_unique;
       } catch { /* insights need read_insights and some delay; counts still help */ }
-      return { views, likes: counts.likes?.summary?.total_count ?? 0, comments: counts.comments?.summary?.total_count ?? 0, shares: 0, watchTimeS: 0, retention: null };
+      return {
+        views, likes: counts.likes?.summary?.total_count ?? 0, comments: counts.comments?.summary?.total_count ?? 0, shares: 0,
+        watchTimeS: avgMs !== undefined ? Math.round((avgMs / 1000) * views) : 0, retention: null, rich: richOf({ reach: reach ?? null }),
+      };
     } catch (e) {
       if (/code 100\b|does not exist/i.test((e as Error).message)) return null;
       throw e;

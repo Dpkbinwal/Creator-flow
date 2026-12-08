@@ -36,12 +36,13 @@ Where: Google Cloud Console → **APIs & Services → OAuth consent screen** (Br
 | Terms of service | `https://<domain>/terms` |
 | Authorized domain | `<domain>` |
 | Redirect URI | `https://<domain>/api/v1/social-accounts/callback/youtube` |
-| Scopes | `youtube.upload` (sensitive), `youtube.readonly` (sensitive) |
+| Scopes | `youtube.upload` (sensitive), `youtube.readonly` (sensitive), `yt-analytics.readonly` (sensitive; docs/29 §9.1) |
 
 **Why each scope is needed** (paste into the justification box):
 
 - **youtube.upload:** "CreatorFlow AI publishes short videos that an agency made for its client, and that the client or the agency approved in the app, to the client's own YouTube channel at the scheduled time. Each upload is a video the channel owner approved; nothing else is uploaded."
 - **youtube.readonly:** "Used to show which channel is connected (channel name and ID), to read view, like and comment counts of the videos CreatorFlow uploaded for the client's performance report, and after an interrupted upload to check the channel's latest uploads so the same video is never posted twice. CreatorFlow does not read private data or other channels."
+- **yt-analytics.readonly:** "Used to read how well the videos CreatorFlow uploaded for the client held attention: engaged views, average view percentage, watch time, subscribers gained and the audience retention curve of those videos only. They appear in the client's performance report and help the agency choose better openings for the next video. CreatorFlow does not read revenue, demographics or other channels' data."
 
 ### Demo video for Google (unlisted YouTube link, 3–5 min, English, no cuts in the consent part)
 
@@ -49,11 +50,11 @@ Record on the real domain, with the browser address bar visible the whole time.
 
 1. **Homepage:** open `https://<domain>/` signed out → it shows `/welcome`. Scroll to "How we use your social accounts", then click Privacy.
 2. **Sign in** as an agency user → **Social accounts** → **Connect YouTube** for client "DPK".
-3. **The consent screen:** show the app name, then *slowly* show both permissions (upload, view) and the address bar showing `accounts.google.com` with our `client_id`. Click Allow.
+3. **The consent screen:** show the app name, then *slowly* show the three permissions (upload, view, view YouTube Analytics reports) and the address bar showing `accounts.google.com` with our `client_id`. Click Allow.
 4. Back in the app: the channel shows as **Connected** with its name. (This is `youtube.readonly`: channel name and ID.)
 5. Open project "DPK Sales & Branding" → a video in **Client approval** → **Approve**. Show it goes to **Scheduled** for the channel.
 6. Wait for the slot (or use a slot 2 minutes ahead) → the post shows **Published** → click the YouTube link → the video plays on the client's channel. (This is `youtube.upload`.)
-7. **Analytics** → the video's views, likes and comments. (This is `youtube.readonly`: statistics of our own uploads.)
+7. **Analytics** → the video's views, likes and comments (`youtube.readonly`: statistics of our own uploads), then **How it held attention**: engaged views, hook hold, average watched and the retention curve (`yt-analytics.readonly`: analytics of our own uploads).
 8. **Revoke:** open Google account → Security → Third-party access → remove CreatorFlow AI. Back in the app the channel shows **Reconnect**, and its statistics are deleted after 7 days (mention this out loud or in a caption).
 
 ---

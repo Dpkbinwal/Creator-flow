@@ -39,6 +39,8 @@ export interface PostAnalytics {
   postId: string; platform: SocialPlatform; publishedAt: string | null; trackingUntil: string | null;
   days: ({ day: string } & MetricTotals & { retention: number[] | null })[]; // lifetime totals as of each day
   totals: MetricTotals | null; engagementRate: number | null;
+  /** docs/29 §9.1: how the post held attention, from the latest snapshot (null fields = the platform does not report it). */
+  attention: { engagedViews: number | null; hookHold: number | null; completion: number | null; saves: number | null; reach: number | null; follows: number | null; retention: number[] | null } | null;
 }
 
 /** FR-ANL-03: cost per video next to its performance (project page). */

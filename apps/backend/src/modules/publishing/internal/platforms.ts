@@ -3,7 +3,7 @@
 // recovery — look a post up by its handle or by our hidden tag. Real adapters need app credentials (later);
 // the simulated ones below behave like the real APIs and keep their own records, so crash tests can count posts.
 import { randomBytes } from 'crypto';
-import { PLATFORM_RULES, PermanentError, TransientError, type SocialPlatform } from '@cf/shared';
+import { PLATFORM_RULES, PermanentError, TransientError, type RichMetrics, type SocialPlatform } from '@cf/shared';
 import type { PrismaService } from '../../../platform/platform.module';
 
 export interface AccountRef {
@@ -38,10 +38,10 @@ export interface PlatformAdapter {
   /** Lifetime totals of a live post as of the end of a UTC day (or now, for today). null = the post is gone. */
   metrics(account: AccountRef, externalId: string, dayEnd: Date): Promise<PostMetrics | null>;
 }
-export interface PostMetrics { views: number; likes: number; comments: number; shares: number; watchTimeS: number; retention: number[] | null }
+export interface PostMetrics { views: number; likes: number; comments: number; shares: number; watchTimeS: number; retention: number[] | null; rich?: RichMetrics }
 
 const SCOPES: Record<SocialPlatform, string[]> = {
-  youtube: ['youtube.upload', 'youtube.readonly'],
+  youtube: ['youtube.upload', 'youtube.readonly', 'yt-analytics.readonly'],
   instagram: ['instagram_basic', 'instagram_content_publish'],
   facebook: ['pages_manage_posts', 'pages_read_engagement'],
   threads: ['threads_basic', 'threads_content_publish'],
@@ -145,6 +145,17 @@ export class SimulatedPlatform implements PlatformAdapter {
     const like = 0.03 + h(2) * 0.05, comment = 0.002 + h(3) * 0.004, share = 0.004 + h(4) * 0.011, watch = 8 + h(5) * 17;
     const retention = this.platform === 'youtube' || this.platform === 'instagram'
       ? Array.from({ length: 10 }, (_, i) => Math.round(100 * Math.exp(-i * (0.08 + h(6) * 0.1)))) : null;
-    return { views, likes: Math.round(views * like), comments: Math.round(views * comment), shares: Math.round(views * share), watchTimeS: Math.round(views * watch), retention };
+    // docs/29 §9.1: the richer numbers each real platform reports (same names, same gaps: Threads has no watch time).
+    const skip = 0.15 + h(7) * 0.35, saves = Math.round(views * (0.002 + h(8) * 0.012)), follows = Math.round(views * (0.0005 + h(9) * 0.004));
+    const rich: RichMetrics = {
+      youtube: { engagedViews: Math.round(views * (1 - skip)), avgViewPct: retention ? Math.round(retention.reduce((a, b) => a + b, 0) / retention.length) : null, follows },
+      instagram: { skipRate: Math.round(skip * 1000) / 1000, saves, reach: Math.round(views * 0.8), avgViewPct: retention ? Math.round(retention.reduce((a, b) => a + b, 0) / retention.length) : null },
+      facebook: { avgViewPct: Math.round(30 + h(10) * 40), reach: Math.round(views * 0.85) },
+      threads: { reach: Math.round(views * 0.9) },
+    }[this.platform];
+    return { views, likes: Math.round(views * like), comments: Math.round(views * comment), shares: Math.round(views * share), watchTimeS: Math.round(views * watch), retention, rich };
   }
 }
+
+/** docs/29 §9.1: the rich numbers, or nothing when the platform reported none of them. */
+export const richOf = (r: RichMetrics): RichMetrics | undefined => (Object.values(r).some((v) => v !== null && v !== undefined) ? r : undefined);

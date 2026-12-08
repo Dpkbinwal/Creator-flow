@@ -12,7 +12,7 @@
 //   sent here yet (docs/22 G4 open item).
 import { PermanentError, TransientError } from '@cf/shared';
 import { exchangeLongLived, facebookAuthorizeUrl, facebookUserToken, Graph, insightValues, type Fetch } from './meta-graph';
-import type { AccountRef, Handle, PlatformAdapter, PostMetrics, RemoteStatus, Tokens, UploadInput } from './platforms';
+import { richOf, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
 
 export const INSTAGRAM_SCOPES = ['instagram_basic', 'instagram_content_publish', 'instagram_manage_insights', 'pages_show_list', 'pages_read_engagement', 'business_management'];
 export interface InstagramConfig { appId: string; appSecret: string; redirectUri: string; version: string; graphBase: string }
@@ -117,7 +117,18 @@ export class InstagramAdapter implements PlatformAdapter {
     try {
       const r = await this.graph.call<Parameters<typeof insightValues>[0]>('GET', `${externalId}/insights`, { metric: 'views,likes,comments,shares' }, this.token(account), 'Instagram insights');
       const v = insightValues(r);
-      return { views: v.views ?? 0, likes: v.likes ?? 0, comments: v.comments ?? 0, shares: v.shares ?? 0, watchTimeS: 0, retention: null };
+      // docs/29 §9.1: reel metrics in a second, best-effort call (a non-reel or a young post refuses them).
+      let reel: Record<string, number> = {};
+      try {
+        reel = insightValues(await this.graph.call<Parameters<typeof insightValues>[0]>('GET', `${externalId}/insights`, { metric: 'reach,saved,ig_reels_avg_watch_time,reels_skip_rate' }, this.token(account), 'Instagram reel insights'));
+      } catch { /* counters still count */ }
+      const views = v.views ?? 0;
+      const avgMs = reel.ig_reels_avg_watch_time; // milliseconds per play
+      const skip = reel.reels_skip_rate; // percent
+      return {
+        views, likes: v.likes ?? 0, comments: v.comments ?? 0, shares: v.shares ?? 0, watchTimeS: avgMs !== undefined ? Math.round((avgMs / 1000) * views) : 0, retention: null,
+        rich: richOf({ reach: reel.reach ?? null, saves: reel.saved ?? null, skipRate: skip !== undefined ? Math.round((skip > 1 ? skip / 100 : skip) * 1000) / 1000 : null }),
+      };
     } catch (e) {
       if (/code 100\b|does not exist/i.test((e as Error).message)) return null; // deleted on Instagram
       throw e;
