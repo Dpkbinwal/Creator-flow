@@ -5,7 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
-import { IDEA_FORMATS } from '@cf/shared';
+import { IDEA_FORMATS, UPLOAD_URL_PREFIX } from '@cf/shared';
 import { cx, Note, NotGenerated, RegenerateButton, ScoreRing, Segmented, SimulatedHint, Skeleton } from '../../../../../../components/content';
 import { Icon } from '../../../../../../components/icons';
 import { Badge, Button, Card, ErrorBanner, PageHeader, Select } from '../../../../../../components/ui';
@@ -156,7 +156,7 @@ function IdeaRow({ x, busy, onChoose }: { x: IdeaView; busy: boolean; onChoose: 
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="rounded-full border border-line-2 px-2 py-0.5 text-fg-2">{x.format}</span>
           {x.source.kind !== 'none' && (
-            x.source.url ? (
+            x.source.url && !x.source.url.startsWith(UPLOAD_URL_PREFIX) ? (
               <a href={x.source.url} target="_blank" rel="noreferrer noopener" className="inline-flex max-w-full items-center gap-1 rounded-full bg-surface-2 px-2 py-0.5 text-fg-2 hover:text-fg">
                 <span className="truncate">{SOURCE_LABEL[x.source.kind]}: {x.source.label}</span><Icon name="external" className="h-3 w-3 shrink-0" /><span className="sr-only">(opens in a new tab)</span>
               </a>

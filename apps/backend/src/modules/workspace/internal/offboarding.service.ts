@@ -40,8 +40,8 @@ const ENTITY: Record<SetName, string> = {
 };
 /** Kept (financial ledger), only unlinked from the deleted rows. */
 const UNLINK_ONLY: Record<string, string[]> = { ai_usage: ['run_id', 'step_id', 'task_id'] };
-/** Never touched by a client offboarding. */
-const SKIP = new Set(['client_offboardings', 'audit_logs', 'invoices', 'subscriptions']);
+/** Not client data. The OAuth tables' client_id is the connecting app (RFC 6749), not a CreatorFlow client. */
+const SKIP = new Set(['client_offboardings', 'audit_logs', 'invoices', 'subscriptions', 'oauth_clients', 'oauth_grants', 'oauth_codes', 'oauth_tokens']);
 /** Columns never written into an export (encrypted tokens, hashes, keys). */
 const SECRET = /(_enc|_hash|secret|password|token)$/;
 const DAY = 86_400_000;

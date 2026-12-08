@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
-import { CreateSourceBody, OpportunityPatch, OpportunityQuery, UpdateSourceBody } from '@cf/shared';
+import { CreateSourceBody, OpportunityPatch, OpportunityQuery, UpdateSourceBody, UploadSourceBody } from '@cf/shared';
 import { parse } from '../../../platform/http';
 import { Act, AuthContext, CurrentAuth } from '../../auth/public';
 import { IntelService } from './intel.service';
@@ -18,6 +18,13 @@ export class IntelController {
   @Post('clients/:id/sources')
   create(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.intel.createSource(a, id, parse(CreateSourceBody, body));
+  }
+
+  /** docs/29 §8: an uploaded document (pasted text, or a text / Markdown / HTML file read in the browser). */
+  @Act('source.manage')
+  @Post('clients/:id/sources/upload')
+  upload(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.intel.uploadSource(a, id, parse(UploadSourceBody, body));
   }
 
   @Patch('intel/sources/:id')

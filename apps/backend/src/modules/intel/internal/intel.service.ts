@@ -1,7 +1,8 @@
+import { randomUUID } from 'crypto';
 import { Inject, Injectable, type OnApplicationBootstrap } from '@nestjs/common';
 import { Prisma, type IntelOpportunity, type IntelSource } from '@prisma/client';
 import {
-  INTEL_ITEM_DAYS, MAX_SOURCES_PER_CLIENT, OPPORTUNITY_WINDOW_DAYS, SOURCE_FETCH_MINUTES,
+  INTEL_ITEM_DAYS, MAX_SOURCES_PER_CLIENT, UPLOAD_URL_PREFIX, type UploadSourceBody, OPPORTUNITY_WINDOW_DAYS, SOURCE_FETCH_MINUTES,
   type CreateSourceBody, type HookType, type OpportunityCitation, type OpportunityView, type SocialPlatform, type SourceKind, type SourceView, type UpdateSourceBody,
 } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
@@ -13,7 +14,7 @@ import { safeGet, type SafeGetResult } from '../../../platform/ssrf';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
 import { LearningService } from '../../learning/public';
-import { chunk, contentHash, htmlToText, isFeed, jaccard, keywords, NEAR_DUPLICATE_BITS, normalise, parseFeed, robotsAllows, simhash, type FeedItem } from './extract';
+import { chunk, contentHash, htmlToText, isFeed, jaccard, keywords, NEAR_DUPLICATE_BITS, normalise, parseFeed, robotsAllows, simhash, type FeedItem, channelIdFromPage, isYoutubeChannelPage, youtubeChannelId, youtubeFeedUrl } from './extract';
 
 const DAY = 86_400_000;
 const allowPrivate = () => config.INTEL_ALLOW_PRIVATE === 'true';
@@ -87,32 +88,70 @@ export class IntelService implements OnApplicationBootstrap {
       throw Errors.validation([{ path: ['url'], message: `A client can have up to ${MAX_SOURCES_PER_CLIENT} sources. Remove one first.` }]);
     }
     let first: SafeGetResult;
+    let url = input.url;
     try {
-      if (!(await this.allowedByRobots(input.url))) throw new Error('The site\'s robots.txt does not allow fetching this address.');
-      first = await this.get(input.url, FEED_MAX_BYTES);
+      url = await this.resolveYoutube(input.url, input.kind);
+      if (!(await this.allowedByRobots(url))) throw new Error('The site\'s robots.txt does not allow fetching this address.');
+      first = await this.get(url, FEED_MAX_BYTES);
     } catch (e) {
       throw Errors.validation([{ path: ['url'], message: (e as Error).message }]);
     }
     if (first.status >= 400) throw Errors.validation([{ path: ['url'], message: `The site answered ${first.status}.` }]);
     const body = first.body.toString('utf8');
     const ct = String(first.headers['content-type'] ?? '');
-    const kind: SourceKind = input.kind ?? (isFeed(body, ct) ? 'rss' : 'web');
-    if (kind === 'rss' && !isFeed(body, ct)) throw Errors.validation([{ path: ['url'], message: 'This address is not an RSS or Atom feed. Add it as a web page instead.' }]);
-    const title = input.title ?? (kind === 'rss' ? parseFeed(body, first.url).title : htmlToText(body).title) ?? new URL(input.url).hostname;
+    const kind: SourceKind = input.kind ?? (url !== input.url || youtubeChannelId(url) ? 'youtube' : isFeed(body, ct) ? 'rss' : 'web');
+    if ((kind === 'rss' || kind === 'youtube') && !isFeed(body, ct)) throw Errors.validation([{ path: ['url'], message: kind === 'youtube' ? 'This YouTube channel has no public video feed.' : 'This address is not an RSS or Atom feed. Add it as a web page instead.' }]);
+    const title = input.title ?? (kind === 'web' ? htmlToText(body).title : parseFeed(body, first.url).title) ?? new URL(url).hostname;
     let src: IntelSource;
     try {
       src = await this.prisma.intelSource.create({
-        data: { workspaceId: a.workspaceId, clientId, kind, url: input.url, title: clip(title, 120), fetchEveryMin: input.fetchEveryMinutes ?? SOURCE_FETCH_MINUTES.default, createdBy: a.userId, leaseUntil: new Date(Date.now() + 5 * 60_000) },
+        data: { workspaceId: a.workspaceId, clientId, kind, url, title: clip(title, 120), fetchEveryMin: input.fetchEveryMinutes ?? SOURCE_FETCH_MINUTES.default, createdBy: a.userId, leaseUntil: new Date(Date.now() + 5 * 60_000) },
       });
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw Errors.conflict('This client already has that source.');
       throw e;
     }
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'intel.source.create', targetType: 'intel_source', targetId: src.id, after: { clientId, kind, url: input.url }, ip: a.ip });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'intel.source.create', targetType: 'intel_source', targetId: src.id, after: { clientId, kind, url }, ip: a.ip });
     const added = await this.fetchSource(src, first);
     await this.rescore(clientId);
     const fresh = await this.prisma.intelSource.findUniqueOrThrow({ where: { id: src.id } });
     return { ...toSourceView(fresh, await this.prisma.intelItem.count({ where: { sourceId: src.id } })), added };
+  }
+
+  /** A YouTube channel address becomes its Atom feed; anything else is returned unchanged. */
+  private async resolveYoutube(url: string, kind?: string): Promise<string> {
+    const direct = youtubeChannelId(url);
+    if (direct && !/\/feeds\/videos\.xml/.test(url)) return youtubeFeedUrl(direct);
+    if (isYoutubeChannelPage(url)) {
+      const page = await this.get(url, PAGE_MAX_BYTES);
+      const id = page.status < 400 ? channelIdFromPage(page.body.toString('utf8')) : null;
+      if (!id) throw new Error('Could not find this YouTube channel. Use its address with /channel/UC…');
+      return youtubeFeedUrl(id);
+    }
+    if (kind === 'youtube' && !direct) {
+      // A feed address given directly (any host: mirrors and tests) is accepted when it is a feed.
+      return url;
+    }
+    return url;
+  }
+
+  /** docs/29 §8: an uploaded document as its own source (never fetched, kept until removed). */
+  async uploadSource(a: AuthContext, clientId: string, input: UploadSourceBody): Promise<SourceView & { added: number }> {
+    await this.client(a, clientId);
+    if ((await this.prisma.intelSource.count({ where: { clientId } })) >= MAX_SOURCES_PER_CLIENT) {
+      throw Errors.validation([{ path: ['text'], message: `A client can have up to ${MAX_SOURCES_PER_CLIENT} sources. Remove one first.` }]);
+    }
+    const text = input.format === 'html' ? htmlToText(input.text).text : input.text.replace(/\r\n/g, '\n');
+    if (text.trim().length < MIN_TEXT) throw Errors.validation([{ path: ['text'], message: 'There is too little readable text in this document.' }]);
+    const id = randomUUID();
+    const url = `${UPLOAD_URL_PREFIX}${id}`;
+    const src = await this.prisma.intelSource.create({
+      data: { id, workspaceId: a.workspaceId, clientId, kind: 'upload', url, title: clip(input.title, 120), status: 'active', nextFetchAt: null, lastFetchedAt: new Date(), createdBy: a.userId },
+    });
+    const added = (await this.ingest(src, { url, title: input.title, author: null, publishedAt: new Date(), text })) ? 1 : 0;
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'intel.source.upload', targetType: 'intel_source', targetId: src.id, after: { clientId, title: input.title, chars: text.length, added }, ip: a.ip });
+    await this.rescore(clientId);
+    return { ...toSourceView(src, added), added };
   }
 
   async updateSource(a: AuthContext, id: string, input: UpdateSourceBody): Promise<SourceView> {
@@ -137,6 +176,7 @@ export class IntelService implements OnApplicationBootstrap {
 
   async fetchNow(a: AuthContext, id: string): Promise<SourceView & { added: number }> {
     const s = await this.source(a, id);
+    if (s.kind === 'upload') throw Errors.validation([{ path: ['id'], message: 'An uploaded document is not fetched. Upload a new version instead.' }]);
     if (s.leaseUntil && s.leaseUntil > new Date()) throw Errors.conflict('This source is being fetched right now. Try again in a minute.');
     await this.prisma.intelSource.update({ where: { id }, data: { leaseUntil: new Date(Date.now() + 5 * 60_000) } });
     const added = await this.fetchSource(s);
@@ -192,17 +232,18 @@ export class IntelService implements OnApplicationBootstrap {
     const now = new Date();
     try {
       if (!(await this.allowedByRobots(src.url))) throw new Error('The site\'s robots.txt does not allow fetching this address.');
-      const r = prefetched ?? await this.get(src.url, src.kind === 'rss' ? FEED_MAX_BYTES : PAGE_MAX_BYTES, {
+      const feed = src.kind === 'rss' || src.kind === 'youtube';
+      const r = prefetched ?? await this.get(src.url, feed ? FEED_MAX_BYTES : PAGE_MAX_BYTES, {
         ...(src.etag ? { 'if-none-match': src.etag } : {}), ...(src.lastModified ? { 'if-modified-since': src.lastModified } : {}),
       });
       let added = 0;
       if (r.status !== 304) {
         if (r.status >= 400) throw new Error(`The site answered ${r.status}.`);
         const body = r.body.toString('utf8');
-        const entries: (FeedItem & { text?: string })[] = src.kind === 'rss'
+        const entries: (FeedItem & { text?: string })[] = feed
           ? parseFeed(body, r.url).items.slice(0, MAX_ITEMS_PER_FETCH)
           : [{ url: r.url, title: htmlToText(body).title ?? src.title, author: null, publishedAt: null, html: body }];
-        if (src.kind === 'rss' && !entries.length && !isFeed(body)) throw new Error('The address no longer returns a feed.');
+        if (feed && !entries.length && !isFeed(body)) throw new Error('The address no longer returns a feed.');
         let pages = 0;
         for (const e of entries) {
           let text = htmlToText(e.html).text;
@@ -299,7 +340,7 @@ export class IntelService implements OnApplicationBootstrap {
     const rows = await this.prisma.$queryRaw<{ chunk_id: string; item_id: string; url: string; title: string; text: string; published_at: Date | null }[]>`
       SELECT c.id AS chunk_id, c.item_id, i.url, i.title, c.text, i.published_at
       FROM intel_chunks c JOIN intel_items i ON i.id = c.item_id, to_tsquery('simple', ${terms.join(' | ')}) q
-      WHERE c.client_id = ${clientId}::uuid AND i.fetched_at > ${since} AND c.tsv @@ q
+      WHERE c.client_id = ${clientId}::uuid AND (i.fetched_at > ${since} OR i.url LIKE ${UPLOAD_URL_PREFIX + '%'}) AND c.tsv @@ q
       ORDER BY ts_rank_cd(c.tsv, q) DESC, c.id LIMIT ${k}`;
     return rows.map((r) => ({ chunkId: r.chunk_id, itemId: r.item_id, url: r.url, title: r.title, text: r.text, publishedAt: r.published_at }));
   }

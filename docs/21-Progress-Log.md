@@ -170,6 +170,31 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 5 batch 23: YouTube channels and uploaded documents as sources (docs/29 §8) ✅
+- **YouTube sources (kind `youtube`):**
+  - A channel address (`/channel/UC…`, `/@handle`, `/c/…`, `/user/…`, or the `feeds/videos.xml?channel_id=` feed) is resolved to the channel's Atom feed. A handle page is read once for its channel id (canonical link or `externalId`).
+  - Each video is stored with its `media:description` as the text, then fetched on the same schedule as RSS.
+  - No API key is needed.
+- **Uploaded documents (kind `upload`):**
+  - `POST /clients/:id/sources/upload` takes a title and either text or HTML (HTML is read as text, without nav or script). Limits are 200 to 200,000 characters. Needs the `source.manage` policy action.
+  - The upload is chunked like any page and cited as `upload://<sourceId>`.
+  - It is never fetched (a fetch-now request gets a 400), never ages out of retrieval, and is never pruned. It is the client's own reference material.
+  - Audit `intel.source.upload`.
+- **Web:**
+  - The sources card has a "Paste a document" form, kind icons and a "Kept" badge for uploads, and no fetch or pause buttons on uploads.
+  - The new `SourceLink` shows an uploaded document as a named, unlinked reference everywhere citations appear: opportunities, research and the fact check.
+- **Migration 0063:** `intel_sources.kind` accepts `youtube` and `upload`.
+- **Fix found by the regressions:**
+  - The client offboarding export failed (`text = uuid`) because `oauth_grants.client_id` (the OAuth app id) matched its `client_id` link scan.
+  - The OAuth tables are now skipped by offboarding.
+  - This came from the OAuth batch, not this one.
+- **Tests:**
+  - `test/stage5-sources.spec.ts` 3/3. It covers:
+    - channel address parsing;
+    - a YouTube feed source storing descriptions;
+    - an upload that is kept after 200 days and through the pruner, and that grounds a fact check, which flags a contradicting script with `upload://` evidence.
+  - Regressions pass: stage5-intel, stage5-factcheck, stage2-scheduler, g6-schema-lint, g5-offboarding 5/5.
+
 ### 2026-12-08 — Stage 4 batch 22: MCP v3, tasks and idempotency (docs/29 §6.3) ✅
 - **Tasks (MCP tasks extension):**
   - **How it is exposed:**

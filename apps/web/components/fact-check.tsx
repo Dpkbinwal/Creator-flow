@@ -9,6 +9,7 @@ import type { ClaimView, FactCheckView, ScriptsView } from '@cf/shared';
 import { api, getOrNull, type Run, type RunStep } from '../lib/api';
 import { videoRoot } from '../lib/video-scope';
 import { Icon } from './icons';
+import { SourceLink, sourceHost } from './source-link';
 import { Badge, Button, Card, ErrorBanner, Field, Textarea } from './ui';
 
 const VERDICT: Record<ClaimView['verdict'], { label: string; tone: 'ok' | 'bad' | 'warn'; dot: string }> = {
@@ -17,7 +18,6 @@ const VERDICT: Record<ClaimView['verdict'], { label: string; tone: 'ok' | 'bad' 
   supported: { label: 'Supported', tone: 'ok', dot: 'bg-ok' },
 };
 const ORDER: ClaimView['verdict'][] = ['contradicted', 'unsupported', 'supported'];
-const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
 
 function ClaimRow({ c }: { c: ClaimView }) {
   const v = VERDICT[c.verdict];
@@ -35,9 +35,7 @@ function ClaimRow({ c }: { c: ClaimView }) {
             <figure key={k} className={`mt-2 border-l-2 pl-2.5 ${e.stance === 'contradicts' ? 'border-bad/60' : 'border-ok/60'}`}>
               <blockquote className="text-sm text-fg-2">“{e.quote}”</blockquote>
               <figcaption className="mt-0.5 text-xs text-fg-3">
-                <a href={e.url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex items-center gap-1 underline-offset-2 hover:text-fg hover:underline">
-                  {e.title || host(e.url)} · {host(e.url)}<Icon name="external" className="h-3 w-3" />
-                </a>
+                <SourceLink url={e.url} title={`${e.title || sourceHost(e.url)} · ${sourceHost(e.url)}`} className="underline-offset-2 hover:text-fg" />
               </figcaption>
             </figure>
           ))}

@@ -41,7 +41,7 @@ export class PruneService implements OnApplicationBootstrap {
       { table: 'oauth_tokens', where: 'expires_at < $1', before: ago(1) },
       { table: 'oauth_codes', where: 'expires_at < $1', before: ago(1) },
       // docs/29 §8: fetched articles (chunks go with them) older than the intel window; opportunities nobody decided on.
-      { table: 'intel_items', where: 'fetched_at < $1', before: ago(INTEL_ITEM_DAYS) },
+      { table: 'intel_items', where: "fetched_at < $1 AND url NOT LIKE 'upload://%'", before: ago(INTEL_ITEM_DAYS) }, // uploaded documents stay until removed
       { table: 'intel_opportunities', where: "status = 'new' AND last_seen_at < $1", before: ago(OPPORTUNITY_WINDOW_DAYS * 2) },
     ];
   }

@@ -59,7 +59,8 @@ export function parseFeed(xml: string, base: string): Feed {
     let url: string;
     try { url = new URL(decodeEntities(link.trim()), base).toString(); } catch { continue; }
     if (!/^https?:/.test(url)) continue;
-    const html = tag(b, ['content:encoded', 'content', 'description', 'summary']) ?? '';
+    // YouTube channel feeds put the video description in <media:group><media:description>.
+    const html = tag(b, ['content:encoded', 'content', 'description', 'summary', 'media:description']) ?? '';
     items.push({
       url,
       title: decodeEntities(stripTags(tag(b, ['title']) ?? '')).trim() || url,
@@ -196,4 +197,27 @@ export function quoteMatches(quote: string, passage: string): boolean {
   const f = (s: string) => s.toLowerCase().normalize('NFKC').replace(/[‘’`´]/g, "'").replace(/[“”«»]/g, '"').replace(/[–—]/g, '-').replace(/…/g, '...').replace(/\s+/g, ' ').trim();
   const q = f(quote).replace(/^["']+|["']+$/g, '').replace(/(\.\.\.|[.,;:!?])+$/, '').trim();
   return q.length >= 12 && f(passage).includes(q);
+}
+
+/**
+ * docs/29 §8: a YouTube channel address → its public Atom feed. /channel/UC… maps directly; for @handle, /c/ and /user/
+ * addresses the channel page is read for its channel id. Null when the address is not a YouTube channel.
+ */
+export function youtubeChannelId(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)youtube\.com$/i.test(u.hostname)) return null;
+    const m = /^\/channel\/(UC[\w-]{22})/.exec(u.pathname);
+    if (m) return m[1]!;
+    return u.searchParams.get('channel_id');
+  } catch { return null; }
+}
+export const isYoutubeChannelPage = (url: string) => { try { const u = new URL(url); return /(^|\.)youtube\.com$/i.test(u.hostname) && /^\/(@[\w.-]+|c\/[\w.-]+|user\/[\w.-]+)\/?/.test(u.pathname); } catch { return false; } };
+export const youtubeFeedUrl = (channelId: string) => `https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`;
+/** The channel id named on a channel page (canonical link, or the page's own metadata). */
+export function channelIdFromPage(html: string): string | null {
+  return /<link[^>]+rel=["']canonical["'][^>]+href=["'][^"']*\/channel\/(UC[\w-]{22})/i.exec(html)?.[1]
+    ?? /"(?:channelId|externalId)"\s*:\s*"(UC[\w-]{22})"/.exec(html)?.[1]
+    ?? /<meta[^>]+itemprop=["'](?:channelId|identifier)["'][^>]+content=["'](UC[\w-]{22})/i.exec(html)?.[1]
+    ?? null;
 }
