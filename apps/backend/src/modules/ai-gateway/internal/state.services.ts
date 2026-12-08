@@ -104,10 +104,22 @@ export class BreakerService {
     return { fails: k('cb', ws, id, 'fails'), open: k('cb', ws, id, 'open'), tripped: k('cb', ws, id, 'tripped'), probe: k('cb', ws, id, 'probe') };
   }
 
+  /**
+   * docs/29 §5.3 platform-wide breaker: when the same provider fails for several workspaces within the window it is a
+   * vendor outage, so the circuit opens once for every workspace instead of separately in each of them.
+   */
+  private globalKeys(id: string) {
+    return { workspaces: k('cbg', id, 'ws'), open: k('cbg', id, 'open'), probe: k('cbg', id, 'probe') };
+  }
+
+  async globalOpen(id: string): Promise<boolean> {
+    return !!(await this.redis.exists(this.globalKeys(id).open).catch(() => 0));
+  }
+
   async state(ws: string, id: string): Promise<BreakerState> {
     const key = this.keys(ws, id);
-    const [open, tripped] = await Promise.all([this.redis.exists(key.open), this.redis.exists(key.tripped)]).catch(() => [0, 0]);
-    return open ? 'open' : tripped ? 'half_open' : 'closed';
+    const [open, tripped, global] = await Promise.all([this.redis.exists(key.open), this.redis.exists(key.tripped), this.redis.exists(this.globalKeys(id).open)]).catch(() => [0, 0, 0]);
+    return open || global ? 'open' : tripped ? 'half_open' : 'closed';
   }
 
   /** Every circuit that is open or half-open right now, with how long it has been open (Ops page, alerts). */
@@ -133,8 +145,15 @@ export class BreakerService {
     return out.filter((x) => x.state !== 'closed');
   }
 
-  /** May a call go to this provider now? In half-open only the first caller gets the probe. */
+  /**
+   * May a call go to this provider now? In half-open only the first caller gets the probe. During a platform-wide
+   * outage one probe per cooldown goes through for the whole platform, and its success closes it for everyone.
+   */
   async allow(ws: string, id: string): Promise<boolean> {
+    if (await this.globalOpen(id)) {
+      const probe = await this.redis.set(this.globalKeys(id).probe, ws, 'PX', config.BREAKER_COOLDOWN_MS, 'NX').catch(() => null);
+      return probe === 'OK';
+    }
     const s = await this.state(ws, id);
     if (s === 'closed') return true;
     if (s === 'open') return false;
@@ -144,12 +163,15 @@ export class BreakerService {
 
   async success(ws: string, id: string) {
     const key = this.keys(ws, id);
-    await this.redis.del(key.fails, key.tripped, key.probe, key.open).catch(() => {});
+    const g = this.globalKeys(id);
+    await this.redis.del(key.fails, key.tripped, key.probe, key.open, g.open, g.probe, g.workspaces).catch(() => {});
   }
 
   /** Records a failure; returns true when this failure opened the circuit. */
-  async failure(ws: string, id: string): Promise<boolean> {
+  async failure(ws: string, id: string, errorClass?: string): Promise<boolean> {
     const key = this.keys(ws, id);
+    // A rejected key or a workspace's own quota is that workspace's problem, never evidence of an outage.
+    if (!errorClass || !['AuthError', 'QuotaError', 'PermanentError', 'BadOutputError'].includes(errorClass)) await this.globalFailure(ws, id);
     try {
       const now = Date.now();
       const wasTripped = await this.redis.exists(key.tripped);
@@ -173,6 +195,21 @@ export class BreakerService {
       /* Redis down: breakers are best effort */
     }
     return false;
+  }
+
+  private async globalFailure(ws: string, id: string) {
+    const g = this.globalKeys(id);
+    try {
+      const now = Date.now();
+      const res = (await this.redis.multi()
+        .zadd(g.workspaces, now, ws)
+        .zremrangebyscore(g.workspaces, 0, now - config.BREAKER_WINDOW_MS)
+        .zcard(g.workspaces)
+        .pexpire(g.workspaces, config.BREAKER_WINDOW_MS)
+        .exec()) as [unknown, unknown, [unknown, number], unknown];
+      const n = res[2][1];
+      if (n >= config.BREAKER_GLOBAL_WORKSPACES) await this.redis.set(g.open, String(now), 'PX', config.BREAKER_COOLDOWN_MS);
+    } catch { /* Redis down: breakers are best effort */ }
   }
 
   async lastLatency(ws: string, id: string) {

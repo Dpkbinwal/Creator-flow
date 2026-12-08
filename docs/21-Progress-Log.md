@@ -170,6 +170,32 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 21: Capability Registry, router side (docs/29 §5.3) ✅
+- **One place decides whether a provider fits a call** (`ai-gateway/internal/capabilities.ts` `fit()`). It replaces the scattered checks in the router.
+  - **Hard requirements** (the provider is skipped, with the reason shown in the run log):
+    - **Commercial licence:** weights that forbid commercial use (for example FLUX.1 [dev]) never make client work.
+    - **Language:** the voice or alignment engine must speak it.
+    - **Vision:** a call with images needs a model that can see them.
+  - **Soft preference: the character reference.**
+    - `ProviderDef.features.references` says how many reference images a provider can take, and providers that take one go first. No catalog provider takes one yet.
+    - A provider that cannot take the reference still draws the scene. The step's notes now say "<provider> cannot take the character reference, so this scene follows the prompt only", instead of the reference being dropped silently.
+- **Platform-wide circuit breaker:**
+  - **When it trips:** the same provider failing for `BREAKER_GLOBAL_WORKSPACES` workspaces (default 3) within the breaker window is treated as a vendor outage. It opens one circuit for **every** workspace, instead of tripping separately in each of 1,000.
+  - **Recovery:** one probe per cooldown goes through for the whole platform, and its success closes the circuit for everyone.
+  - Rejected keys, quotas, permanent errors and bad output are each workspace's own problem and never count as an outage.
+  - The run log says "failing for several workspaces (likely a provider outage)".
+  - Tests set the threshold high (they inject faults in many throwaway workspaces); the new spec lowers it locally.
+- **Not in this batch:**
+  - **Per-workspace cache of routes, overrides and keys:** this needs cross-replica invalidation (Redis pub/sub) to be safe, so it comes with Stage 7.
+  - The JSON-schema operation descriptors, `embed` and `vision` capabilities, and the `agent` call kind.
+- **Tests:**
+  - `test/stage4-capabilities.spec.ts` 4/4:
+    - licence, language and vision refusals;
+    - reference ranking and its note, through the real gateway;
+    - the global breaker trips at 3 workspaces, lets one probe through, and is closed for all by a success;
+    - auth and quota failures never trip it.
+  - Regressions all pass (58/58): phase3 (breaker TC-AI-04, fallbacks), g1-languages, style-look, phase5, g2-stock, g3-brand-render.
+
 ### 2026-12-08 — Stage 4 batch 20: Skill Registry, first step (docs/29 §5.4) ✅
 - **The existing prompts are now versioned skills, with no behaviour change.**
   - The six skills are `niche-finder` (niche@2), `idea-researcher` (research@1), `script-writer` (script@1), `storyboard-artist` (storyboard@1), `scene-rewriter` (scene@1) and `fact-checker` (factcheck@1).

@@ -156,6 +156,7 @@ const schema = z.object({
   BREAKER_THRESHOLD: z.coerce.number().int().positive().default(5), // failures …
   BREAKER_WINDOW_MS: z.coerce.number().int().positive().default(120_000), // … within this window open the circuit
   BREAKER_COOLDOWN_MS: z.coerce.number().int().positive().default(60_000), // then one probe is allowed (half-open)
+  BREAKER_GLOBAL_WORKSPACES: z.coerce.number().int().positive().default(3), // docs/29 §5.3: this many workspaces failing on one provider in the window = a vendor outage, tripped once for everyone
   HOLD_TTL_MS: z.coerce.number().int().positive().default(3_600_000), // a budget hold older than this, with nothing running, is released
 
   // ---------- media storage (Phase 4; docs/07, docs/08 media_assets, docs/11 signed URLs) ----------

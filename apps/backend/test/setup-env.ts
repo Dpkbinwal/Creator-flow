@@ -27,6 +27,7 @@ Object.assign(process.env, {
   LOCAL_GPU: 'false', // like this laptop (S1): GPU engines are unavailable, CPU ones (Kokoro, whisper.cpp) work
   BREAKER_THRESHOLD: '3',
   BREAKER_COOLDOWN_MS: '400',
+  BREAKER_GLOBAL_WORKSPACES: '1000', // tests inject faults in many throwaway workspaces; stage4-capabilities lowers it
   RENDER_WIDTH: '108', // tiny 9:16 renders keep real FFmpeg/Chromium work fast in tests
   RENDER_HEIGHT: '192',
   RENDER_TIMEOUT_FLOOR_MS: '90000', // render steps do real work, so the scaled watchdog would be too short

@@ -50,6 +50,8 @@ export interface ProviderDef {
   languages?: readonly string[];
   /** docs/27: reads images in a text call (style references). The router skips the others for image-bearing calls. */
   vision?: boolean;
+  /** docs/29 §5.3: what an operation accepts beyond its capability. references = character/style images it can condition on. */
+  features?: { references?: number };
 }
 
 // docs/10 §2. Claude model ids per docs/10 §6. Verify prices against each vendor before go-live.

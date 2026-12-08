@@ -12,6 +12,7 @@ import { RealtimePublisher } from '../../../platform/realtime';
 import { LIVE_ADAPTERS } from './adapters';
 import { BudgetService } from './budget.service';
 import { BASE_SECONDS, simulatedOutput, USAGE } from './content';
+import { fit, rank } from './capabilities';
 import { BreakerService, costOf, KeysService, OverridesService, QuotaService, round6, RoutesService, SimulationService, type BreakerState, type KeyState } from './state.services';
 import { GateRequired, markExhausted, type CallRequest, type CallResult, type CallScope, type NodeRequest, type NodeResult } from './types';
 import { voiceEngines } from './engines/voice';
@@ -139,9 +140,12 @@ export class AiGatewayService {
     const overrides = await this.overrides.all(ws);
     // FR-MOT-02: a project can prefer a provider (e.g. its Motion HTML writer). It goes first, but every rule below
     // (mode, free tiers, key, quota, breaker, budget) still applies, and the rest of the route stays as the fallback.
-    const order = scope.prefer && providerDef(scope.prefer)?.capabilities.includes(capability)
+    const routed = scope.prefer && providerDef(scope.prefer)?.capabilities.includes(capability)
       ? [scope.prefer, ...route.order.filter((id) => id !== scope.prefer)]
       : route.order;
+    // docs/29 §5.3: providers that can use more of the request (e.g. a character reference) go first.
+    const order = rank(routed, (id) => { const d = providerDef(id); const f = d ? fit(d, request) : null; return f?.ok ? f.score : 0; });
+    let fitNote: string | null = null;
 
     for (const id of order) {
       const catalogDef = providerDef(id);
@@ -149,11 +153,10 @@ export class AiGatewayService {
       const def = OverridesService.apply(catalogDef, overrides.get(id));
       if (!tierAllowed(def.tier, route.mode)) { skipped.push(`${def.label}: not allowed in this mode`); continue; }
       if (project?.noFreeTiers && def.tier === 'cloud_free') { skipped.push(`${def.label}: free tiers are off for this project`); continue; }
-      // FR-SCR-02: a voice/alignment engine that does not speak this language is skipped (not a failure).
-      const lang = request.kind === 'speech' || request.kind === 'transcribe' ? request.language : null;
-      if (lang && def.languages && !def.languages.includes(lang)) { skipped.push(`${def.label}: does not speak ${languageDef(lang).label}`); continue; }
-      // docs/27: a call with images needs a model that can see them.
-      if (request.kind === 'text' && request.images?.length && !def.vision) { skipped.push(`${def.label}: cannot read images`); continue; }
+      // docs/29 §5.3: licence, language, vision and reference requirements, in one place (capabilities.ts).
+      const f = fit(def, request);
+      if (!f.ok) { skipped.push(`${def.label}: ${f.reason}`); continue; }
+      fitNote = f.note;
       const avail = await this.availability(ws, def);
       if (!avail.ok) {
         skipped.push(`${def.label}: ${avail.reason}`);
@@ -161,7 +164,10 @@ export class AiGatewayService {
         continue;
       }
       if (await this.quota.exhausted(ws, def)) { skipped.push(`${def.label}: daily free quota used`); incidents.push(`${def.label} skipped (daily free quota used)`); continue; }
-      if (!(await this.breaker.allow(ws, id))) { skipped.push(`${def.label}: circuit open`); incidents.push(`${def.label} skipped (circuit open after repeated failures)`); continue; }
+      if (!(await this.breaker.allow(ws, id))) {
+        const why = (await this.breaker.globalOpen(id)) ? 'circuit open: failing for several workspaces (likely a provider outage)' : 'circuit open after repeated failures';
+        skipped.push(`${def.label}: circuit open`); incidents.push(`${def.label} skipped (${why})`); continue;
+      }
 
       const estimate = round6(costOf(def.price, estUnits));
       let holdId: string | null = null;
@@ -184,7 +190,7 @@ export class AiGatewayService {
         if (costUsd > 0) metrics.aiCostUsd.inc({ provider: id }, costUsd);
         return {
           data: data as T, capability, providerId: id, model: def.model, costUsd, latencyMs, units, holdId, simulated,
-          notes: incidents.length ? [`${stepLabel}: used backup provider ${def.label} (${incidents.join('; ')})`] : [],
+          notes: [...(incidents.length ? [`${stepLabel}: used backup provider ${def.label} (${incidents.join('; ')})`] : []), ...(fitNote ? [`${stepLabel}: ${fitNote}`] : [])],
         };
       } catch (e) {
         if (holdId) await this.budget.release(holdId).catch((err) => logger.warn({ err: (err as Error).message }, 'hold release failed; the reconciler will retry'));
@@ -193,7 +199,7 @@ export class AiGatewayService {
         const err = e instanceof StepError ? e : TransientError((e as Error).message);
         metrics.providerCalls.inc({ provider: id, capability, outcome: 'error' });
         failures.push(err);
-        const opened = await this.breaker.failure(ws, id);
+        const opened = await this.breaker.failure(ws, id, err.errorClass);
         await this.breaker.setLatency(ws, id, Date.now() - t0);
         incidents.push(`${def.label} failed (${err.message})${opened ? ', circuit opened' : ''}`);
         if (opened) await this.alert(ws, 'ai.circuit_open', `${def.label} circuit opened after repeated failures; calls go to the next provider.`, `cb:${ws}:${id}:${Math.floor(Date.now() / 600_000)}`, { providerId: id });
