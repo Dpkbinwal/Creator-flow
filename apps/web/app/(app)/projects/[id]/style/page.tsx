@@ -11,8 +11,9 @@ import { confirmDialog } from '../../../../../components/confirm';
 import { Icon } from '../../../../../components/icons';
 import { cx } from '../../../../../components/list-kit';
 import { StylePackPanel } from '../../../../../components/style-pack';
+import { VideoStyleCard } from '../../../../../components/video-style';
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Skeleton } from '../../../../../components/ui';
-import { api, getCsrf, type Project } from '../../../../../lib/api';
+import { api, ApiError, getCsrf, type Project } from '../../../../../lib/api';
 
 const MAX_BYTES = 200 * 1024 * 1024;
 const fmtS = (s: number) => (s >= 10 ? `${Math.round(s)} s` : `${s.toFixed(1)} s`);
@@ -209,6 +210,8 @@ export default function ProjectStyle() {
         <Link href={`/projects/${id}`} className="text-sm text-fg-2 hover:text-fg">Back to project →</Link>
       </div>
 
+      <ProjectDefaultStyle id={id} />
+
       <Card className={cx('p-4', room <= 0 && 'opacity-70')}>
         <div
           className={cx('flex flex-col items-center justify-center gap-3 rounded-ctl border-2 border-dashed border-line px-4 py-8 text-center', rights && room > 0 && !busy && 'hover:border-accent')}
@@ -250,5 +253,29 @@ export default function ProjectStyle() {
         </div>
       )}
     </div>
+  );
+}
+
+/** docs/34: the named style and quality tier this project's new videos use (each video can change its own). */
+function ProjectDefaultStyle({ id }: { id: string }) {
+  const qc = useQueryClient();
+  const full = useQuery({ queryKey: ['project', id, 'with-etag'], queryFn: () => api<Project>(`/projects/${id}`) });
+  const save = useMutation({
+    mutationFn: (c: { style: Project['defaultStyle']; qualityTier: Project['defaultQualityTier'] }) =>
+      api<Project>(`/projects/${id}`, { method: 'PATCH', ifMatch: full.data?.etag, body: { defaultStyle: c.style ?? null, defaultQualityTier: c.style ? (c.qualityTier ?? 'standard') : null } }),
+    onSuccess: (r) => { qc.setQueryData(['project', id, 'with-etag'], r); void qc.invalidateQueries({ queryKey: ['project', id] }); void qc.invalidateQueries({ queryKey: ['videos'] }); },
+  });
+  const p = full.data?.data;
+  if (!p) return <Skeleton className="h-[220px] rounded-card" />;
+  return (
+    <VideoStyleCard
+      title="Named video style"
+      subtitle="Cartoon, claymation, anime, sketch and more. New videos in this project use it; a video can pick its own. Works together with the references below."
+      value={{ style: p.defaultStyle ?? null, qualityTier: p.defaultQualityTier ?? null, heroSeconds: null }}
+      durationS={p.targetSeconds ?? 60}
+      saving={save.isPending}
+      error={save.error ? (save.error instanceof ApiError && save.error.status === 412 ? 'The project changed in another tab. Reload to see it.' : save.error.message) : null}
+      onSave={(c) => save.mutate({ style: c.style, qualityTier: c.qualityTier })}
+    />
   );
 }

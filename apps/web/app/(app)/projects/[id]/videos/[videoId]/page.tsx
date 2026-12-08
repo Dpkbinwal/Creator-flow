@@ -15,6 +15,10 @@ import { TEMPLATE_NAME } from '../../../../../../components/run-kit';
 import { useScope } from '../../../../../../lib/video-scope';
 import { useVideoDetail, useVideos, VIDEO_STATUS } from '../../../../../../lib/videos';
 import { VideoDecisions } from '../../../../../../components/video-decisions';
+import { VideoStyleCard } from '../../../../../../components/video-style';
+import { ApiError, type Project } from '../../../../../../lib/api';
+import { useUpdateVideo } from '../../../../../../lib/videos';
+import type { VideoDetail } from '@cf/shared';
 
 const LIVE = ['running', 'paused', 'waiting'];
 
@@ -138,7 +142,10 @@ export default function VideoPage() {
             )}
           </Card>
         </div>
-        <VideoSettingsCard v={v} project={p} etag={detail.data!.etag} onReload={() => detail.refetch()} />
+        <div className="min-w-0 space-y-6 xl:self-start">
+          <VideoStylePanel v={v} project={p} etag={detail.data!.etag} />
+          <VideoSettingsCard v={v} project={p} etag={detail.data!.etag} onReload={() => detail.refetch()} />
+        </div>
       </div>
     </>
   );
@@ -196,5 +203,25 @@ function Metric({ label, value }: { label: string; value: React.ReactNode }) {
       <p className="text-xs text-fg-3">{label}</p>
       <div className="mt-1 flex min-h-[22px] items-center gap-2 text-base">{value}</div>
     </div>
+  );
+}
+
+/** docs/34: this video's named style and quality tier (empty = the project's default). */
+function VideoStylePanel({ v, project, etag }: { v: VideoDetail; project: Project; etag: string | null }) {
+  const update = useUpdateVideo(v.id, project.id);
+  const own = v.videoStyle.own;
+  const version = Number(/(\d+)/.exec(etag ?? '')?.[1] ?? v.version);
+  return (
+    <VideoStyleCard
+      title="Video style"
+      subtitle={own.style ? 'Set for this video.' : 'Follows the project. Pick one to change just this video.'}
+      value={{ style: own.style, qualityTier: own.qualityTier, heroSeconds: own.heroSeconds }}
+      inherited={{ style: project.defaultStyle ?? null, qualityTier: project.defaultQualityTier ?? 'standard' }}
+      durationS={v.settings.targetSeconds}
+      locked={['published', 'cancelled', 'skipped'].includes(v.status)}
+      saving={update.isPending}
+      error={update.error ? (update.error instanceof ApiError && update.error.status === 412 ? 'This video changed in another tab. Reload to see it.' : update.error.message) : null}
+      onSave={(c) => update.mutate({ version, body: { style: c.style, qualityTier: c.qualityTier, heroSeconds: c.heroSeconds } })}
+    />
   );
 }

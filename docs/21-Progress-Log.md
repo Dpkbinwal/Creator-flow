@@ -63,7 +63,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | VS-1 | Foundations: style catalog, fal.ai adapters, style routing | ✅ | 2026-12-09 | 12 styles × 3 tiers, 11 fal models (FLUX Kontext, Kling, Veo, Hailuo, Wan, Seedance), one key per vendor (key groups), platform `FAL_KEY`, provider contract 1.3.0. Tests 19/19 + regression suites green |
 | VS-2 | Styles in the pipeline | ✅ | 2026-12-09 | Style on project/video (migration 0080), run keeps its resolved route, storyboard writes in the style, keyframes + hero clips on the style's models, FFmpeg finishing passes, new code-lane kits `comic_panel` and `lowpoly_3d`. Tests 29/29 + 9 regression suites green |
 | VS-3 | Credits | ✅ | 2026-12-09 | Wallet, append-only ledger, run holds, packs (migration 0081); plan grants and tier gating; `GET /styles`, `/credits/*`; 402 `CREDITS_NEEDED`; pack checkout on the existing billing (simulated / Razorpay link, `credits` invoice). Ledger = ai_usage in tests. Tests 7/7 + 10 regression suites green |
-| VS-4 | Style UX | ⬜ | | |
+| VS-4 | Style UX | ✅ | 2026-12-09 | Style gallery (12 animated previews), tier switch with plan locks, AI-motion slider, live credit estimate; project default (Style page) and per-video style (video page); Credits panel in Billing; top-up dialog on 402. Browser check `e2e/video-styles.mjs` 8/8 |
 | VS-5 | Quality loop | ⬜ | | |
 | VS-6 | Mobile | ⬜ | | Plan only |
 
@@ -180,6 +180,16 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-09 — AI Video Styles, Phase 4: style UX ✅ (docs/34 §6)
+- **Style gallery** (`components/video-style.tsx`): 12 styles + "No named style", each with a small animated preview drawn in SVG (no assets; still for reduced motion), its description and the credits of a 60 s video per tier (locked tiers marked). Search box; works at phone width and in dark theme.
+- **Style card**: preview, Change style, the quality tier switch (tiers outside the plan are locked with a hint), the AI-motion slider for AI-video tiers (hook, ending and longest scenes first), and a live estimate from the server (credits, ≈ $, what it is made of, share of available credits; "not enough" links to top up; a lowered tier names the plan it needs).
+- **Where**: the project's Style page sets the default for new videos; the video page sets one video's own style ("Use project's" goes back). Saves use If-Match like the other settings.
+- **Billing → Credits** (`components/credits.tsx`): available / plan credits with renewal date / purchased / set aside; three packs with USD and INR prices and the per-1,000 price (the cheapest per credit is marked); history from the ledger with links to runs. Buying needs admin.
+- **402 CREDITS_NEEDED** anywhere opens a dialog: needed, available, short by, and a one-click buy of the smallest pack that covers it.
+- **Checked in a browser** on an isolated stack (this worktree's backend on :4100 with the test database, queues prefixed, AI and payments simulated, real keys blanked; web on :3100): `node e2e/video-styles.mjs` 8/8. Web typecheck clean.
+- **Not built yet**: per-scene style override in the storyboard editor, the "preview one scene" button (needs a paid preview endpoint), watermark / 720p enforcement on Free.
+- **Next**: Phase 5, the quality loop.
 
 ### 2026-12-09 — AI Video Styles, Phase 3: credits ✅ (docs/34 §4)
 - **Data** (migration 0081): `credit_wallets` (plan credits this period, purchased credits, held), `credit_ledger` (append-only, unique idempotency key, balances after each change), `credit_holds` (one per paid-tier run), `credit_purchases` (one per paid pack, keyed by its invoice).

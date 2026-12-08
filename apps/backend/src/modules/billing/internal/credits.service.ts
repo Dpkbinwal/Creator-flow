@@ -177,7 +177,7 @@ export class CreditsService {
       w = await this.write(tx, w, { kind: 'expire', credits: -w.planBalance, plan: -w.planBalance, reason: 'Plan credits of the last period expired', key: `expire:${workspaceId}:${endIso}` });
     }
     const grant = PLAN_CREDITS[planId] ?? 0;
-    w = await this.write(tx, w, { kind: 'grant', credits: grant, plan: grant, reason: `${grant} plan credits for the period to ${endIso.slice(0, 10)}`, key: `grant:${workspaceId}:${endIso}`, periodEnd: new Date(end) });
+    w = await this.write(tx, w, { kind: 'grant', credits: grant, plan: grant, reason: `${grant.toLocaleString('en-US')} plan credits for the period to ${endIso.slice(0, 10)}`, key: `grant:${workspaceId}:${endIso}`, periodEnd: new Date(end) });
     return w;
   }
 
