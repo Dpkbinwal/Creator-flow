@@ -255,32 +255,34 @@ model BrandKit {
 }
 
 model Project {
-  id                String        @id @default(uuid(7)) @db.Uuid
-  workspaceId       String        @map("workspace_id") @db.Uuid
-  clientId          String        @map("client_id") @db.Uuid
-  title             String
-  videoMode         VideoMode     @default(cheap) @map("video_mode")
-  platforms         Platform[]
-  language          String        @default("en")
-  publishAt         DateTime?     @map("publish_at") @db.Timestamptz(3)
-  status            ProjectStatus @default(draft)
-  noFreeTiers       Boolean       @default(false) @map("no_free_tiers")
-  budgetCap         Decimal?      @map("budget_cap") @db.Decimal(12, 6)
-  topic             String?
-  brief             String? // docs/23: the shared brief every video and idea in the project is generated for
-  targetSeconds     Int           @default(60) @map("target_seconds")
-  voice             String?
-  voiceSpeed        Decimal       @default(1) @map("voice_speed") @db.Decimal(3, 2)
-  motionWriter      String?       @map("motion_writer") // FR-MOT-02: preferred Motion HTML provider; null = the workspace route
-  stockFootage      Boolean       @default(false) @map("stock_footage") // FR-VID-02: Cheap scenes try a stock clip first
-  extraFormats      String[]      @default([]) @map("extra_formats") // FR-REN-04: also render reframed copies in these formats
-  aspectRatio       String        @default("9x16") @map("aspect_ratio") // docs/29 V9: the native format (9x16 | 16x9 | 1x1)
-  motionTemplateKey String?       @map("motion_template_key") // docs/29 V10: workspace Motion template (latest version)
-  version           Int           @default(1)
-  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
-  workspace         Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  client            Client        @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  id                 String        @id @default(uuid(7)) @db.Uuid
+  workspaceId        String        @map("workspace_id") @db.Uuid
+  clientId           String        @map("client_id") @db.Uuid
+  title              String
+  videoMode          VideoMode     @default(cheap) @map("video_mode")
+  platforms          Platform[]
+  language           String        @default("en")
+  publishAt          DateTime?     @map("publish_at") @db.Timestamptz(3)
+  status             ProjectStatus @default(draft)
+  noFreeTiers        Boolean       @default(false) @map("no_free_tiers")
+  budgetCap          Decimal?      @map("budget_cap") @db.Decimal(12, 6)
+  topic              String?
+  defaultStyle       String?       @map("default_style") // docs/34: the style new videos use (null = no named style)
+  defaultQualityTier String?       @map("default_quality_tier") // docs/34: standard | pro | ultra (null = standard)
+  brief              String? // docs/23: the shared brief every video and idea in the project is generated for
+  targetSeconds      Int           @default(60) @map("target_seconds")
+  voice              String?
+  voiceSpeed         Decimal       @default(1) @map("voice_speed") @db.Decimal(3, 2)
+  motionWriter       String?       @map("motion_writer") // FR-MOT-02: preferred Motion HTML provider; null = the workspace route
+  stockFootage       Boolean       @default(false) @map("stock_footage") // FR-VID-02: Cheap scenes try a stock clip first
+  extraFormats       String[]      @default([]) @map("extra_formats") // FR-REN-04: also render reframed copies in these formats
+  aspectRatio        String        @default("9x16") @map("aspect_ratio") // docs/29 V9: the native format (9x16 | 16x9 | 1x1)
+  motionTemplateKey  String?       @map("motion_template_key") // docs/29 V10: workspace Motion template (latest version)
+  version            Int           @default(1)
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace          Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  client             Client        @relation(fields: [clientId], references: [id], onDelete: Restrict)
 
   uatFeedback     UatFeedback[]
   videos          Video[]
@@ -329,6 +331,9 @@ model Video {
   voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
   music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
   captionStyle  String?     @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
+  style         String? // docs/34: a VIDEO_STYLE_IDS id; null = the project's default style (or none)
+  qualityTier   String?     @map("quality_tier") // docs/34: standard | pro | ultra; null = the project's
+  heroSeconds   Int?        @map("hero_seconds") // docs/34 §2: AI-motion seconds; null = the tier's default
   sceneTrims    Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
   platforms     Platform[] // empty = the project's
   slotAt        DateTime?   @map("slot_at") @db.Timestamptz(3) // the schedule slot it fills (or the manual publish time)

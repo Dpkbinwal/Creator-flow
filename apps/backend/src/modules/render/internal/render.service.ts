@@ -40,6 +40,15 @@ export interface RenderOptions {
 }
 export const RENDER_OPTIONS = Symbol('RENDER_OPTIONS');
 
+/** docs/34: FFmpeg filter chains for the styles' finishing passes (size-preserving, frame-count-preserving). */
+const POST_FX_FILTERS: Record<string, (o: { width: number; height: number; fps: number }) => string> = {
+  frame_step_12: (o) => `fps=12,fps=${o.fps}`,
+  paper_grain: () => "colorbalance=rs=.04:gs=.02:bs=-.04:rm=.03:bm=-.03,noise=alls=7:allf=u",
+  halftone: () => "eq=contrast=1.18:saturation=1.35,lutrgb=r='floor(val/48)*48+24':g='floor(val/48)*48+24':b='floor(val/48)*48+24',noise=alls=10:allf=u",
+  film_grade: () => 'eq=contrast=1.06:saturation=0.92:gamma=0.98,colorbalance=bs=.04:bm=.01,vignette=PI/5',
+  scanlines: () => "eq=saturation=1.15,geq=lum='lum(X,Y)*(0.82+0.18*mod(Y,2))':cb='cb(X,Y)':cr='cr(X,Y)'",
+};
+
 @Injectable()
 export class RenderService implements OnModuleInit, OnModuleDestroy {
   private readonly opts: RenderOptions;
@@ -392,6 +401,39 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
           { signal: scope.signal, cwd: tmp.dir },
         );
         return await fsp.readFile(path.join(tmp.dir, 'clip.mp4'));
+      } finally {
+        await tmp.cleanup();
+      }
+    });
+  }
+
+  /**
+   * docs/34: a style's finishing passes on a scene clip (already the scene's size, fps and length). The frame count and
+   * size never change, so assembly timing is untouched. Unknown names are ignored; an empty list returns the clip as is.
+   *   frame_step_12  stop-motion feel: each picture held for ~2.5 frames (12 pictures a second), then back to fps
+   *   paper_grain    warm paper tone with a fine static grain
+   *   halftone       comic print look: punchy colour, posterised tones and a dot-like grain
+   *   film_grade     gentle contrast, cooler shadows, slight vignette
+   *   scanlines      retro screen: dark every other line, a touch of saturation
+   */
+  async postFx(mp4: Buffer, fx: readonly string[], opts: { durationMs: number; width: number; height: number; fps: number }, signal: AbortSignal): Promise<Buffer> {
+    const filters = fx.map((f) => POST_FX_FILTERS[f]?.(opts)).filter((f): f is string => !!f);
+    if (!filters.length) return mp4;
+    assertDims(opts.width, opts.height, opts.fps);
+    const frames = this.clipFrames(opts.durationMs, opts.fps);
+    // A frame-rate pass can end a frame short: hold the last frame, and -frames:v cuts to the exact count.
+    const vf = [...filters, 'tpad=stop_mode=clone:stop_duration=0.5', `scale=${opts.width}:${opts.height}`, 'setsar=1', 'format=yuv420p'].join(',');
+    return this.heavy(signal, Math.max(120_000, frames * 1000), () => TransientError('Style finishing timed out'), async (scope) => {
+      const tmp = await makeTempDir(this.opts.workDir);
+      try {
+        await fsp.writeFile(path.join(tmp.dir, 'in.mp4'), mp4);
+        await ffmpeg(
+          ['-y', '-loglevel', 'error', '-i', 'in.mp4', '-an', '-vf', vf, '-frames:v', String(frames),
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', String(opts.fps), '-g', String(opts.fps * 2),
+            '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', 'fx.mp4'],
+          { signal: scope.signal, cwd: tmp.dir },
+        );
+        return await fsp.readFile(path.join(tmp.dir, 'fx.mp4'));
       } finally {
         await tmp.cleanup();
       }

@@ -1,7 +1,7 @@
 // Multi-video projects (docs/23, ADR-013). Every per-video row (run, script, storyboard, voice, media version,
 // approval, post) belongs to one Video; a Video's settings are overrides on top of its Project's defaults.
 import { Prisma, type PrismaClient, type Project, type Video, type VideoStatus } from '@prisma/client';
-import { isScriptLanguage, type ScriptLanguage, type SocialPlatform } from '@cf/shared';
+import { isScriptLanguage, QUALITY_TIERS, videoStyleDef, type QualityTier, type ScriptLanguage, type SocialPlatform, type VideoStyleId } from '@cf/shared';
 import { Errors } from './errors';
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -17,6 +17,10 @@ export interface VideoSettings {
   voiceSpeed: number;
   platforms: SocialPlatform[];
   publishAt: Date | null;
+  /** docs/34: the named style (null = none), its tier and the chosen hero seconds (null = the tier's default). */
+  style: VideoStyleId | null;
+  qualityTier: QualityTier;
+  heroSeconds: number | null;
 }
 
 export function videoTitle(project: Pick<Project, 'title'>, video: Pick<Video, 'title' | 'seq'>) {
@@ -35,6 +39,9 @@ export function settingsOf(project: Project, video: Video): VideoSettings {
     voiceSpeed: Number(video.voiceSpeed ?? project.voiceSpeed),
     platforms: (video.platforms.length ? video.platforms : project.platforms) as SocialPlatform[],
     publishAt: video.slotAt ?? (video.seq === 1 ? project.publishAt : null),
+    style: (videoStyleDef(video.style ?? project.defaultStyle ?? '')?.id ?? null),
+    qualityTier: ([video.qualityTier, project.defaultQualityTier].find((t): t is QualityTier => QUALITY_TIERS.includes(t as QualityTier)) ?? 'standard'),
+    heroSeconds: video.heroSeconds ?? null,
   };
 }
 

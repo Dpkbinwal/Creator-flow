@@ -61,7 +61,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 |---|---|---|---|---|
 | VS-0 | Style benchmark (real renders, blind ranking) | 🟡 harness ready | 2026-12-09 | `pnpm --filter @cf/backend style-bench` estimates for free (192 calls ≈ $133). **Waits for** a funded `FAL_KEY` and the owner's OK to spend up to $150 (`-- --run`) |
 | VS-1 | Foundations: style catalog, fal.ai adapters, style routing | ✅ | 2026-12-09 | 12 styles × 3 tiers, 11 fal models (FLUX Kontext, Kling, Veo, Hailuo, Wan, Seedance), one key per vendor (key groups), platform `FAL_KEY`, provider contract 1.3.0. Tests 19/19 + regression suites green |
-| VS-2 | Styles in the pipeline | ⬜ | | |
+| VS-2 | Styles in the pipeline | ✅ | 2026-12-09 | Style on project/video (migration 0080), run keeps its resolved route, storyboard writes in the style, keyframes + hero clips on the style's models, FFmpeg finishing passes, new code-lane kits `comic_panel` and `lowpoly_3d`. Tests 29/29 + 9 regression suites green |
 | VS-3 | Credits | ⬜ | | |
 | VS-4 | Style UX | ⬜ | | |
 | VS-5 | Quality loop | ⬜ | | |
@@ -180,6 +180,17 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-09 — AI Video Styles, Phase 2: styles in the pipeline ✅ (docs/34)
+- **Data** (migration 0080): `projects.default_style / default_quality_tier`, `videos.style / quality_tier / hero_seconds` (CHECK constraints). A video's own choice wins over its project's; no style = the pipeline is unchanged.
+- **Run start**: the style route (lane, provider order, hero seconds) is resolved once and kept in `workflow_runs.options.styleRoute`; the run's video mode follows the lane (code → motion, hybrid → cheap, ai_video → premium).
+- **Storyboard**: the style's look and vocabulary go first in the prompt (replacing the 4 generic looks); look graphics are skipped for a named style.
+- **Scenes**: heroes are picked without randomness (hook first, then the last scene, then the longest) up to the hero seconds; hero scenes become AI clips on the style's video models, the rest use the lane's cheap path. Image prompts carry the style and its negative prompt; the character reference is drawn in the style; stock footage only for the realistic style.
+- **Finishing passes** (`RenderService.postFx`): `frame_step_12` (stop-motion), `paper_grain`, `halftone`, `film_grade`, `scanlines`; frame count stays exact.
+- **Code-lane kits**: `comic_panel` (panels, halftone, speech bubbles) and `lowpoly_3d` (flat-shaded canvas mesh over a retro grid). Kits are offered only to videos of their style (`motion@4`), never to un-styled videos.
+- **Edit**: the style's caption style and music mood apply unless the video chose its own.
+- **Tests**: video-styles 19/19, video-styles-pipeline 10/10 (incl. a Pro claymation run end to end on simulated fal models, and real FFmpeg for postFx); regression motion-presets 17/17, style-look 6/6, stage6-templates 5/5, stage6-scene-library 3/3, phase4 17/17, phase5 15/15, g2-stock 5/5, caption-styles 13/13, multi-video-p2 5/5.
+- **Next**: Phase 3, credits.
 
 ### 2026-12-09 — AI Video Styles, Phase 1: catalog, fal.ai, style routing ✅ (docs/34)
 - **Plan**: [34-AI-Video-Styles-Plan](34-AI-Video-Styles-Plan.md). Owner decisions: credits on top of plans, fal.ai first (Replicate backup), all 12 styles, Auto model choice with a quality tier (Standard / Pro / Ultra).

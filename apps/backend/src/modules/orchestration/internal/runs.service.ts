@@ -1,7 +1,7 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { nodeDef, NODES, resolveEnabledNodes, StartRunBody, TEMPLATES, type NodeId } from '@cf/shared';
+import { laneVideoMode, nodeDef, NODES, QUALITY_TIERS, resolveEnabledNodes, resolveStyleRoute, StartRunBody, TEMPLATES, type NodeId, type QualityTier } from '@cf/shared';
 import { AppError, Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
@@ -88,6 +88,11 @@ export class RunsService implements OnModuleInit {
 
   // ───────────── start (POST /videos/:videoId/runs; POST /projects/:id/runs = the project's newest video) ─────────────
 
+  /** docs/34: the quality tiers this workspace's plan allows (Phase 3 gates them by plan; every tier until then). */
+  private async styleTiers(_workspaceId: string): Promise<QualityTier[]> {
+    return [...QUALITY_TIERS];
+  }
+
   async start(a: AuthContext, ref: { videoId: string } | { projectId: string }, input: z.output<typeof StartRunBody>) {
     const { project, video, settings } = await resolveVideo(this.prisma, a.workspaceId, ref);
     const projectId = project.id;
@@ -100,6 +105,13 @@ export class RunsService implements OnModuleInit {
     const nicheLocked = !!lock?.title && enabled.has('niche');
     if (nicheLocked) enabled.delete('niche');
 
+    // docs/34: a named style is resolved once, here, and kept on the run (provider order, lane, hero seconds), so later
+    // settings changes never change a run half-way. No style = the run behaves exactly as before.
+    const styleRoute = settings.style
+      ? resolveStyleRoute(settings.style, settings.qualityTier, { durationS: input.targetSeconds ?? settings.targetSeconds, ...(settings.heroSeconds !== null ? { heroSeconds: settings.heroSeconds } : {}), allowedTiers: await this.styleTiers(a.workspaceId) })
+      : null;
+    const videoMode = styleRoute ? laneVideoMode(styleRoute.lane) : settings.videoMode;
+
     try {
       const run = await this.prisma.$transaction(async (tx) => {
         // Phase C: 402 PLAN_LIMIT at 100%. Checked in this transaction under a per-workspace lock (docs/29 B6), so
@@ -108,7 +120,7 @@ export class RunsService implements OnModuleInit {
         const r = await tx.workflowRun.create({
           data: {
             workspaceId: a.workspaceId, projectId, videoId: video.id, templateKey: input.templateKey, runMode: ws.defaultRunMode,
-            videoMode: settings.videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(input.simulate ? { simulate: input.simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
+            videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(styleRoute ? { styleRoute: JSON.parse(JSON.stringify(styleRoute)) as Prisma.InputJsonObject } : {}), ...(input.simulate ? { simulate: input.simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
           },
         });
         await tx.workflowStep.createMany({

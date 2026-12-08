@@ -1,5 +1,6 @@
 // Multi-video projects (docs/23-Multi-Video-Projects-Plan.md, docs/16 ADR-013).
 // A Project holds many Videos; a PostingSchedule turns time slots into videos ahead of time.
+import { QUALITY_TIERS, VIDEO_STYLE_IDS, type QualityTier, type VideoStyleId } from './video-styles';
 import { z } from 'zod';
 import { SOCIAL_PLATFORMS } from './publishing';
 import { SCRIPT_LANGUAGE_IDS, type ScriptLanguage } from './content';
@@ -199,6 +200,12 @@ const VideoOverrides = z.object({
   music: z.enum(MUSIC_TRACK_IDS).nullish(),
   /** docs/26: this video's caption style (null = the brand kit's caption style). */
   captionStyle: z.enum(CAPTION_STYLE_IDS).nullish(),
+  /** docs/34: the video style (null = the project's default style, or no named style). */
+  style: z.enum(VIDEO_STYLE_IDS).nullish(),
+  /** docs/34: Standard / Pro / Ultra (null = the project's, else Standard). */
+  qualityTier: z.enum(QUALITY_TIERS).nullish(),
+  /** docs/34 §2: seconds of AI motion for this video (null = the tier's default for the video's length). */
+  heroSeconds: z.number().int().min(0).max(180).nullish(),
   /** FR-REN-02: per-scene trims (replaces the list; [] or null clears). One entry per scene. */
   sceneTrims: z.array(SceneTrim).max(99).refine((xs) => new Set(xs.map((x) => x.sceneNo)).size === xs.length, 'One trim per scene').nullish(),
   platforms: z.array(z.enum(SOCIAL_PLATFORMS)).max(4).optional(),
@@ -340,6 +347,8 @@ export interface VideoDetail extends VideoSummary {
   music: MusicTrack | null;
   /** docs/26: this video's own caption style; null = the brand kit's caption style decides. */
   captionStyle: CaptionStyle | null;
+  /** docs/34: the effective style, tier and hero seconds (video's own, else the project's), and the video's own values. */
+  videoStyle: { style: VideoStyleId | null; qualityTier: QualityTier; heroSeconds: number | null; own: { style: VideoStyleId | null; qualityTier: QualityTier | null; heroSeconds: number | null } };
   /** docs/27 phase D: the project's approved look (it sets captions and music when the video has no choice of its own). */
   projectLook: { version: number; captionStyle: CaptionStyle; music: MusicTrack } | null;
   /** FR-REN-02: per-scene trims applied in the final assembly. */

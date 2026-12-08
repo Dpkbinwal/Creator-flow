@@ -222,3 +222,59 @@ export function styleTermProblems(text: string): string[] {
   const t = text.toLowerCase();
   return BANNED_STYLE_TERMS.filter((term) => new RegExp(`(^|[^\\p{L}\\p{N}])${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u').test(t));
 }
+
+// ───────────────────────── scenes (docs/34 §5) ─────────────────────────
+
+/**
+ * Which scenes get AI motion: the hook (scene 1) first, then the last scene (the call to action), then the longest
+ * remaining scenes, while the total stays within `heroSeconds` (a scene that would overflow is skipped, so a long
+ * middle scene never eats the whole budget). Deterministic: the same storyboard always gets the same heroes.
+ */
+export function pickHeroScenes(scenes: { sceneNo: number; durationMs: number }[], heroSeconds: number): number[] {
+  if (heroSeconds <= 0 || !scenes.length) return [];
+  const budgetMs = heroSeconds * 1000;
+  const sorted = [...scenes].sort((a, b) => a.sceneNo - b.sceneNo);
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const rest = sorted.slice(1, -1).sort((a, b) => b.durationMs - a.durationMs || a.sceneNo - b.sceneNo);
+  // The hook is always a hero, even when it alone is longer than the budget (the clip is the hook's length).
+  const out: number[] = [first.sceneNo];
+  let used = first.durationMs;
+  for (const s of sorted.length > 1 ? [last, ...rest] : []) {
+    if (used + s.durationMs > budgetMs) continue;
+    out.push(s.sceneNo);
+    used += s.durationMs;
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** The video mode a scene renders in for a style lane (a scene's own override still wins, see effectiveMode). */
+export function laneSceneMode(lane: RenderLane, hero: boolean): 'cheap' | 'motion' | 'premium' {
+  return lane === 'code' ? 'motion' : lane === 'ai_video' && hero ? 'premium' : 'cheap';
+}
+
+/** The run-level video mode for a style lane (what the pipeline uses outside the per-scene choice). */
+export const laneVideoMode = (lane: RenderLane): 'cheap' | 'motion' => (lane === 'code' ? 'motion' : 'cheap');
+
+/** Motion presets a code-lane scene may use, per kit (null = any of the standard presets). */
+export const KIT_PRESETS: Record<SceneKit, string[] | null> = {
+  motion: null,
+  svg_draw: ['sketch'],
+  comic_panel: ['comic_panel'],
+  lowpoly_3d: ['lowpoly_3d'],
+  puppet_2d: null,
+  parallax_layers: null,
+};
+
+/** One line describing the style for the storyboard and the Motion writer. */
+export const styleLine = (s: VideoStyleDef) => (s.recipe.stylePrompt ? `${s.label}: ${s.recipe.stylePrompt}` : s.label);
+
+/** Lines for the storyboard writer: how to write scene prompts in this style. */
+export function storyboardStyleLines(s: VideoStyleDef): string[] {
+  if (!s.recipe.stylePrompt) return [`Video style: ${s.label}. Scenes are animated graphics (text, numbers, icons); keep prompts short.`];
+  return [
+    `Video style: ${s.label}. Every scene prompt must describe the picture in this look: ${s.recipe.stylePrompt}.`,
+    `Camera language for this style: ${s.recipe.camera}. Motion: ${s.recipe.motion}.`,
+    'Keep the same characters, palette and setting style in every scene. Describe the look in plain words only: no studio, brand, franchise or artist names.',
+  ];
+}

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, CLAIM_VERDICTS, PermanentError, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
+import { BadOutputError, CLAIM_VERDICTS, PermanentError, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, storyboardStyleLines, styleLine, videoStyleDef, VOICES, type NodeId, type ScriptLanguage, type StyleRoute } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
@@ -25,7 +25,7 @@ const findBanned = (text: string, banned: string[]) =>
   banned.filter((w) => new RegExp(`(^|[^\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu').test(text));
 
 interface Ctx {
-  req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number; skills?: Record<string, string> };
+  req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number; skills?: Record<string, string>; styleRoute?: StyleRoute };
   /** docs/29 §5.4: digest of the step's main skill input (its first structured call), recorded with the output. */
   inputDigest?: string;
   /** docs/29 §5.4 context providers: loads made for this step (once each) and the providers they came from. */
@@ -317,17 +317,21 @@ export class ContentProcessor {
     const totalMs = script.estDurationMs;
     // docs/27 phase D: the project's approved look steers the storyboard (visual language, original character, mix).
     const look = await this.provide(ctx, 'storyboard-artist', 'style_look', '', () => this.looks.active(ctx.project.id));
+    // docs/34: the run's named video style (resolved when the run started).
+    const named = ctx.runOptions.styleRoute ? videoStyleDef(ctx.runOptions.styleRoute.style) ?? null : null;
     const { value, calls } = await this.structured(ctx, storyboardPrompt, {
       title: script.title, niche: null, tone: ctx.brand.tone, scenes, totalMs, seed: ctx.sourceKey, guidance: ctx.guidance,
       look: look ? { lines: storyboardLookLines(look.pack), style: storyboardStyle(look.pack) } : null,
+      videoStyle: named ? { lines: storyboardStyleLines(named), style: styleLine(named) } : null,
     }, signal);
+    if (named) value.style = styleLine(named); // docs/34: the named style is the storyboard's style line
     if (look) {
-      value.style = storyboardStyle(look.pack);
+      if (!named) value.style = storyboardStyle(look.pack);
       const brief = look.pack.characterBrief?.trim();
       if (brief) value.character = { description: brief.slice(0, 600) };
     }
     // The references' picture/graphic mix: graphic-suited scenes become Motion scenes (a Motion project already is).
-    const graphic = look && ctx.project.videoMode !== 'motion' ? new Set(graphicScenes(look.pack, scenes)) : new Set<number>();
+    const graphic = look && !named && ctx.project.videoMode !== 'motion' ? new Set(graphicScenes(look.pack, scenes)) : new Set<number>();
     // Durations are re-fitted to the script length; scene numbering follows the script (FR-SB-01).
     const durations = fitDurations(value.scenes.map((s) => s.durationMs), totalMs);
     // docs/29 §7 V6: scenes are tagged with the client's library entities they mention; the main character joins

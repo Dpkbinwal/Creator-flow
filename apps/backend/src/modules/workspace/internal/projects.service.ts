@@ -84,6 +84,8 @@ export class ProjectsService {
           extraFormats: input.extraFormats ?? [],
           aspectRatio: input.aspectRatio ?? '9x16',
           motionTemplateKey: input.motionTemplateKey ?? null,
+          defaultStyle: input.defaultStyle ?? null,
+          defaultQualityTier: input.defaultQualityTier ?? null,
           ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}),
         },
         include: { client: { select: { name: true } } },

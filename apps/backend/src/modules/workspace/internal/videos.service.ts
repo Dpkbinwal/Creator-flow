@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, type Project, type Video } from '@prisma/client';
-import type { CaptionStyle, CreateVideoBody, MusicTrack, SceneTrim, UpdateVideoBody, VideoAttentionView, VideoBrief, VideoDetail, VideoStatus, VideoSummary, VideosView } from '@cf/shared';
+import type { CaptionStyle, QualityTier, VideoStyleId, CreateVideoBody, MusicTrack, SceneTrim, UpdateVideoBody, VideoAttentionView, VideoBrief, VideoDetail, VideoStatus, VideoSummary, VideosView } from '@cf/shared';
 import { Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { plainTx } from '../../../platform/tenant';
@@ -23,6 +23,9 @@ function overrides(input: CreateVideoBody | UpdateVideoBody): Prisma.VideoUnchec
   if (input.voiceSpeed !== undefined) d.voiceSpeed = input.voiceSpeed;
   if (input.music !== undefined) d.music = input.music;
   if (input.captionStyle !== undefined) d.captionStyle = input.captionStyle;
+  if (input.style !== undefined) d.style = input.style;
+  if (input.qualityTier !== undefined) d.qualityTier = input.qualityTier;
+  if (input.heroSeconds !== undefined) d.heroSeconds = input.heroSeconds;
   if (input.sceneTrims !== undefined) d.sceneTrims = input.sceneTrims?.filter((t) => t.startMs > 0 || t.endMs > 0).sort((a, b) => a.sceneNo - b.sceneNo) ?? Prisma.DbNull;
   if (input.platforms !== undefined) d.platforms = input.platforms;
   if (input.slotAt !== undefined) d.slotAt = input.slotAt ? new Date(input.slotAt) : null;
@@ -75,6 +78,7 @@ export class VideosService {
       overrides: OVERRIDABLE.filter(own),
       music: (v.music as MusicTrack | null) ?? null,
       captionStyle: (v.captionStyle as CaptionStyle | null) ?? null,
+      videoStyle: { style: s.style, qualityTier: s.qualityTier, heroSeconds: s.heroSeconds, own: { style: (v.style as VideoStyleId | null) ?? null, qualityTier: (v.qualityTier as QualityTier | null) ?? null, heroSeconds: v.heroSeconds } },
       projectLook: look && lp?.graphics?.captionStyle && lp.music?.mood ? { version: look.version, captionStyle: lp.graphics.captionStyle, music: lp.music.mood } : null,
       sceneTrims: (v.sceneTrims as SceneTrim[] | null) ?? [],
       latestRun: run ? { id: run.id, status: run.status, startedAt: run.startedAt.toISOString() } : null,

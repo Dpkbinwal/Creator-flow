@@ -3,7 +3,7 @@ import { Prisma, type Scene } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { readFile, rm, writeFile } from 'fs/promises';
 import { deflateSync } from 'zlib';
-import { BadOutputError, DEFAULT_CAPTION_STYLE, effectiveMode, formatSize, type AspectRatio, musicTrackFor, nodeDef, PermanentError, TransientError, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
+import { BadOutputError, DEFAULT_CAPTION_STYLE, effectiveMode, formatSize, KIT_PRESETS, laneSceneMode, pickHeroScenes, videoStyleDef, type StyleRoute, type VideoStyleDef, type AspectRatio, musicTrackFor, nodeDef, PermanentError, TransientError, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { brandFont, withBrandFont } from '../../../platform/fonts';
@@ -15,7 +15,7 @@ import { MediaService } from '../../media/public';
 import { contrast, RenderService, SEGMENT_FRAMES, type Palette, type WordTiming } from '../../render/public';
 import { MotionFarm } from './motion-farm';
 import { captionStyleFor, clipMotion, lookRef, motionLook, musicFor, styleSuffix, StyleLookService, StyleScoreService, type ActiveLook } from '../../style/public';
-import { buildPreset } from './presets';
+import { buildPreset, type PresetId } from './presets';
 import { applyTokens, MotionTemplateService, type ResolvedTemplate } from './templates.service';
 import { MotionOutput, motionRepairUser, motionSystem, motionUser, MOTION_PROMPT_VERSION, simulateMotion, withPreviewDriver, type MotionFault, type MotionInput } from './motion';
 import { runQc } from './qc';
@@ -56,6 +56,10 @@ interface SceneCtx {
   template: ResolvedTemplate | null;
   /** docs/29 V6: the scene library entities this scene shows. */
   entities: { id: string; kind: string; name: string; description: string; referenceAssetId: string | null; seed: number }[];
+  /** docs/34: the run's named style route (null = no named style), its catalog entry and the hero scenes. */
+  style: StyleRoute | null;
+  styleDef: VideoStyleDef | null;
+  heroes: Set<number>;
 }
 
 /**
@@ -139,6 +143,7 @@ export class ProductionProcessor {
     const entities = scene.entityIds.map((id) => entityRows.find((e) => e.id === id)).filter((e): e is (typeof entityRows)[number] => !!e);
     const { project, palette, brandName, font } = await this.brand(run.projectId);
     const { settings } = await runVideo(this.prisma, run);
+    const style = ((run.options as { styleRoute?: StyleRoute } | null)?.styleRoute) ?? null;
     const voice = await this.voiceFor(run.videoId);
     const sceneStartMs = sb.scenes.filter((s) => s.sceneNo < scene.sceneNo).reduce((n, s) => n + s.durationMs, 0);
     const task = await this.prisma.stepTask.findUniqueOrThrow({ where: { id: req.taskId! }, select: { regen: true, step: { select: { regen: true, guidance: true } } } });
@@ -152,7 +157,31 @@ export class ProductionProcessor {
       look: await this.looks.active(run.projectId),
       entities,
       template: await this.templates.forProject(run.workspaceId, project.motionTemplateKey),
+      style,
+      styleDef: style ? videoStyleDef(style.style) ?? null : null,
+      heroes: new Set(style ? pickHeroScenes(sb.scenes, style.heroSeconds) : []),
     };
+  }
+
+  /**
+   * The scene's video mode: its own override, else (docs/34) its style lane (code → Motion; hybrid → Cheap; AI video →
+   * Premium on hero scenes, Cheap elsewhere), else the run's mode.
+   */
+  private sceneMode(c: SceneCtx): VideoMode {
+    const base = c.style ? laneSceneMode(c.style.lane, c.heroes.has(c.scene.sceneNo)) : c.videoMode;
+    return effectiveMode(c.scene.videoModeOverride, base);
+  }
+
+  /** docs/34: the style's provider order for a capability, and whether its paid tier may use paid providers. */
+  private styleScope(c: SceneCtx, ids: string[] | undefined) {
+    return c.style && ids?.length ? { preferList: ids, paidStyle: c.style.tier !== 'standard' } : {};
+  }
+
+  /** docs/34: the style's finishing passes on a finished scene clip. */
+  private async finish(c: SceneCtx, mp4: Buffer, signal: AbortSignal): Promise<Buffer> {
+    if (!c.styleDef?.postFx.length) return mp4;
+    const { width, height, fps } = size(c.format);
+    return this.render.postFx(mp4, c.styleDef.postFx, { durationMs: c.scene.durationMs, width, height, fps }, signal);
   }
 
   /** Phase 2's failure injection still works on the visual steps (retry tests). */
@@ -191,7 +220,7 @@ export class ProductionProcessor {
   private async image(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
     this.injectFailure(req);
     const c = await this.sceneCtx(req);
-    const mode = effectiveMode(c.scene.videoModeOverride, c.videoMode);
+    const mode = this.sceneMode(c);
     const t0 = Date.now();
     // FR-MED-03: a scene with a Media Library asset uses it instead of generating (whatever the mode).
     const lib = await this.libraryAsset(c);
@@ -212,19 +241,22 @@ export class ProductionProcessor {
     const library = c.entities.filter((e) => !sameAsMain(e)).map((e) => ` ${ENTITY_LABEL[e.kind] ?? 'Element'} "${e.name}": ${e.description}`).join('');
     const base = (character ? `${c.scene.prompt} Character: ${character.description}` : c.scene.prompt) + library;
     const guided = c.guidance ? `${base} Changes requested: ${c.guidance}` : base; // a regenerate with guidance (docs/27 phase E)
-    const prompt = (c.look ? `${guided} ${styleSuffix(c.look.pack)}` : guided) + COMPOSITION[c.format]; // docs/27 phase D
+    // docs/34: the named style's look (unless the storyboard already wrote it into the scene prompt).
+    const styled = c.styleDef?.recipe.stylePrompt && !guided.includes(c.styleDef.recipe.stylePrompt) ? `${guided} Style: ${c.styleDef.recipe.stylePrompt}.` : guided;
+    const prompt = (c.look ? `${styled} ${styleSuffix(c.look.pack)}` : styled) + COMPOSITION[c.format]; // docs/27 phase D
     const { width, height } = size(c.format);
     // FR-SB-03: every character scene carries the storyboard's one reference image (made on first need).
     // V6: without a storyboard character, the scene's own library reference (character, then setting, then prop).
     const ref = character ? await this.characterRef(c, character.description, signal) : await this.entityRef(c);
-    const call = await this.gateway.call<Buffer>({ ...c.scope, label: `Image generation, scene ${c.scene.sceneNo}` }, 'image', {
+    const call = await this.gateway.call<Buffer>({ ...c.scope, label: `Image generation, scene ${c.scene.sceneNo}`, ...this.styleScope(c, c.style?.image) }, 'image', {
       kind: 'image', prompt, caption: c.scene.caption, palette: c.palette, sceneNo: c.scene.sceneNo, seed: c.sourceKey, width, height,
       ...(ref ? { reference: ref.body } : {}),
+      ...(c.styleDef?.recipe.negativePrompt ? { negativePrompt: c.styleDef.recipe.negativePrompt } : {}),
     }, signal);
     const asset = await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: req.runId, kind: 'image', body: call.data, mime: call.data[0] === 0xff && call.data[1] === 0xd8 ? 'image/jpeg' : 'image/png', providerId: call.providerId, idempotencyKey: `${c.sourceKey}:image` });
     const { data: _d, capability: _cap, ...usage } = call;
     return this.result(
-      { sceneNo: c.scene.sceneNo, mode, imageAssetId: asset.id, providerId: call.providerId, storyboardId: c.storyboard.id, ...(ref ? { characterRefAssetId: ref.id } : {}), stylePack: lookRef(c.look) },
+      { sceneNo: c.scene.sceneNo, mode, imageAssetId: asset.id, providerId: call.providerId, storyboardId: c.storyboard.id, ...(ref ? { characterRefAssetId: ref.id } : {}), stylePack: lookRef(c.look), ...(c.style ? { videoStyle: { style: c.style.style, tier: c.style.tier, version: c.style.recipeVersion, hero: c.heroes.has(c.scene.sceneNo) } } : {}) },
       ref?.usage ? [usage, ref.usage] : [usage],
     );
   }
@@ -249,8 +281,8 @@ export class ProductionProcessor {
     // V6: the client's library character is drawn from its own seed, and the sheet is kept in the library so later
     // storyboards and videos reuse the same face.
     const entity = c.entities.find((e) => e.kind === 'character' && e.description.trim() === description.trim()) ?? null;
-    const call = await this.gateway.call<Buffer>({ ...c.scope, label: 'Character reference image' }, 'image', {
-      kind: 'image', prompt: `Character reference sheet: ${description}. Full figure, front view, neutral plain background, even light.`,
+    const call = await this.gateway.call<Buffer>({ ...c.scope, label: 'Character reference image', ...this.styleScope(c, c.style?.image) }, 'image', {
+      kind: 'image', prompt: `Character reference sheet: ${description}. Full figure, front view, neutral plain background, even light.${c.styleDef?.recipe.stylePrompt ? ` Style: ${c.styleDef.recipe.stylePrompt}.` : ''}`,
       caption: '', palette: c.palette, sceneNo: 0, seed: entity ? `entity:${entity.seed}` : `${c.storyboard.id}:character`, width, height,
     }, signal);
     const asset = await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: c.req.runId, kind: 'image', body: call.data, mime: call.data[0] === 0xff && call.data[1] === 0xd8 ? 'image/jpeg' : 'image/png', providerId: call.providerId, idempotencyKey: `${c.storyboard.id}:character-ref` });
@@ -281,7 +313,7 @@ export class ProductionProcessor {
   private async video(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
     this.injectFailure(req);
     const c = await this.sceneCtx(req);
-    const mode = effectiveMode(c.scene.videoModeOverride, c.videoMode);
+    const mode = this.sceneMode(c);
     const { width, height, fps } = size(c.format);
     const meta = { workspaceId: c.workspaceId, projectId: c.projectId, videoId: c.videoId, runId: req.runId };
     const t0 = Date.now();
@@ -299,11 +331,13 @@ export class ProductionProcessor {
 
     if (sceneMode === 'cheap') {
       const png = await this.imageFor(req);
-      if (c.stockFootage && !lib) { // a scene with its own library image never swaps it for stock
+      // A scene with its own library image never swaps it for stock; a named style keeps its drawn look (docs/34),
+      // except Realistic, where real footage fits.
+      if (c.stockFootage && !lib && (!c.style || c.style.style === 'realistic_cinematic')) {
         const stock = await this.stockClip(c, png, signal);
         if (stock) return stock;
       }
-      const mp4 = await this.render.kenBurns(png, { durationMs: c.scene.durationMs, width, height, fps, movement: c.scene.movement, seed: c.sourceKey }, signal);
+      const mp4 = await this.finish(c, await this.render.kenBurns(png, { durationMs: c.scene.durationMs, width, height, fps, movement: c.scene.movement, seed: c.sourceKey }, signal), signal);
       const clip = await this.media.put({ ...meta, kind: 'clip', body: mp4, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: 'ffmpeg-kenburns', idempotencyKey: `${c.sourceKey}:clip` });
       const thumb = await this.putThumb(meta, mp4, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
       return this.result({ sceneNo: c.scene.sceneNo, mode, clipAssetId: clip.id, thumbAssetId: thumb.id, providerId: 'ffmpeg-kenburns' }, [{ ...FREE, providerId: 'ffmpeg-kenburns', model: 'zoompan', latencyMs: Date.now() - t0 }]);
@@ -311,12 +345,15 @@ export class ProductionProcessor {
 
     if (sceneMode === 'premium') {
       const png = await this.imageFor(req);
-      const call = await this.gateway.call<Buffer>({ ...c.scope, label: `AI video generation, scene ${c.scene.sceneNo}` }, 'video', {
-        kind: 'video', png, prompt: c.look ? `${c.scene.prompt} ${clipMotion(c.look.pack)}` : c.scene.prompt, durationMs: c.scene.durationMs, seed: c.sourceKey, width, height, fps,
+      // docs/34: the style's motion words and negative prompt; its provider order (paid tiers may use paid models).
+      const motionWords = c.styleDef?.recipe.motion ? ` Motion: ${c.styleDef.recipe.motion}.` : '';
+      const call = await this.gateway.call<Buffer>({ ...c.scope, label: `AI video generation, scene ${c.scene.sceneNo}`, ...this.styleScope(c, c.style?.video) }, 'video', {
+        kind: 'video', png, prompt: (c.look ? `${c.scene.prompt} ${clipMotion(c.look.pack)}` : c.scene.prompt) + motionWords, durationMs: c.scene.durationMs, seed: c.sourceKey, width, height, fps,
+        ...(c.styleDef?.recipe.negativePrompt ? { negativePrompt: c.styleDef.recipe.negativePrompt } : {}),
       }, signal);
       // A real provider returns its own size, fps and length; fit it to the scene so later scenes stay on the voice.
       // (Simulated clips are already exact.)
-      const body = call.simulated ? call.data : await this.render.conformClip(call.data, { durationMs: c.scene.durationMs, width, height, fps }, signal);
+      const body = await this.finish(c, call.simulated ? call.data : await this.render.conformClip(call.data, { durationMs: c.scene.durationMs, width, height, fps }, signal), signal);
       const clip = await this.media.put({ ...meta, kind: 'clip', body, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: call.providerId, idempotencyKey: `${c.sourceKey}:clip` });
       const thumb = await this.putThumb(meta, body, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
       const { data: _d, capability: _cap, ...usage } = call;
@@ -372,6 +409,19 @@ export class ProductionProcessor {
     );
   }
 
+  /**
+   * Presets a Motion scene may use: docs/34 a style's kit narrows them (sketch → the drawn explainer, retro → low-poly),
+   * intersected with the project's Motion template (docs/29 V10). A kit preset the template lacks still wins: the
+   * style was chosen for this video.
+   */
+  private allowedPresets(c: SceneCtx): PresetId[] | null {
+    const kit = c.styleDef ? (KIT_PRESETS[c.styleDef.kit] as PresetId[] | null) : null;
+    const tpl = c.template?.presets ?? null;
+    if (!kit) return tpl;
+    const both = tpl ? kit.filter((p) => (tpl as string[]).includes(p)) : kit;
+    return both.length ? both : kit;
+  }
+
   /** Motion mode (docs/07 §8): writer → sandbox validation → one repair → checkpointed deterministic render. */
   private async motion(c: SceneCtx, signal: AbortSignal): Promise<NodeResult> {
     const { width, height, fps } = size(c.format);
@@ -384,7 +434,7 @@ export class ProductionProcessor {
     const input: MotionInput = {
       sceneNo: c.scene.sceneNo, caption: c.scene.caption, narration: c.scene.narration, durationS: c.scene.durationMs / 1000, width, height,
       palette: themed.palette, style: c.storyboard.style, brandName: c.brandName, words, instructions: c.guidance, seed: c.sourceKey, font: c.font?.family ?? null,
-      look: themed.look, allowedPresets: c.template?.presets ?? null,
+      look: themed.look, allowedPresets: this.allowedPresets(c),
     };
     const fault = c.req.simulate?.motionFault as MotionFault | undefined;
     const user = motionUser(input);
@@ -492,12 +542,14 @@ export class ProductionProcessor {
     });
     // docs/27 phase D: video choice → the project's approved look → brand kit.
     const look = await this.looks.active(run.projectId);
-    const track = musicFor((videoRow?.music as MusicTrack | null) ?? null, look, musicTrackFor(musicStyle));
+    // docs/34: a named style's caption style and music come after the video's own choice, before the look and brand kit.
+    const named = videoStyleDef(((run.options as { styleRoute?: StyleRoute } | null)?.styleRoute)?.style ?? '') ?? null;
+    const track = musicFor((videoRow?.music as MusicTrack | null) ?? named?.recipe.music ?? null, look, musicTrackFor(musicStyle));
     // FR-REN-01: the logo opens (1.2 s) and closes (1.6 s, fading out) the video; the voice and captions start after it.
     const introMs = logo ? INTRO_MS : 0;
     const introS = introMs / 1000;
     const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
-    const captionLook = captionStyleFor((videoRow?.captionStyle as CaptionStyle | null) ?? null, look, captionStyle);
+    const captionLook = captionStyleFor((videoRow?.captionStyle as CaptionStyle | null) ?? named?.recipe.captionStyle ?? null, look, captionStyle);
     const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + introMs, ...caption, style: captionLook }) : null;
     // docs/29 §7 V7: where each scene sits in the final render, so QC can blame a scene (intro + clips, after trims).
     const sceneTimeline: { sceneNo: number; startMs: number; endMs: number }[] = [];
