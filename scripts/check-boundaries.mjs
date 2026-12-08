@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scanTenant } from './tenant-scan.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const modulesDir = path.join(root, 'apps/backend/src/modules');
@@ -33,6 +34,15 @@ function check(file) {
 }
 
 walk(modulesDir);
+
+// docs/29 §4.3 tenant ratchet: unscoped tenant-model calls in controllers may not grow (use prisma.tenant(ws)).
+const tenantMax = JSON.parse(fs.readFileSync(path.join(root, 'scripts/tenant-baseline.json'), 'utf8')).max;
+const unscoped = scanTenant();
+if (unscoped.length > tenantMax) {
+  violations.push(`${unscoped.length} tenant-model Prisma calls in controllers have no workspaceId (baseline ${tenantMax}). Scope new ones with prisma.tenant(a.workspaceId) or a workspaceId filter. Run node scripts/tenant-scan.mjs to list them.`);
+} else if (unscoped.length < tenantMax) {
+  console.log(`Tenant ratchet: ${unscoped.length} unscoped calls, below the baseline ${tenantMax}; lower scripts/tenant-baseline.json.`);
+}
 if (violations.length) {
   console.error(`Module boundary violations (${violations.length}):\n  ` + violations.join('\n  '));
   process.exit(1);

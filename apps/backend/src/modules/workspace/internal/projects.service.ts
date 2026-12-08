@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import { Errors } from '../../../platform/errors';
 import { page } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
+import { plainTx } from '../../../platform/tenant';
 import { AuditService } from '../../audit/public';
 import { Policy, type AuthContext } from '../../auth/public';
 
@@ -28,7 +29,7 @@ export class ProjectsService {
   ) {}
 
   private async find(workspaceId: string, id: string) {
-    const p = await this.prisma.project.findFirst({ where: { id, workspaceId }, include: { client: { select: { name: true } } } });
+    const p = await this.prisma.tenant(workspaceId).project.findFirst({ where: { id }, include: { client: { select: { name: true } } } });
     if (!p) throw Errors.notFound('Project');
     return p;
   }
@@ -36,8 +37,9 @@ export class ProjectsService {
   async list(a: AuthContext, q: z.infer<typeof ListQuery>) {
     Policy.assert(a, 'project.read');
     const { cursor, limit, clientId } = q;
-    const rows = await this.prisma.project.findMany({
-      where: { workspaceId: a.workspaceId, ...(clientId ? { clientId } : {}), ...(cursor ? { id: { lt: cursor } } : {}) },
+    const db = this.prisma.tenant(a.workspaceId);
+    const rows = await db.project.findMany({
+      where: { ...(clientId ? { clientId } : {}), ...(cursor ? { id: { lt: cursor } } : {}) },
       orderBy: { id: 'desc' },
       take: limit + 1,
       include: { client: { select: { name: true } } },
@@ -45,8 +47,8 @@ export class ProjectsService {
     const r = page(rows, limit);
     // Per-project video counts for the project cards: all videos, ones with a final render, ones published.
     const ids = r.items.map((p) => p.id);
-    const vids = ids.length ? await this.prisma.video.findMany({ where: { projectId: { in: ids }, workspaceId: a.workspaceId }, select: { id: true, projectId: true, status: true } }) : [];
-    const rendered = new Set(vids.length ? (await this.prisma.mediaVersion.findMany({ where: { videoId: { in: vids.map((v) => v.id) }, format: '9x16' }, select: { videoId: true }, distinct: ['videoId'] })).map((m) => m.videoId) : []);
+    const vids = ids.length ? await db.video.findMany({ where: { projectId: { in: ids } }, select: { id: true, projectId: true, status: true } }) : [];
+    const rendered = new Set(vids.length ? (await db.mediaVersion.findMany({ where: { videoId: { in: vids.map((v) => v.id) }, format: '9x16' }, select: { videoId: true }, distinct: ['videoId'] })).map((m) => m.videoId) : []);
     const counts = (pid: string) => {
       const mine = vids.filter((v) => v.projectId === pid && v.status !== 'cancelled');
       return { total: mine.length, rendered: mine.filter((v) => rendered.has(v.id)).length, published: mine.filter((v) => v.status === 'published').length };
@@ -56,12 +58,13 @@ export class ProjectsService {
 
   async create(a: AuthContext, input: z.infer<typeof CreateProjectBody>): Promise<ProjectView> {
     Policy.assert(a, 'project.create');
-    const client = await this.prisma.client.findFirst({ where: { id: input.clientId, workspaceId: a.workspaceId } });
+    const db = this.prisma.tenant(a.workspaceId);
+    const client = await db.client.findFirst({ where: { id: input.clientId } });
     if (!client) throw Errors.notFound('Client');
     if (client.archivedAt) throw Errors.conflict('This client is archived.');
     const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
 
-    const p = await this.prisma.$transaction(async (tx) => {
+    const p = await db.$transaction(async (tx) => {
       const created = await tx.project.create({
         data: {
           workspaceId: a.workspaceId,
@@ -84,7 +87,7 @@ export class ProjectsService {
       });
       // docs/23: every project starts with Video #1; its settings are the project's until the video overrides them.
       await tx.video.create({ data: { workspaceId: a.workspaceId, projectId: created.id, clientId: client.id, seq: 1, createdBy: a.userId } });
-      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.create', targetType: 'project', targetId: created.id, after: projectView(created), ip: a.ip }, tx);
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.create', targetType: 'project', targetId: created.id, after: projectView(created), ip: a.ip }, plainTx(tx));
       return created;
     });
     return projectView(p);
@@ -103,10 +106,10 @@ export class ProjectsService {
       ...input,
       ...(input.publishAt !== undefined ? { publishAt: input.publishAt ? new Date(input.publishAt) : null } : {}),
     };
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const r = await tx.project.updateMany({ where: { id, workspaceId: a.workspaceId, version }, data: { ...data, version: { increment: 1 } } });
+    const updated = await this.prisma.tenant(a.workspaceId).$transaction(async (tx) => {
+      const r = await tx.project.updateMany({ where: { id, version }, data: { ...data, version: { increment: 1 } } });
       if (r.count === 0) throw Errors.precondition('This project was changed by someone else. Reload and try again.', { currentVersion: before.version });
-      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.update', targetType: 'project', targetId: id, before: projectView(before), after: input, ip: a.ip }, tx);
+      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.update', targetType: 'project', targetId: id, before: projectView(before), after: input, ip: a.ip }, plainTx(tx));
       return tx.project.findUniqueOrThrow({ where: { id }, include: { client: { select: { name: true } } } });
     });
     return projectView(updated);

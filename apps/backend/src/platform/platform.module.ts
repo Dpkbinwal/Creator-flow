@@ -6,6 +6,7 @@ import { QueueService } from './queues';
 import { InteractiveJobs } from './interactive';
 import { RealtimePublisher } from './realtime';
 import { PeriodicJobs } from './scheduler';
+import { tenantExtension } from './tenant';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
@@ -13,6 +14,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     const url = process.env.DATABASE_URL ?? '';
     // Explicit pool size unless the URL already sets one (load test, docs/04 NFR-PERF-07).
     super(url && !/[?&]connection_limit=/.test(url) ? { datasources: { db: { url: `${url}${url.includes('?') ? '&' : '?'}connection_limit=${config.DB_POOL_SIZE}` } } } : undefined);
+  }
+  /** docs/29 §4.3: a client whose tenant-model queries are confined to this workspace (see platform/tenant.ts). */
+  tenant(workspaceId: string) {
+    return this.$extends(tenantExtension(workspaceId));
   }
   async onModuleInit() {
     await this.$connect();

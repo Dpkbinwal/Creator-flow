@@ -170,6 +170,34 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 2 batch 26: tenant guard for Prisma (docs/29 §4.3) ✅
+- **`prisma.tenant(workspaceId)`** (`platform/tenant.ts`, a Prisma client extension) confines every query on a tenant model to one workspace. Tenant models are all models with a `workspaceId` column, read from the generated schema so new tables are covered.
+  - **Reads, counts, aggregates, updates and deletes:**
+    - ordinary filters get the workspace AND-ed on;
+    - unique lookups (`findUnique`, `update`, `delete`, `upsert`) get it beside the id.
+    - So another workspace's row is invisible even by id, and cannot be changed or removed.
+  - **Creates** (including createMany and an upsert's create) are stamped with the workspace.
+  - **Refused with `TenantViolation`:**
+    - a row or relation naming another workspace;
+    - a unique lookup filtered on another workspace;
+    - an update that would move a row.
+  - Works inside `$transaction`. `plainTx()` passes the scoped transaction to code that takes a plain one (audit).
+  - **Not covered:** raw SQL and nested relation writes stay explicit.
+- **First user:** `ProjectsService` (batch 25) now uses the tenant client for its project, video, render and client queries.
+- **Lint ratchet** (`scripts/tenant-scan.mjs`, run by `check-boundaries`):
+  - It counts tenant-model Prisma calls in controllers whose arguments never mention `workspaceId`.
+  - Today there are 36, all scoped through a parent row the request already checked (for example a style reference by a verified project id).
+  - The baseline is in `scripts/tenant-baseline.json`. The check fails if the count grows, and asks to lower the baseline when it shrinks.
+  - Postgres RLS stays a growth-stage option.
+- **Tests:**
+  - `test/stage2-tenant.spec.ts` 5/5. It covers:
+    - the tenant model list;
+    - another workspace's client invisible and untouchable by id;
+    - creates stamped, and cross-workspace data, filters, moves and batches refused;
+    - transactions and non-tenant models;
+    - the ratchet passing.
+  - Regressions pass: stage4-audit-via, phase1, multi-video-p4 (41/41).
+
 ### 2026-12-08 — Stage 4 batch 25: application services start, and the audit trail records keys and apps (docs/29 §5.1, §5.2) ✅
 - **Audit "via":**
   - New column `audit_logs.via` (migration 0064):
