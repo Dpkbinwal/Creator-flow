@@ -65,7 +65,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | VS-3 | Credits | ✅ | 2026-12-09 | Wallet, append-only ledger, run holds, packs (migration 0081); plan grants and tier gating; `GET /styles`, `/credits/*`; 402 `CREDITS_NEEDED`; pack checkout on the existing billing (simulated / Razorpay link, `credits` invoice). Ledger = ai_usage in tests. Tests 7/7 + 10 regression suites green |
 | VS-4 | Style UX | ✅ | 2026-12-09 | Style gallery (12 animated previews), tier switch with plan locks, AI-motion slider, live credit estimate; project default (Style page) and per-video style (video page); Credits panel in Billing; top-up dialog on 402. Browser check `e2e/video-styles.mjs` 8/8 |
 | VS-5 | Quality loop | ✅ | 2026-12-09 | Safe zones (shared), scene judge `scene-qc@3` (style adherence + UI overlap), QC "not checked" list, pilot → style lock → series, post kit per render, own-voice upload (migration 0082). Tests 7/7 + 13 regression suites (103 tests) green |
-| VS-6 | Mobile | ⬜ | | Plan only |
+| VS-6 | Mobile | 📝 plan | 2026-12-09 | [35-Mobile-App-Plan.md](35-Mobile-App-Plan.md): Expo app on the existing API, 5 small backend additions (bearer tokens, push devices, push sender, deep links, lite studio view), phases M0–M4 (~5–6 weeks). Store-billing decision D-M1 for the owner |
 
 ---
 
@@ -180,6 +180,12 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-09 — AI Video Styles, Phase 6: mobile plan 📝 (docs/35)
+- New [35-Mobile-App-Plan.md](35-Mobile-App-Plan.md): an Expo (React Native) app in `apps/mobile` that reuses `@cf/shared`. Scope: make, follow, record your own voice, review, post. Admin, billing setup and the canvas stay on the web.
+- Backend needs only 5 small additions (B1–B5), listed in the plan; everything else already exists in docs/09.
+- **Owner decisions:** D-M1 (selling credits in the app triggers App Store / Play billing rules: the proposal is no in-app selling at first), D-M2 (who the app is for), D-M3 (both platforms at once).
+- Nothing was built for mobile; the BRD still lists native apps as out of scope for v1.
 
 ### 2026-12-09 — AI Video Styles, Phase 5: quality loop ✅ (docs/34 §1c, §5)
 - **Safe zones** (`shared/quality-loop.ts`): the bands the platform UI covers, per frame shape (vertical: top 10 %, bottom 20 %, right rail 12 %). The caption safe-area check now uses them and says what it needs. The scene judge is told them too.
