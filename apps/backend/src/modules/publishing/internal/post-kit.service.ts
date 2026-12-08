@@ -36,9 +36,10 @@ export const postKitUser = (i: PostKitInput) => [
   `Script: ${i.narration.slice(0, 1500)}`,
 ].filter(Boolean).join('\n');
 
+const FILLER = new Set(['three', 'four', 'five', 'better', 'best', 'this', 'that', 'with', 'your', 'from', 'what', 'when', 'will', 'more', 'most', 'into', 'about', 'these', 'those', 'than', 'they', 'have', 'just', 'make', 'ways', 'tips']);
 /** Deterministic stand-in (simulated providers): built from the script only. */
 export function simulatePostKit(i: PostKitInput): PostKitAnswer {
-  const words = `${i.title} ${i.topic ?? ''}`.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).map((w) => w.toLowerCase());
+  const words = `${i.title} ${i.topic ?? ''}`.split(/[^\p{L}\p{N}]+/u).map((w) => w.toLowerCase()).filter((w) => w.length > 3 && !FILLER.has(w));
   const tags = [...new Set(words)].slice(0, 3);
   while (tags.length < 3) tags.push(['shorts', 'reels', 'learn'][tags.length]!);
   const cover = i.title.split(/\s+/).slice(0, 6).join(' ').slice(0, 60) || 'Watch this';

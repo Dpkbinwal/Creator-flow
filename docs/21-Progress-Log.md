@@ -196,6 +196,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 - **Own voice**: `PUT /videos/:id/own-voice` with an uploaded MP3/WAV/M4A. The Voice step converts it (FFmpeg → 24 kHz mono WAV, at most 3 min), aligns it for captions and makes no speech call, so it uses no credits.
 - **Web**: on the video page, a Series look card (lock or re-lock to this video, unlock), a Post kit card (cover preview, copy caption) and a Your own voice card (upload, play, back to the AI voice). The project Style page shows the lock. The video style card says when it follows the lock.
 - **Tests**: `test/quality-loop.spec.ts` 7/7; 13 regression suites (103 tests: scene QC, formats, phase 5, styles pipeline, credits, publishing, voice, multi-video) green. Backend and web typecheck clean.
+- **Checked in a browser** on the isolated stack (:4100 / :3100), desktop and 390 px: a simulated storybook run, then the Series look, Post kit and own-voice cards, locking, the post kit, the QC "not checked" list and the lock on the Style page. Fixed: badge wrapping and an overflowing character line.
 - **Not built yet**: a separate pre-render frame check (today the judge reads the finished render and only failing scenes are remade), a style-score dashboard, and the ≥ 80 % style-pass benchmark (needs Phase 0's real models).
 
 ### 2026-12-09 — AI Video Styles, Phase 4: style UX ✅ (docs/34 §6)

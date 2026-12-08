@@ -58,7 +58,7 @@ export function OwnVoiceCard({ v, projectId, locked }: { v: VideoDetail; project
           <h2 className="flex items-center gap-2 font-semibold tracking-tight"><Icon name="mic" className="h-4 w-4" />Your own voice</h2>
           <p className="mt-0.5 text-sm text-fg-3">Record the script on your phone and upload it. The next run uses it instead of the AI voice and times the captions to it. No credits.</p>
         </div>
-        {v.ownVoice ? <Badge tone="ok">In use</Badge> : <Badge>AI voice</Badge>}
+        <span className="shrink-0 whitespace-nowrap">{v.ownVoice ? <Badge tone="ok">In use</Badge> : <Badge>AI voice</Badge>}</span>
       </div>
       {v.ownVoice && (
         // eslint-disable-next-line jsx-a11y/media-has-caption
@@ -100,7 +100,7 @@ export function PostKitCard({ videoId, hasRender }: { videoId: string; hasRender
           <h2 className="flex items-center gap-2 font-semibold tracking-tight"><Icon name="share" className="h-4 w-4" />Post kit</h2>
           <p className="mt-0.5 text-sm text-fg-3">{hasRender ? 'What to post with this video. Publishing starts from it.' : 'Render the video first.'}</p>
         </div>
-        {k && <Badge tone="info">v{k.version}</Badge>}
+        {k && <span className="shrink-0 whitespace-nowrap"><Badge tone="info">v{k.version}</Badge></span>}
       </div>
       {k && (
         <div className="mt-3 grid gap-3 sm:grid-cols-[96px_minmax(0,1fr)]">
@@ -154,7 +154,7 @@ export function StyleLockCard({ projectId, videoId, hasRender, canEdit }: { proj
               : 'Make one video first. When you like it, lock its look so every other video in the project matches.'}
           </p>
         </div>
-        {l ? <Badge tone="ok">Locked</Badge> : <Badge>Not locked</Badge>}
+        <span className="shrink-0 whitespace-nowrap">{l ? <Badge tone="ok">Locked</Badge> : <Badge>Not locked</Badge>}</span>
       </div>
       {l && (
         <div className="mt-3 flex items-center gap-3">
@@ -162,10 +162,10 @@ export function StyleLockCard({ projectId, videoId, hasRender, canEdit }: { proj
             // eslint-disable-next-line @next/next/no-img-element
             <img src={l.characterRefUrl} alt="Locked character" className="h-16 w-12 shrink-0 rounded-ctl border border-line object-cover" />
           )}
-          <dl className="grid min-w-0 gap-0.5 text-sm">
+          <dl className="grid min-w-0 flex-1 gap-0.5 text-sm">
             <div className="flex gap-2"><dt className="text-fg-3">Style</dt><dd className="font-medium">{styleLabel(l.style)}{l.qualityTier ? ` · ${l.qualityTier}` : ''}</dd></div>
             {l.captionStyle && <div className="flex gap-2"><dt className="text-fg-3">Captions</dt><dd>{l.captionStyle.replace('_', ' ')}</dd></div>}
-            {l.character && <div className="flex gap-2"><dt className="shrink-0 text-fg-3">Character</dt><dd className="truncate" title={l.character}>{l.character}</dd></div>}
+            {l.character && <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-fg-3">Character</dt><dd className="min-w-0 truncate" title={l.character}>{l.character}</dd></div>}
           </dl>
         </div>
       )}
