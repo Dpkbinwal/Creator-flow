@@ -5,6 +5,7 @@ import { RedisService } from '../../../platform/platform.module';
 import { buildInfo } from '../../../platform/production';
 import { Act, type AuthContext, Policy } from '../../auth/public';
 import { checkArgs, TOOLS, type ToolDef } from './tools';
+import { continueTrace, currentTraceparent } from '../../../platform/trace';
 
 /** Protocol revisions this server speaks (stateless Streamable HTTP, JSON responses). Newest first. */
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -117,6 +118,8 @@ export class McpController {
     const csrf = req.header('x-csrf-token');
     if (csrf) headers['x-csrf-token'] = csrf; // a signed-in browser session calling a write tool
     if (method !== 'GET') headers['content-type'] = 'application/json';
+    const tp = currentTraceparent();
+    if (tp) headers.traceparent = tp; // docs/29 §4.4: the route's span is a child of this tool call
     const r = await fetch(`${base}${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30_000) });
     return { status: r.status, payload: await r.json().catch(() => null) };
   }
@@ -128,6 +131,7 @@ export class McpController {
   }
 
   private async call(req: Request, m: RpcRequest): Promise<RpcResponse> {
+    continueTrace((m.params as { _meta?: { traceparent?: unknown } } | undefined)?._meta?.traceparent);
     const tool = this.usable(req).find((t) => t.name === m.params?.name);
     if (!tool) return fail(m.id, -32602, `Unknown tool: ${String(m.params?.name)}`);
     const v = checkArgs(tool, m.params?.arguments);

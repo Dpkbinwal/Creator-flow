@@ -7,6 +7,7 @@ import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher, type RealtimeEvent } from '../../../platform/realtime';
 import { refreshVideoStatus } from '../../../platform/videos';
 import { AiBudget, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { currentTraceparent } from '../../../platform/trace';
 
 const GATE_MESSAGE: Record<string, string> = {
   pick_niche: 'Waiting for you to pick a niche',
@@ -100,7 +101,8 @@ export class EngineService {
   // ───────────────────────── enqueue via outbox ─────────────────────────
 
   private envelope(kind: string, s: { runId: string; workspaceId: string }, stepId: string, taskId: string | null, data: Record<string, unknown>) {
-    return json({ schemaVersion: 1, jobKind: kind, workspaceId: s.workspaceId, runId: s.runId, stepId, taskId, idempotencyKey: `${stepId}:${taskId ?? '-'}`, data });
+    // docs/29 §4.4: the job continues the trace of whatever enqueued it (the request that started the run, or the step before).
+    return json({ schemaVersion: 1, jobKind: kind, workspaceId: s.workspaceId, runId: s.runId, stepId, taskId, idempotencyKey: `${stepId}:${taskId ?? '-'}`, traceparent: currentTraceparent(), data });
   }
 
   /** step → queued with a fresh owning job id + outbox row, atomically. False if the step wasn't in `from`. */

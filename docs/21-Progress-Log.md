@@ -170,6 +170,26 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 2 batch 27: trace context from request to provider call (docs/29 §4.4) ✅
+- **W3C Trace Context** (`platform/trace.ts`), with no new dependencies.
+- **HTTP:**
+  - Every request continues the caller's `traceparent` or starts a trace.
+  - It puts `traceId`/`spanId`/`parentSpanId` in the log context, so every log line of the request carries them (including pino-http's request line).
+  - It returns its own `traceparent` header.
+  - Invalid or all-zero ids start a fresh trace.
+- **Jobs:**
+  - Every outbox envelope carries a child `traceparent` of the span that enqueued it.
+  - The worker opens each step or scene-task job as a new span of that trace.
+  - So the request that started a run, every step and task after it (each enqueued by the job before), and each provider call (the gateway already adds `provider` to the log context) share one trace id.
+- **MCP:** `tools/call` joins `_meta.traceparent` when the client sends one, and the loopback route call carries the current span.
+- **Not done here, by choice:** exporting spans. The ids are standard, so an OpenTelemetry SDK and collector can be added at deploy time and continue the same traces (an owner/infra decision with a new dependency).
+- **Tests:**
+  - `test/stage2-trace.spec.ts` 3/3:
+    - parse and format, rejecting bad and zero ids;
+    - a request continues and echoes the trace;
+    - a research → script run carries the caller's trace id in every job envelope, each job its own span.
+  - Regressions pass (41/41): g6-log-context, stage4-mcp, stage4-mcp-tasks, stage2-lanes, phase3, stage4-audit-via.
+
 ### 2026-12-08 — Stage 2 batch 26: tenant guard for Prisma (docs/29 §4.3) ✅
 - **`prisma.tenant(workspaceId)`** (`platform/tenant.ts`, a Prisma client extension) confines every query on a tenant model to one workspace. Tenant models are all models with a `workspaceId` column, read from the generated schema so new tables are covered.
   - **Reads, counts, aggregates, updates and deletes:**

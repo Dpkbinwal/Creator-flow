@@ -5,6 +5,7 @@ import { nodeDef, StepError, TransientError, type NodeId } from '@cf/shared';
 import { config, runsWorker, servesQueue } from '../../../platform/config';
 import { sha256 } from '../../../platform/crypto';
 import { addLogContext, withLogContext } from '../../../platform/log-context';
+import { spanFrom } from '../../../platform/trace';
 import { logger } from '../../../platform/logger';
 import { metrics } from '../../../platform/metrics';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
@@ -15,10 +16,11 @@ import { EntitlementsService } from '../../billing/public/entitlements';
 import { EngineService } from './engine.service';
 import { StepHandlerRegistry } from './step-handlers';
 
-interface Envelope { runId: string; stepId: string; taskId: string | null; workspaceId: string; data: Record<string, unknown> }
+interface Envelope { runId: string; stepId: string; taskId: string | null; workspaceId: string; traceparent?: string | null; data: Record<string, unknown> }
 
 /** The identity a job's log lines carry (NFR-OBS-01); attempt/node/provider are added once known. */
 const jobLogFields = (queue: string, job: Job<Envelope>) => ({
+  ...spanFrom(job.data?.traceparent), // docs/29 §4.4: a child span of the trace that enqueued the job
   queue, jobId: job.id ?? null, runId: job.data?.runId ?? null, stepId: job.data?.stepId ?? null, taskId: job.data?.taskId ?? null, workspaceId: job.data?.workspaceId ?? null,
 });
 interface RunOptions { simulate?: Parameters<AiGateway['execute']>[0]['simulate']; /** docs/29 §5.4: skill pinned per step at run start. */ skills?: Record<string, string> }
