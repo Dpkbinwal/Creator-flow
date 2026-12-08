@@ -170,6 +170,35 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Shared Motion renders, ComfyUI, voice scaling, benchmark, 10k-a-month load test ✅
+- **Motion segments as shared work (V2):** a long Motion scene is split into 30-frame segments. Each segment is claimed with a Redis lease (renewed every 10 s; a lapsed lease is taken over) and saved in the bucket under `scratch/motion/<input hash>/`.
+  - The worker running the scene queues up to `MOTION_HELPERS` (2) `motion.help` jobs on the render lane. Helpers render the free segments; the coordinator renders the rest, takes over any lapsed lease, fetches what others rendered and joins.
+  - The output is frame-identical to a single-worker render. A retry resumes from saved segments.
+  - Scratch objects are swept by `render.scratch-sweep`.
+  - Off by default: set `MOTION_SEGMENT_JOBS=true` together with the `split-render` workers.
+- **ComfyUI adapter (V5):** versioned workflow templates (`flux-schnell@1`) with named inputs and the models each one needs. Set `COMFYUI_URL` and the image route can use FLUX.1-schnell on the ComfyUI box (its GPU, not ours). Before each job the adapter checks that ComfyUI is up and has the models, and names any that are missing. A cancel interrupts the ComfyUI job.
+- **Voice scaling (V13):**
+  - `VOICE_WORKERS` (1–8) local voice threads, least-loaded routing.
+  - When more than `VOICE_BACKLOG_MAX` (3) lines wait, the router tries a cloud voice first, with a note on the step.
+  - The voice models are baked into the production image (`BAKE_VOICE_MODELS`, `pnpm --filter @cf/backend voice:warm`), so the first run no longer downloads them.
+- **Benchmark (V3) on the reference desktop:** per 60 s video, cheap 171 s, Motion 143 s, premium 369 s. Renders are deterministic. Peak process memory 443 MB. Report: `docs/benchmarks/2026-12-08-desktop-kdak2iu.md`.
+- **Stage 7 load test, 10k videos a month shape (`pnpm --filter @cf/backend load:scale10k`): PASS.**
+  - Data: one workspace with a month of history (10k videos and runs, 1 M step events, 300 k AI calls, 10 k posts, 160 k analytics rows, 200 k audit rows), converted to monthly partitions.
+  - Load: 2 APIs + 5 lane workers; 120 new runs over 15 min (480 an hour, 11× the busiest hour).
+  - Result: all 120 reached the approval gate, start → gate p50 21 s and p95 25 s, 0 failed steps, no double charges, every lane's oldest job under 2 s.
+  - API reads at a steady 15 a second: p50 32 ms, p95 108 ms, p99 1.2 s.
+  - Report: `apps/backend/load/SCALE10K.md`.
+  - The test lifts the free-tier daily caps and sets a matching monthly budget, as an agency of that size would. Without those, it measured the simulated quotas, not the platform.
+- **Fixes found along the way:**
+  - **Analytics summary:** the per-campaign table looked rows up with nested scans (about 1,000 projects × 30 k rows). It now uses indexes in memory. The first, uncached load on a month of data dropped from 2.9 s to 1.2 s.
+  - **"Sync now" during the nightly analytics pull:** the nightly pull starts 5 s after every worker boots. A Sync now that arrived during it returned at once with nothing pulled. It now waits for the pull, then fills every missing day. A second nightly tick during a run is still skipped.
+  - **No provider after the last retry:** a step or scene whose last retry ended with every provider down or out of quota stopped at the gate without the "no provider" alert. It now raises the same alert (deduplicated per step and hour) as the gateway path.
+- **Tests:** new `stage6-motion-farm` (4: frame-identical, helper hand-off, lease takeover, helper jobs on the render lane), `stage6-voice-backlog` (4), `stage6-comfyui` (3, against a fake ComfyUI server) and `analytics-sync-during-catchup` (1).
+  - **Full backend suite: 742/744**, run in two halves.
+  - The two failures are known flakes under full-suite load that pass when re-run alone: `g5-offboarding` (shared-file count; 5/5 alone, twice) and the `render.spec` Ken Burns determinism check (passes alone).
+- **Owner decisions still open:** V4 (a commercial image vendor with references), V11 (Remotion), converting production to partitions, and the platform reviews.
+- Note: Docker Desktop had stopped during the run (tests got connection refused on 5433). Starting it brought the existing containers back; none were recreated.
+
 ### 2026-12-08 — Application services, AI settings cache, partitions, read replica, extension contracts ✅
 - **Application services (docs/29 §5.2):** `VideosService`, `ClientsService` and `AiSettingsService` now hold the rules for videos, clients and brand kits, and AI keys, overrides, simulation, routes, budgets and usage. Each asserts the policy itself, so the same rules hold for HTTP, MCP, the assistant and jobs. The controllers only parse and reply.
   - New policy actions: `client.create`, `client.update`, `brand_kit.edit`, `video.create`, `video.update` (editor), `ai.read` (editor), `ai.manage` and `budget.manage` (admin). All of them are closed to API keys, as the routes were before.

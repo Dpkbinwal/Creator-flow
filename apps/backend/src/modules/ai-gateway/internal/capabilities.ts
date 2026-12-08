@@ -29,3 +29,21 @@ export function fit(def: ProviderDef, request: CallRequest): Fit {
 export function rank(order: string[], score: (id: string) => number): string[] {
   return order.map((id, i) => ({ id, i, s: score(id) })).sort((a, b) => b.s - a.s || a.i - b.i).map((x) => x.id);
 }
+
+/**
+ * docs/29 §7 V13: when this process's local voice threads have more than `max` voice-overs waiting, try the route's
+ * other speech providers (e.g. Gemini TTS) first. The local engine stays in the order as the last resort, so a
+ * workspace with no cloud voice (or All Local mode, which skips cloud tiers) still gets its voice-over.
+ */
+export function deferBusyLocalVoice(
+  order: string[],
+  capability: string,
+  isLocal: (id: string) => boolean,
+  backlog: { waiting: number },
+  max: number,
+): { order: string[]; note: string | null } {
+  if (capability !== 'speech' || max <= 0 || backlog.waiting <= max) return { order, note: null };
+  const local = order.filter(isLocal);
+  if (!local.length || local.length === order.length) return { order, note: null };
+  return { order: [...order.filter((id) => !isLocal(id)), ...local], note: `local voice queue backed up (${backlog.waiting} waiting), cloud voice tried first` };
+}

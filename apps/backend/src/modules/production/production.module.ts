@@ -10,12 +10,13 @@ import { ProductionService } from './internal/production.service';
 import { ProductionProcessor } from './internal/processor.service';
 import { MotionTemplateController } from './internal/templates.controller';
 import { MotionTemplateService } from './internal/templates.service';
+import { MotionFarm } from './internal/motion-farm';
 
 /** Phase 5: visuals and render — scene images and clips by video mode, Motion HTML, final assembly, QC, Video Studio. */
 @Module({
   imports: [AuditModule, AiGatewayModule, MediaModule, RenderModule, ApprovalModule, StyleModule],
   controllers: [ProductionController, MotionTemplateController],
-  providers: [ProductionProcessor, ProductionService, MotionTemplateService],
-  exports: [ProductionProcessor, ProductionService, MotionTemplateService],
+  providers: [ProductionProcessor, ProductionService, MotionTemplateService, MotionFarm],
+  exports: [ProductionProcessor, ProductionService, MotionTemplateService, MotionFarm],
 })
 export class ProductionModule {}

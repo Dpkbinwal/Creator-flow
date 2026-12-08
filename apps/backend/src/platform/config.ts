@@ -121,6 +121,8 @@ const schema = z.object({
   GEMINI_TTS_MODEL: z.string().default('gemini-2.5-flash-preview-tts'),
   GROQ_BASE_URL: z.string().url().default('https://api.groq.com/openai/v1'),
   CLOUDFLARE_BASE_URL: z.string().url().default('https://api.cloudflare.com/client/v4'),
+  // docs/29 §7 V5: a ComfyUI server (this machine or a GPU box). Set = the comfyui-* image provider is a real engine.
+  COMFYUI_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
   // G2: Premium video (image-to-video, so the scene's still is the first frame) and stock footage.
   REPLICATE_BASE_URL: z.string().url().default('https://api.replicate.com/v1'),
   REPLICATE_VIDEO_MODEL: z.string().default('wan-video/wan-2.1-i2v-480p'),
@@ -178,6 +180,10 @@ const schema = z.object({
   MEDIA_URL_TTL_S: z.coerce.number().int().positive().max(3600).default(300), // signed URL lifetime (docs/11)
   // ---------- local voice engines (Phase 4; spike S6) ----------
   LOCAL_VOICE: z.enum(['real', 'sim']).default('real'), // real = Kokoro TTS + Whisper timings on CPU; sim = instant tones
+  // docs/29 §7 V13: voice worker threads per process (each loads its own models, ~0.5 GB), and how many voice-overs
+  // may wait for one before the router tries the route's cloud voice (e.g. Gemini TTS) first. 0 = never.
+  VOICE_WORKERS: z.coerce.number().int().positive().max(8).default(1),
+  VOICE_BACKLOG_MAX: z.coerce.number().int().nonnegative().default(3),
   HF_CACHE_DIR: z.preprocess(emptyToUndefined, z.string().optional()), // model cache; default <repo>/.cache/hf
 
   // ---------- render engine (Phase 5; docs/07 §8–9, spike S2) ----------
@@ -186,6 +192,10 @@ const schema = z.object({
   RENDER_MOTION_PAGES: z.coerce.number().int().positive().max(8).default(3), // parallel Chromium pages inside one Motion render
   MOTION_VALIDATE_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000), // contract check, incl. infinite-loop kill
   MOTION_RENDER_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000), // per-scene render (docs/07 §8.4: 5 min)
+  // docs/29 §7 V2: Motion checkpoints in object storage, and segments spread over render workers as `motion.help`
+  // jobs on the render lane. Off: one process renders the scene with checkpoints on its own disk (laptop install).
+  MOTION_SEGMENT_JOBS: z.enum(['true', 'false']).default('false'),
+  MOTION_HELPERS: z.coerce.number().int().nonnegative().max(16).default(2), // helper jobs per scene (at most segments − 1)
   RENDER_CHECKPOINT_TTL_H: z.coerce.number().positive().default(24), // abandoned Motion checkpoints older than this are swept
   // docs/29 §7 V1: each render process sweeps its own work dir on a timer (a render box has its own disk, so the
   // cluster-wide retention job never sees it); temp dirs no job of this process holds are removed past RENDER_TEMP_TTL_MIN.

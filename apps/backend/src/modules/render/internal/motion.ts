@@ -236,6 +236,167 @@ export async function renderMotion(
   return { mp4, frames: n, resumedFromSegment, ...(o.frameHashes ? { frameHashes: all } : {}) };
 }
 
+// ---------------- shared checkpoints (docs/29 §7 V2) ----------------
+
+/**
+ * Checkpoints of one Motion render (one input hash) kept outside this machine, so any render process can add
+ * segments and a retry on another node resumes. `claim` is a short lease that `renew` keeps alive while rendering.
+ */
+export interface SegmentStore {
+  /** The frame hashes of a finished segment, or null when it is not stored yet. */
+  done(index: number): Promise<string[] | null>;
+  /** Copies a finished segment's MP4 to `file`. */
+  fetch(index: number, file: string): Promise<void>;
+  /** Stores a finished segment (MP4 first, then its hashes, whose presence marks it done). */
+  save(index: number, file: string, hashes: string[]): Promise<void>;
+  /** Takes the segment for this process; false when another process holds it. */
+  claim(index: number): Promise<boolean>;
+  renew(index: number): Promise<void>;
+  release(index: number): Promise<void>;
+  /** Removes every stored segment of this render (after the join). */
+  clear(): Promise<void>;
+}
+
+export type SegmentStoreFor = (inputHash: string, segments: number) => SegmentStore;
+
+const RENEW_MS = 10_000;
+const WAIT_POLL_MS = 400;
+
+export const motionInputHash = (html: string, o: { width: number; height: number; fps: number; durationS: number }) => {
+  const n = Math.max(1, Math.round(o.durationS * o.fps));
+  return { n, inputHash: sha256(JSON.stringify({ v: 1, html: sha256(html), w: o.width, h: o.height, fps: o.fps, n, seg: SEGMENT_FRAMES })) };
+};
+
+/**
+ * Renders a scene with its checkpoints in a shared store. Every caller (the coordinator and any helpers) renders the
+ * segments nobody has stored or claimed yet. A helper (`join: false`) stops when nothing is left to take. The
+ * coordinator then waits for segments other processes hold, takes over any whose lease lapsed (a helper died),
+ * fetches what it did not render itself and joins them.
+ */
+export async function renderMotionShared(
+  pool: BrowserPool,
+  html: string,
+  o: RenderMotionOpts & { store: SegmentStoreFor; join: boolean },
+  scope: JobScope,
+): Promise<{ mp4: Buffer; frames: number; resumedFromSegment: number; renderedHere: number; frameHashes?: string[] } | { helped: number }> {
+  const { n, inputHash } = motionInputHash(html, o);
+  const segments: Segment[] = [];
+  for (let s = 0, i = 0; s < n; s += SEGMENT_FRAMES, i++) segments.push({ index: i, start: s, end: Math.min(n, s + SEGMENT_FRAMES) });
+  const store = o.store(inputHash, segments.length);
+  await fsp.mkdir(o.dir, { recursive: true });
+  const hashes: (string[] | null)[] = await Promise.all(segments.map((s) => store.done(s.index)));
+  const firstMissing = hashes.findIndex((h) => !h);
+  const resumedFromSegment = firstMissing === -1 ? segments.length : firstMissing;
+  const local = new Set<number>(); // segments whose MP4 is in o.dir
+
+  // Each page takes the next segment that is neither stored nor held by another process.
+  let cursor = 0;
+  const takeNext = async (): Promise<Segment | null> => {
+    while (cursor < segments.length) {
+      const seg = segments[cursor++];
+      if (hashes[seg.index]) continue;
+      if (await store.claim(seg.index)) {
+        const stored = await store.done(seg.index); // finished between the check and the claim
+        if (stored) { hashes[seg.index] = stored; await store.release(seg.index); continue; }
+        return seg;
+      }
+    }
+    return null;
+  };
+  const renderClaimed = async (sb: Sandbox, seg: Segment) => {
+    const timer = setInterval(() => void store.renew(seg.index).catch(() => {}), RENEW_MS);
+    try {
+      const h = await renderSegment(sb, seg, o, scope);
+      await store.save(seg.index, path.join(o.dir, `${segName(seg.index)}.mp4`), h);
+      hashes[seg.index] = h;
+      local.add(seg.index);
+    } finally {
+      clearInterval(timer);
+      await store.release(seg.index).catch(() => {});
+    }
+  };
+  const page = async (first: Segment | null): Promise<void> => {
+    let seg = first;
+    if (!seg) return;
+    const sb = await openPage(pool, html, o, scope);
+    const unhook = scope.onAbort(() => sb.close());
+    try {
+      while (seg) {
+        throwIfAborted(scope.signal);
+        await renderClaimed(sb, seg);
+        seg = await takeNext();
+      }
+    } catch (e) {
+      if (scope.signal.aborted) throw abortError(scope.signal);
+      const err = sb.crashed() ? TransientError('Chromium page crashed during the render') : (e as Error);
+      scope.abort(err);
+      throw err;
+    } finally {
+      unhook();
+      await sb.close();
+    }
+  };
+  const runPages = async () => {
+    const firsts: (Segment | null)[] = [];
+    for (let i = 0; i < Math.max(1, o.pages); i++) firsts.push(await takeNext());
+    const results = await Promise.allSettled(firsts.filter(Boolean).map((s) => page(s)));
+    if (scope.signal.aborted) throw abortError(scope.signal);
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  };
+  await runPages();
+  if (!o.join) return { helped: local.size };
+
+  // Wait for segments other processes are rendering; take over any whose holder stopped renewing its lease.
+  for (;;) {
+    throwIfAborted(scope.signal);
+    const open = segments.filter((s) => !hashes[s.index]);
+    if (!open.length) break;
+    for (const s of open) hashes[s.index] = await store.done(s.index);
+    if (segments.every((s) => hashes[s.index])) break;
+    cursor = 0;
+    await runPages(); // claims only what is free: lapsed leases or segments nobody started
+    if (segments.every((s) => hashes[s.index])) break;
+    await new Promise((r) => setTimeout(r, WAIT_POLL_MS));
+  }
+
+  for (const s of segments) if (!local.has(s.index)) await store.fetch(s.index, path.join(o.dir, `${segName(s.index)}.mp4`));
+  const mp4 = await joinSegments(o.dir, segments, scope);
+  await store.clear().catch(() => {});
+  await fsp.rm(o.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
+  return { mp4, frames: n, resumedFromSegment, renderedHere: local.size, ...(o.frameHashes ? { frameHashes: hashes.flat() as string[] } : {}) };
+}
+
+async function openPage(pool: BrowserPool, html: string, o: RenderMotionOpts, scope: JobScope): Promise<Sandbox> {
+  const sb = await raceAbort(
+    pool.load(html, o.width, o.height, 30_000, scope.signal).catch((e: Error) => {
+      throw e instanceof LoadTimeout ? BadOutputError(e.message) : e;
+    }),
+    scope.signal,
+  );
+  try {
+    const info = (await raceAbort(
+      withPageTimeout(sb, sb.page.evaluate(INSPECT_SOURCE) as Promise<CfInfo>, 10_000, () => BadOutputError('__cf.ready did not settle')),
+      scope.signal,
+    )) as CfInfo;
+    if (info.missing) throw BadOutputError('No window.__cf');
+    if (!info.hasSeek) throw BadOutputError('__cf.seek is not a function');
+    return sb;
+  } catch (e) {
+    await sb.close();
+    throw e;
+  }
+}
+
+async function joinSegments(dir: string, segments: Segment[], scope: JobScope): Promise<Buffer> {
+  await fsp.writeFile(path.join(dir, 'concat.txt'), segments.map((s) => `file '${segName(s.index)}.mp4'`).join('\n'));
+  await ffmpeg(['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', 'concat.txt', '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', 'out.mp4.part'], {
+    signal: scope.signal,
+    cwd: dir,
+  });
+  return fsp.readFile(path.join(dir, 'out.mp4.part'));
+}
+
 async function renderSegment(sb: Sandbox, seg: Segment, o: RenderMotionOpts, scope: JobScope): Promise<string[]> {
   const base = path.join(o.dir, segName(seg.index));
   const part = `${base}.mp4.part`;

@@ -146,6 +146,11 @@ class VoiceWorkerClient {
     else w?.unref();
   }
 
+  /** Requests waiting or running on this worker (the pool sends new work to the least loaded one). */
+  get load(): number {
+    return this.queue.length + (this.current ? 1 : 0);
+  }
+
   private abort(job: Job) {
     const q = this.queue.indexOf(job);
     if (q >= 0) {
@@ -262,9 +267,34 @@ export function ttsChunks(text: string): { text: string; pauseS: number }[] {
   return out.filter((c) => /[\p{L}\p{N}]/u.test(c.text));
 }
 
+/**
+ * docs/29 §7 V13: VOICE_WORKERS worker threads, each with its own copy of the models (~0.5 GB), so one process speaks
+ * several voice-overs at once instead of one after another. A request goes to the least loaded thread.
+ */
+class VoiceWorkerPool {
+  readonly clients: VoiceWorkerClient[];
+  constructor(size: number) {
+    this.clients = Array.from({ length: Math.max(1, size) }, () => new VoiceWorkerClient());
+  }
+  request<T>(msg: Record<string, unknown>, transfer: ArrayBuffer[], signal: AbortSignal): Promise<T> {
+    const pick = this.clients.reduce((a, b) => (b.load < a.load ? b : a));
+    return pick.request<T>(msg, transfer, signal);
+  }
+  /** Requests beyond what the threads are running now. */
+  get waiting(): number {
+    return Math.max(0, this.clients.reduce((n, c) => n + c.load, 0) - this.clients.length);
+  }
+  async shutdown() {
+    await Promise.all(this.clients.map((c) => c.shutdown()));
+  }
+}
+
 class RealVoice implements VoiceEngines {
   readonly mode = 'real' as const;
-  readonly client = new VoiceWorkerClient();
+  readonly client: VoiceWorkerPool;
+  constructor(workers: number) {
+    this.client = new VoiceWorkerPool(workers);
+  }
 
   async synthesize(i: SynthInput, signal: AbortSignal): Promise<SynthOutput> {
     checkAbort(signal);
@@ -314,9 +344,15 @@ class RealVoice implements VoiceEngines {
 
 const engines: Partial<Record<'real' | 'sim', VoiceEngines>> = {};
 
-/** Singleton per mode. */
-export function voiceEngines(mode: 'real' | 'sim'): VoiceEngines {
-  return (engines[mode] ??= mode === 'real' ? new RealVoice() : new SimVoice());
+/** Singleton per mode. The worker count (VOICE_WORKERS) sizes the real engine's thread pool when it is first made. */
+export function voiceEngines(mode: 'real' | 'sim', workers = 1): VoiceEngines {
+  return (engines[mode] ??= mode === 'real' ? new RealVoice(workers) : new SimVoice());
+}
+
+/** docs/29 §7 V13: voice-overs waiting for a local voice thread in this process (0 in sim mode or before first use). */
+export function localVoiceBacklog(): { waiting: number; workers: number } {
+  const real = engines.real as RealVoice | undefined;
+  return real ? { waiting: real.client.waiting, workers: real.client.clients.length } : { waiting: 0, workers: 0 };
 }
 
 /** Terminates the real engine's worker if one is running (app shutdown, scripts). Safe to call any time. */

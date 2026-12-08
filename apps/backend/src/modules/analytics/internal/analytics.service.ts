@@ -37,7 +37,7 @@ const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
 export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy {
   @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timer?: NodeJS.Timeout;
-  private running = false;
+  private running: Promise<unknown> | null = null;
   /** Read cache (60 s). Analytics only change when metrics are pulled, and every pull clears it. */
   private readonly cache = new Map<string, { at: number; value: Promise<unknown> }>();
   private cached<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -118,9 +118,23 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
    * Simulated posts: fill every missing finished day (publish day … yesterday). Real posts: take today's snapshot
    * (the platforms only report current totals). Idempotent; safe after downtime.
    */
-  async catchUp(workspaceId?: string) {
-    if (this.running) return { snapshots: 0 };
-    this.running = true;
+  async catchUp(workspaceId?: string): Promise<{ snapshots: number }> {
+    // One pull at a time in this process. A "Sync now" that arrives during the nightly catch-up waits for it and then
+    // runs (it used to return 0 at once and pull nothing); a second nightly tick during a run is simply skipped.
+    while (this.running) {
+      if (!workspaceId) return { snapshots: 0 };
+      await this.running.catch(() => undefined);
+    }
+    const run = this.catchUpOnce(workspaceId);
+    this.running = run;
+    try {
+      return await run;
+    } finally {
+      if (this.running === run) this.running = null;
+    }
+  }
+
+  private async catchUpOnce(workspaceId?: string): Promise<{ snapshots: number }> {
     let snapshots = 0;
     try {
       if (!workspaceId) await this.purgeUnauthorizedYouTube();
@@ -154,8 +168,6 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
       if (snapshots) for (const ws of new Set(posts.map((p) => p.workspaceId))) this.realtime.workspace(ws, { type: 'analytics.updated', payload: { day: yesterday, at: new Date().toISOString() } });
     } catch (e) {
       logger.warn({ err: (e as Error).message }, 'analytics catch-up failed');
-    } finally {
-      this.running = false;
     }
     return { snapshots };
   }
@@ -290,19 +302,33 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     const days: string[] = [];
     for (let d = from; d <= to; d = addDays(d, 1)) days.push(d);
     const platforms = [...new Set(posts.map((p) => p.platform as SocialPlatform))].sort();
-    const series = platforms.map((pl) => ({ platform: pl, points: days.map((day) => ({ day, views: cur.filter((g) => g.platform === pl && dayStr(g.day) === day).reduce((x, g) => x + num(g.v), 0) })) }));
-    const name = (id: string) => clients.find((x) => x.id === id)?.name ?? '';
-    const title = (id: string) => projects.find((x) => x.id === id)?.title ?? '';
+    // Indexed once: a month of a 10k-video workspace is ~1k projects × 30 days of groups (NFR-PERF-02).
+    const viewsByPlatformDay = new Map<string, number>();
+    const curByProject = new Map<string, G[]>();
+    for (const g of cur) {
+      const k = `${g.platform}|${dayStr(g.day)}`;
+      viewsByPlatformDay.set(k, (viewsByPlatformDay.get(k) ?? 0) + num(g.v));
+      const l = curByProject.get(g.project_id);
+      if (l) l.push(g); else curByProject.set(g.project_id, [g]);
+    }
+    const postsByProject = new Map<string, number>();
+    for (const p of posts) postsByProject.set(p.project_id, (postsByProject.get(p.project_id) ?? 0) + 1);
+    const series = platforms.map((pl) => ({ platform: pl, points: days.map((day) => ({ day, views: viewsByPlatformDay.get(`${pl}|${day}`) ?? 0 })) }));
+    const clientById = new Map(clients.map((x) => [x.id, x]));
+    const projectById = new Map(projects.map((x) => [x.id, x]));
+    const name = (id: string) => clientById.get(id)?.name ?? '';
+    const title = (id: string) => projectById.get(id)?.title ?? '';
+    const topPostById = new Map(topPosts.map((x) => [x.id, x]));
     const topOut = top.flatMap((t) => {
-      const p = topPosts.find((x) => x.id === t.post_id);
+      const p = topPostById.get(t.post_id);
       if (!p) return [];
       const tt: MetricTotals = { views: t.views, likes: t.likes, comments: t.comments, shares: t.shares, watchTimeS: t.watch_time_s };
       return [{ postId: p.id, projectId: p.projectId, projectTitle: title(p.projectId), clientName: name(p.clientId), platform: p.platform as SocialPlatform, title: p.title ?? p.caption.split('\n')[0]!.slice(0, 80), permalink: p.permalink, publishedAt: p.publishedAt!.toISOString(), totals: tt, engagementRate: round(er(tt)) }];
     });
     const campaigns = projectIds.map((pid) => {
-      const t = totals(cur.filter((g) => g.project_id === pid));
+      const t = totals(curByProject.get(pid) ?? []);
       const costUsd = round(cost.get(pid) ?? 0, 6);
-      return { projectId: pid, projectTitle: title(pid), clientName: name(projects.find((x) => x.id === pid)?.clientId ?? ''), posts: posts.filter((p) => p.project_id === pid).length, views: t.views, engagementRate: round(er(t)), costUsd, viewsPerUsd: costUsd > 0 ? round(t.views / costUsd, 2) : null };
+      return { projectId: pid, projectTitle: title(pid), clientName: name(projectById.get(pid)?.clientId ?? ''), posts: postsByProject.get(pid) ?? 0, views: t.views, engagementRate: round(er(t)), costUsd, viewsPerUsd: costUsd > 0 ? round(t.views / costUsd, 2) : null };
     }).sort((x, y) => y.views - x.views);
     const pending = posts.length - (cover[0]?.with_data ?? 0);
     const lastPulled = cover[0]?.last ? dayStr(cover[0].last) : null;

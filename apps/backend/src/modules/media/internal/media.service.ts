@@ -13,7 +13,7 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
-import { createReadStream, createWriteStream } from 'fs';
+import { createReadStream, createWriteStream, promises as fsp } from 'fs';
 import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import { config, s3ForcePathStyle } from '../../../platform/config';
@@ -166,6 +166,74 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       throw this.mapError(err, 'Media file');
     }
+  }
+
+  // ───────── scratch objects (docs/29 §7 V2): working files shared between processes, not media assets ─────────
+  // Kept under `scratch/`, never registered in media_assets, removed by their owner when done and swept by age.
+
+  private scratchKey(key: string): string {
+    if (!/^[\w./-]+$/.test(key) || key.includes('..')) throw new Error(`Bad scratch key ${key}`);
+    return `scratch/${key}`;
+  }
+
+  async putScratchFile(key: string, file: string, mime = 'application/octet-stream'): Promise<void> {
+    await this.ensureBucket();
+    const { size } = await fsp.stat(file);
+    try {
+      await this.s3.send(new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: this.scratchKey(key), Body: createReadStream(file), ContentType: mime, ContentLength: size }));
+    } catch (err) {
+      throw this.mapError(err, 'Scratch storage');
+    }
+  }
+
+  async putScratch(key: string, body: Buffer, mime = 'application/json'): Promise<void> {
+    await this.ensureBucket();
+    try {
+      await this.s3.send(new PutObjectCommand({ Bucket: config.S3_BUCKET, Key: this.scratchKey(key), Body: body, ContentType: mime, ContentLength: body.length }));
+    } catch (err) {
+      throw this.mapError(err, 'Scratch storage');
+    }
+  }
+
+  /** The object's bytes, or null when it does not exist. */
+  async getScratch(key: string): Promise<Buffer | null> {
+    await this.ensureBucket();
+    try {
+      const out = await this.s3.send(new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: this.scratchKey(key) }));
+      return out.Body ? Buffer.from(await out.Body.transformToByteArray()) : null;
+    } catch (err) {
+      if (isNotFound(err)) return null;
+      throw this.mapError(err, 'Scratch storage');
+    }
+  }
+
+  async getScratchToFile(key: string, file: string): Promise<void> {
+    await this.ensureBucket();
+    try {
+      const out = await this.s3.send(new GetObjectCommand({ Bucket: config.S3_BUCKET, Key: this.scratchKey(key) }));
+      if (!out.Body) throw Errors.notFound('Scratch file');
+      await pipeline(out.Body as Readable, createWriteStream(file));
+    } catch (err) {
+      throw this.mapError(err, 'Scratch file');
+    }
+  }
+
+  /** Deletes every scratch object under `prefix` (or, with `olderThan`, only those last written before it). */
+  async deleteScratch(prefix: string, olderThan?: Date): Promise<number> {
+    await this.ensureBucket();
+    const base = this.scratchKey(prefix);
+    let removed = 0;
+    let token: string | undefined;
+    do {
+      const page = await this.s3.send(new ListObjectsV2Command({ Bucket: config.S3_BUCKET, Prefix: base, ContinuationToken: token }));
+      const keys = (page.Contents ?? []).filter((o) => o.Key && (!olderThan || (o.LastModified && o.LastModified < olderThan))).map((o) => ({ Key: o.Key! }));
+      if (keys.length) {
+        await this.s3.send(new DeleteObjectsCommand({ Bucket: config.S3_BUCKET, Delete: { Objects: keys, Quiet: true } }));
+        removed += keys.length;
+      }
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+    return removed;
   }
 
   /** Registers the media_assets row for an object already in storage (the tail of put / putFile). */

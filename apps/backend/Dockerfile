@@ -21,6 +21,11 @@ COPY packages/shared packages/shared
 COPY apps/backend apps/backend
 RUN pnpm --filter @cf/shared build \
  && cd apps/backend && node scripts/prisma.mjs generate && pnpm build
+# docs/29 §7 V13: bake the voice models (~400 MB) into the image, so a new worker speaks its first voice-over at once.
+# The models volume at /data/hf starts as a copy of this. --build-arg BAKE_VOICE_MODELS=false skips it (offline builds).
+ARG BAKE_VOICE_MODELS=true
+RUN mkdir -p /data/hf \
+ && if [ "$BAKE_VOICE_MODELS" = "true" ]; then cd apps/backend && HF_CACHE_DIR=/data/hf node dist/voice-warm.js; fi
 
 FROM base AS run
 ENV NODE_ENV=production \
@@ -30,6 +35,7 @@ ENV NODE_ENV=production \
     HF_CACHE_DIR=/data/hf \
     RENDER_WORK_DIR=/data/render
 COPY --from=build --chown=pwuser:pwuser /app /app
+COPY --from=build --chown=pwuser:pwuser /data/hf /data/hf
 RUN mkdir -p /data/hf /data/render && chown -R pwuser:pwuser /data
 USER pwuser
 WORKDIR /app/apps/backend

@@ -12,7 +12,8 @@ import { AiGateway, GateRequired, RegenerateScenes, stockQuery, type CallScope, 
 import { logger } from '../../../platform/logger';
 import { ApprovalService } from '../../approval/public';
 import { MediaService } from '../../media/public';
-import { contrast, RenderService, type Palette, type WordTiming } from '../../render/public';
+import { contrast, RenderService, SEGMENT_FRAMES, type Palette, type WordTiming } from '../../render/public';
+import { MotionFarm } from './motion-farm';
 import { captionStyleFor, clipMotion, lookRef, motionLook, musicFor, styleSuffix, StyleLookService, StyleScoreService, type ActiveLook } from '../../style/public';
 import { buildPreset } from './presets';
 import { applyTokens, MotionTemplateService, type ResolvedTemplate } from './templates.service';
@@ -72,6 +73,7 @@ export class ProductionProcessor {
     private readonly looks: StyleLookService,
     private readonly scores: StyleScoreService,
     private readonly templates: MotionTemplateService,
+    private readonly farm: MotionFarm,
   ) {}
 
   handles(node: string) {
@@ -441,10 +443,13 @@ export class ProductionProcessor {
       throw BadOutputError(`Scene ${c.scene.sceneNo}: the Motion HTML failed the contract checks twice (${attempt.check.problems.join('; ').slice(0, 300)}).`);
     }
 
-    const out = await this.render.renderMotion(attempt.html, { width, height, fps, durationS: c.scene.durationMs / 1000, checkpointKey: `motion-${c.sourceKey.replace(/[^\w.-]/g, '_')}` }, signal);
+    const out = await this.farm.renderScene(attempt.html, htmlAsset?.id ?? null, { width, height, fps, durationS: c.scene.durationMs / 1000, checkpointKey: `motion-${c.sourceKey.replace(/[^\w.-]/g, '_')}` }, signal);
     const clip = await this.media.put({ ...meta, kind: 'clip', body: out.mp4, mime: 'video/mp4', durationMs: c.scene.durationMs, providerId: 'chromium-render', idempotencyKey: `${c.sourceKey}:clip` });
     const thumb = await this.putThumb(meta, out.mp4, `${c.sourceKey}:thumb`, Math.round(c.scene.durationMs / 2));
-    const renderNote = out.resumedFromSegment > 0 ? [`Motion render, scene ${c.scene.sceneNo}: resumed from checkpoint segment ${out.resumedFromSegment}`] : [];
+    const renderNote = [
+      ...(out.resumedFromSegment > 0 ? [`Motion render, scene ${c.scene.sceneNo}: resumed from checkpoint segment ${out.resumedFromSegment}`] : []),
+      ...(out.renderedHere !== undefined && out.renderedHere < Math.ceil(out.frames / SEGMENT_FRAMES) ? [`Motion render, scene ${c.scene.sceneNo}: ${Math.ceil(out.frames / SEGMENT_FRAMES) - out.renderedHere} segment(s) rendered by other render workers`] : []),
+    ];
     calls.push({ ...FREE, providerId: 'chromium-render', model: 'frame-capture', units: { frames: out.frames }, latencyMs: 0, notes: renderNote });
     return this.result(
       { sceneNo: c.scene.sceneNo, mode: 'motion', clipAssetId: clip.id, thumbAssetId: thumb.id, motionVersionId: motionId, motionStatus: status, motionPreset: attempt.preset, motionTemplate: c.template ? { key: c.template.key, version: c.template.version } : null, frames: out.frames, providerId: attempt.writer, stylePack: lookRef(c.look) },

@@ -10,12 +10,13 @@ import { metrics } from '../../../platform/metrics';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
 import { LIVE_ADAPTERS } from './adapters';
+import { COMFY_WORKFLOWS, ComfyClient, type ComfyWorkflow } from './comfyui';
 import { BudgetService } from './budget.service';
 import { BASE_SECONDS, simulatedOutput, USAGE } from './content';
-import { fit, rank } from './capabilities';
+import { deferBusyLocalVoice, fit, rank } from './capabilities';
 import { BreakerService, costOf, KeysService, OverridesService, QuotaService, round6, RoutesService, SimulationService, type BreakerState, type KeyState } from './state.services';
 import { GateRequired, markExhausted, type CallRequest, type CallResult, type CallScope, type NodeRequest, type NodeResult } from './types';
-import { voiceEngines } from './engines/voice';
+import { localVoiceBacklog, voiceEngines } from './engines/voice';
 import { RenderService } from '../../render/public';
 
 function sleep(ms: number, signal: AbortSignal) {
@@ -78,13 +79,20 @@ export class AiGatewayService {
 
   /** Local providers backed by a real engine in this process (the voice worker), only when it runs for real. */
   private hasLocalEngine(id: string): boolean {
-    return (id === 'kokoro' || id === 'whisper-cpp') && config.LOCAL_VOICE === 'real';
+    return ((id === 'kokoro' || id === 'whisper-cpp') && config.LOCAL_VOICE === 'real') || this.comfyFor(id) !== null;
+  }
+
+  private comfy: ComfyClient | null = null;
+  /** docs/29 §7 V5: the ComfyUI template for a provider, when COMFYUI_URL points at a server. */
+  private comfyFor(id: string): ComfyWorkflow | null {
+    return config.COMFYUI_URL ? COMFY_WORKFLOWS[id] ?? null : null;
   }
 
   private async availability(ws: string, def: ProviderDef, key?: KeyState, fault?: SimFault): Promise<Availability> {
     fault ??= await this.sim.fault(ws, def.id);
     if (def.tier === 'local') {
-      if (def.needsGpu && !localGpu) return { ok: false, status: 'unavailable', reason: 'needs an NVIDIA GPU (none on this machine)', incident: false };
+      // A ComfyUI server brings its own GPU (it may be another machine), so this one needs none.
+      if (def.needsGpu && !localGpu && !this.comfyFor(def.id)) return { ok: false, status: 'unavailable', reason: 'needs an NVIDIA GPU (none on this machine)', incident: false };
       // docs/29 B9: live mode never answers with simulated output. A local provider needs a real engine on this
       // machine (Kokoro and Whisper today); Ollama/ComfyUI have none yet and would fall into the simulator.
       if (!aiSimulation && !this.hasLocalEngine(def.id)) return { ok: false, status: 'not_configured', reason: 'local engine not built yet', incident: false };
@@ -144,7 +152,9 @@ export class AiGatewayService {
       ? [scope.prefer, ...route.order.filter((id) => id !== scope.prefer)]
       : route.order;
     // docs/29 §5.3: providers that can use more of the request (e.g. a character reference) go first.
-    const order = rank(routed, (id) => { const d = providerDef(id); const f = d ? fit(d, request) : null; return f?.ok ? f.score : 0; });
+    const ranked = rank(routed, (id) => { const d = providerDef(id); const f = d ? fit(d, request) : null; return f?.ok ? f.score : 0; });
+    const deferred = deferBusyLocalVoice(ranked, capability, (id) => providerDef(id)?.tier === 'local', localVoiceBacklog(), config.VOICE_BACKLOG_MAX);
+    const order = deferred.order;
     let fitNote: string | null = null;
 
     for (const id of order) {
@@ -190,7 +200,7 @@ export class AiGatewayService {
         if (costUsd > 0) metrics.aiCostUsd.inc({ provider: id }, costUsd);
         return {
           data: data as T, capability, providerId: id, model: def.model, costUsd, latencyMs, units, holdId, simulated,
-          notes: [...(incidents.length ? [`${stepLabel}: used backup provider ${def.label} (${incidents.join('; ')})`] : []), ...(fitNote ? [`${stepLabel}: ${fitNote}`] : [])],
+          notes: [...(incidents.length ? [`${stepLabel}: used backup provider ${def.label} (${incidents.join('; ')})`] : []), ...(fitNote ? [`${stepLabel}: ${fitNote}`] : []), ...(deferred.note && def.tier !== 'local' ? [`${stepLabel}: ${deferred.note}`] : [])],
         };
       } catch (e) {
         if (holdId) await this.budget.release(holdId).catch((err) => logger.warn({ err: (err as Error).message }, 'hold release failed; the reconciler will retry'));
@@ -258,6 +268,12 @@ export class AiGatewayService {
       // Live mode must never answer with simulated output; the router moves on to the next provider.
       throw PermanentError(`${def.label} has no live adapter for ${request.kind} requests.`);
     }
+    const comfyWorkflow = request.kind === 'image' ? this.comfyFor(def.id) : null;
+    if (comfyWorkflow && request.kind === 'image') {
+      this.comfy ??= new ComfyClient(config.COMFYUI_URL!);
+      const r = await this.comfy.image(comfyWorkflow, { prompt: request.prompt, width: request.width, height: request.height, seed: `${def.id}|${request.seed}`, ...(request.reference ? { reference: request.reference } : {}) }, signal);
+      return { data: r.data, units: r.units, simulated: false };
+    }
     if (!aiSimulation && def.tier === 'local' && !this.hasLocalEngine(def.id)) throw PermanentError(`${def.label} has no local engine yet (docs/29 B9).`);
     const fault = await this.sim.fault(ws, def.id);
     const pace = (fault === 'slow' ? 6 : 1) * config.FAKE_SPEED * def.speed * 1000;
@@ -273,7 +289,7 @@ export class AiGatewayService {
         // Kokoro is local and free: the real engine runs here even in simulation mode (LOCAL_VOICE=real). A simulated
         // CLOUD voice (Gemini TTS, ElevenLabs…) is spoken by the same local engine too, so a simulated video has a real,
         // audible voice-over (like simulated images are real pixels). The track stays marked simulated.
-        const engine = voiceEngines(config.LOCAL_VOICE as 'real' | 'sim');
+        const engine = voiceEngines(config.LOCAL_VOICE as 'real' | 'sim', config.VOICE_WORKERS);
         if (engine.mode === 'sim') await sleep(Math.round(BASE_SECONDS.voice * pace), signal);
         if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
         const out = await engine.synthesize({ text: request.text, voice: request.voice, speed: request.speed, language: request.language }, signal);
@@ -283,7 +299,7 @@ export class AiGatewayService {
       case 'transcribe': {
         // Same for caption timings: a simulated cloud transcriber (Groq Whisper) aligns with the local Whisper, so captions
         // stay in sync with the real voice above.
-        const engine = voiceEngines(config.LOCAL_VOICE as 'real' | 'sim');
+        const engine = voiceEngines(config.LOCAL_VOICE as 'real' | 'sim', config.VOICE_WORKERS);
         if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
         const out = await engine.align({ wav: request.wav, text: request.text, language: request.language }, signal);
         return { data: out, units: { minutes: request.durationMs / 60_000 }, simulated: def.tier !== 'local' || engine.mode === 'sim' };
@@ -331,6 +347,15 @@ export class AiGatewayService {
     const t0 = Date.now();
     await sleep(Math.round(BASE_SECONDS[req.node] * 1000 * config.FAKE_SPEED), signal);
     return { data: simulatedOutput(req, 'internal'), providerId: 'internal', model: `internal-${req.node}`, costUsd: 0, latencyMs: Date.now() - t0, units: { calls: 1 }, holdId: null, notes: [], simulated: true };
+  }
+
+  /**
+   * TC-AI-03: the worker gates a step or task at no_provider when its retries ran out with every allowed provider
+   * failing. That waits for a person just like "no provider available", so it alerts the same way (same dedupe key:
+   * one alert per step, task and hour, whichever path got there first).
+   */
+  async noProviderAlert(ws: string, ids: { runId: string; stepId: string; taskId: string | null; projectId?: string }, message: string) {
+    await this.alert(ws, 'ai.no_provider', `Waiting for an AI provider: ${message}`.slice(0, 1000), `noprov:${ids.stepId}:${ids.taskId ?? '-'}:${Math.floor(Date.now() / 3_600_000)}`, { runId: ids.runId, stepId: ids.stepId });
   }
 
   private async alert(ws: string, kind: string, message: string, dedupeKey: string, payload: Record<string, unknown>) {

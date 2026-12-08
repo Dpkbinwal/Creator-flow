@@ -11,6 +11,7 @@ import { metrics } from '../../../platform/metrics';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
 import { bullRedis, channel, QueueService, type QueueName } from '../../../platform/queues';
+import { LaneJobs } from '../../../platform/lane-jobs';
 import { AiBudget, AiGateway, GateRequired, isProvidersExhausted, RegenerateScenes } from '../../ai-gateway/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
 import { EngineService } from './engine.service';
@@ -56,6 +57,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
   private sub?: Redis;
   private readonly inflight = new Map<string, Set<AbortController>>();
   private busy = { relay: false, reconcile: false };
+  private readonly laneJobAborts = new Set<() => void>();
 
   constructor(
     private readonly engine: EngineService,
@@ -94,6 +96,14 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     ];
     for (const l of lanes.filter((x) => servesQueue(x.queue))) {
       const timed = async (job: Job<Envelope>, token?: string) => {
+        // docs/29 §7 V2: a registered lane job (e.g. a Motion render helper) is not a step envelope.
+        const extra = LaneJobs.get(l.queue, job.name);
+        if (extra) {
+          const ctl = new AbortController();
+          const stop = () => ctl.abort(TransientError('Worker shutting down'));
+          this.laneJobAborts.add(stop);
+          try { return await extra(job.data, ctl.signal); } finally { this.laneJobAborts.delete(stop); }
+        }
         const t0 = performance.now();
         let outcome = 'ok';
         try { return await l.run(job, token); } catch (e) { outcome = 'error'; throw e; } finally {
@@ -121,6 +131,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
 
   async onModuleDestroy() {
     this.timers.forEach(clearInterval);
+    for (const stop of this.laneJobAborts) stop();
     await Promise.all(this.workers.map((w) => w.close().catch(() => {})));
     this.connections.forEach((c) => c.disconnect());
     this.sub?.disconnect();
@@ -199,7 +210,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     } catch (e) {
       if (e instanceof GateRequired && !w.stopped()) { await this.engine.gateStep(step, job.id!, e.reason, e.message, e.result); return { gated: e.reason }; }
       if (e instanceof RegenerateScenes && !w.stopped()) { await this.engine.regenerateScenes(step, job.id!, e.scenes, e.message, e.result); return { regenerating: e.scenes }; }
-      await this.onFailure('step', job, e, w, (err, final) => (final && isProvidersExhausted(e) ? this.engine.gateStep(step, job.id!, 'no_provider', err.message) : this.engine.failStep(step, job.id!, err, final)));
+      await this.onFailure('step', job, e, w, (err, final) => (final && isProvidersExhausted(e) ? this.gateNoProvider(job, err.message, () => this.engine.gateStep(step, job.id!, 'no_provider', err.message)) : this.engine.failStep(step, job.id!, err, final)));
       return { failed: true };
     } finally {
       w.done();
@@ -270,11 +281,19 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
       return { done: true };
     } catch (e) {
       if (e instanceof GateRequired && !w.stopped()) { await this.engine.gateTask(task, job.id!, e.reason, e.message); return { gated: e.reason }; }
-      await this.onFailure('task', job, e, w, (err, final) => (final && isProvidersExhausted(e) ? this.engine.gateTask(task, job.id!, 'no_provider', err.message) : this.engine.failTask(task, job.id!, err, final)));
+      await this.onFailure('task', job, e, w, (err, final) => (final && isProvidersExhausted(e) ? this.gateNoProvider(job, err.message, () => this.engine.gateTask(task, job.id!, 'no_provider', err.message)) : this.engine.failTask(task, job.id!, err, final)));
       return { failed: true };
     } finally {
       w.done();
     }
+  }
+
+  /** Gates at no_provider and alerts like the gateway does when nothing is available (TC-AI-03). */
+  private async gateNoProvider<T>(job: Job<Envelope>, message: string, gate: () => Promise<T>): Promise<T> {
+    const r = await gate();
+    const { workspaceId, runId, stepId, taskId } = job.data;
+    await this.gateway.noProviderAlert(workspaceId, { runId, stepId, taskId }, message).catch(() => undefined);
+    return r;
   }
 
   private async context(runId: string) {

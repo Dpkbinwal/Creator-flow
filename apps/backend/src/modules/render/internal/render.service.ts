@@ -15,7 +15,7 @@ import { assemble as assembleVideo, assembleFiles as assembleVideoFiles, type As
 import { BrowserPool, LoadTimeout } from './browser';
 import { captionsAss as buildCaptions, type CaptionsInput } from './captions';
 import { encodeWithFallback, ffmpeg, isJpeg, isPng, probeFile } from './ffmpeg';
-import { renderMotion as renderMotionFrames, validateMotion as validateMotionPage } from './motion';
+import { renderMotion as renderMotionFrames, renderMotionShared as renderMotionSharedFrames, validateMotion as validateMotionPage, type SegmentStoreFor } from './motion';
 import { cinematicFilter, frameCount, kenBurnsFilter } from './motion-still';
 import { measureReference, type ReferenceResult } from './reference';
 import { stillImageHtml } from './still-image';
@@ -136,6 +136,38 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
           { width: opts.width, height: opts.height, fps: opts.fps, durationS: opts.durationS, dir, pages: this.opts.motionPages, frameHashes: !!opts.frameHashes },
           scope,
         ),
+    );
+  }
+
+  /**
+   * docs/29 §7 V2: the same render with its checkpoints in a shared store (object storage + claim leases), so render
+   * helpers on other machines add segments and a retry anywhere resumes. `join: false` = a helper: it renders what is
+   * free and returns. Each call works in its own temp dir (nothing local needs to survive: the store holds the work).
+   */
+  async renderMotionShared(
+    html: string,
+    opts: { width: number; height: number; fps: number; durationS: number; store: SegmentStoreFor; join: boolean; frameHashes?: boolean },
+    signal: AbortSignal,
+  ) {
+    assertDims(opts.width, opts.height, opts.fps);
+    if (!(opts.durationS > 0 && opts.durationS <= 600)) throw PermanentError(`durationS must be in (0, 600] (got ${opts.durationS})`);
+    return this.heavy(
+      signal,
+      this.opts.renderTimeoutMs,
+      () => TransientError(`Motion render exceeded ${Math.round(this.opts.renderTimeoutMs / 1000)} s (stored segments are kept; a retry resumes)`),
+      async (scope) => {
+        const tmp = await makeTempDir(this.opts.workDir);
+        try {
+          return await renderMotionSharedFrames(
+            this.pool,
+            html,
+            { width: opts.width, height: opts.height, fps: opts.fps, durationS: opts.durationS, dir: tmp.dir, pages: this.opts.motionPages, frameHashes: !!opts.frameHashes, store: opts.store, join: opts.join },
+            scope,
+          );
+        } finally {
+          await tmp.cleanup();
+        }
+      },
     );
   }
 

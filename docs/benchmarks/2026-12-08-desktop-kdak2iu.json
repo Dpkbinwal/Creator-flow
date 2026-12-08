@@ -1,0 +1,329 @@
+{
+  "generatedAt": "2026-12-08T08:08:21.023Z",
+  "args": {
+    "modes": [
+      "cheap",
+      "motion",
+      "premium"
+    ],
+    "runs": 2,
+    "seconds": 60,
+    "voice": "sim"
+  },
+  "machine": {
+    "host": "DESKTOP-KDAK2IU",
+    "os": "Windows_NT 10.0.26300 (x64)",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz",
+    "cores": 8,
+    "memory": "32487 MB",
+    "node": "v24.13.0",
+    "ffmpeg": "ffmpeg version 6.1.1-essentials_build-www.gyan.dev",
+    "renderSize": "1080×1920 @ 30 fps",
+    "renderConcurrency": "2",
+    "voice": "simulated (instant)"
+  },
+  "peakMemory": {
+    "processRss": 464171008,
+    "systemAboveIdle": 3572912128
+  },
+  "perMode": [
+    {
+      "mode": "cheap",
+      "completed": 2,
+      "attempted": 2,
+      "wall": {
+        "p50": 173236,
+        "p95": 175172
+      },
+      "per60s": {
+        "p50": 170956.57894736843,
+        "p95": 183746.85314685313
+      },
+      "steps": {
+        "script": {
+          "p50": 81,
+          "p95": 154
+        },
+        "story": {
+          "p50": 78,
+          "p95": 163
+        },
+        "voice": {
+          "p50": 288,
+          "p95": 337
+        },
+        "image": {
+          "p50": 14534,
+          "p95": 14868
+        },
+        "video": {
+          "p50": 114210,
+          "p95": 118578
+        },
+        "edit": {
+          "p50": 29417,
+          "p95": 31739
+        },
+        "qc": {
+          "p50": 6361,
+          "p95": 6528
+        }
+      },
+      "motionFpsPerCore": null,
+      "encodeFpsPerCore": 7.24,
+      "costPerMinute": 0,
+      "deterministic": true
+    },
+    {
+      "mode": "motion",
+      "completed": 2,
+      "attempted": 2,
+      "wall": {
+        "p50": 136650,
+        "p95": 144746
+      },
+      "per60s": {
+        "p50": 143339.16083916085,
+        "p95": 151831.46853146853
+      },
+      "steps": {
+        "script": {
+          "p50": 86,
+          "p95": 152
+        },
+        "story": {
+          "p50": 86,
+          "p95": 125
+        },
+        "voice": {
+          "p50": 172,
+          "p95": 560
+        },
+        "image": {
+          "p50": 1240,
+          "p95": 1296
+        },
+        "video": {
+          "p50": 93713,
+          "p95": 100849
+        },
+        "edit": {
+          "p50": 29566,
+          "p95": 30990
+        },
+        "qc": {
+          "p50": 5624,
+          "p95": 6045
+        }
+      },
+      "motionFpsPerCore": 2.21,
+      "encodeFpsPerCore": 7.09,
+      "costPerMinute": 0.0158,
+      "deterministic": true
+    },
+    {
+      "mode": "premium",
+      "completed": 2,
+      "attempted": 2,
+      "wall": {
+        "p50": 359165,
+        "p95": 412679
+      },
+      "per60s": {
+        "p50": 369005.1369863014,
+        "p95": 409946.02649006626
+      },
+      "steps": {
+        "script": {
+          "p50": 85,
+          "p95": 127
+        },
+        "story": {
+          "p50": 74,
+          "p95": 115
+        },
+        "voice": {
+          "p50": 283,
+          "p95": 297
+        },
+        "image": {
+          "p50": 15512,
+          "p95": 18682
+        },
+        "video": {
+          "p50": 256213,
+          "p95": 295439
+        },
+        "edit": {
+          "p50": 65671,
+          "p95": 81333
+        },
+        "qc": {
+          "p50": 11572,
+          "p95": 14306
+        }
+      },
+      "motionFpsPerCore": null,
+      "encodeFpsPerCore": 3.06,
+      "costPerMinute": 3,
+      "deterministic": true
+    }
+  ],
+  "samples": [
+    {
+      "mode": "cheap",
+      "runId": "01a2549a-79c2-77d2-b12a-63e517bb4b5d",
+      "status": "completed",
+      "wallMs": 173236,
+      "videoMs": 60800,
+      "costUsd": 0,
+      "steps": {
+        "edit": 31739,
+        "image": 14534,
+        "qc": 6528,
+        "script": 154,
+        "start": 71,
+        "story": 163,
+        "video": 114210,
+        "voice": 337
+      },
+      "frames": {
+        "motion": 0,
+        "final": 1824
+      },
+      "sha256": "e540104ae604bdcfcbe7a7a7a08f7cc82246e3d8d4685cbc7fcbf295e379c043"
+    },
+    {
+      "mode": "cheap",
+      "runId": "01a2549d-1e73-7b81-96d9-8b150b3d29e4",
+      "status": "completed",
+      "wallMs": 175172,
+      "videoMs": 57200,
+      "costUsd": 0,
+      "steps": {
+        "start": 31,
+        "script": 81,
+        "story": 78,
+        "voice": 288,
+        "image": 14868,
+        "video": 118578,
+        "edit": 29417,
+        "qc": 6361
+      },
+      "frames": {
+        "motion": 0,
+        "final": 1716
+      },
+      "sha256": "0440346e6844a58377e5be67cfbd31d31582793c8b1cdaa68fa1d77959c9fccd"
+    },
+    {
+      "mode": "motion",
+      "runId": "01a254a0-5631-7201-bd55-d8ded3494c12",
+      "status": "completed",
+      "wallMs": 136650,
+      "videoMs": 57200,
+      "costUsd": 0.015036,
+      "steps": {
+        "video": 93713,
+        "edit": 29566,
+        "qc": 5624,
+        "start": 35,
+        "script": 86,
+        "story": 125,
+        "voice": 172,
+        "image": 1296
+      },
+      "frames": {
+        "motion": 1716,
+        "final": 1716
+      },
+      "sha256": "14c06568c6b75f1fbebfc3698f5b713eff0d3e1481faab100704009c4bcdc6fa"
+    },
+    {
+      "mode": "motion",
+      "runId": "01a254a2-6c04-7541-922d-235e789a7bb1",
+      "status": "completed",
+      "wallMs": 144746,
+      "videoMs": 57200,
+      "costUsd": 0.015154,
+      "steps": {
+        "script": 152,
+        "voice": 560,
+        "image": 1240,
+        "video": 100849,
+        "qc": 6045,
+        "start": 43,
+        "story": 86,
+        "edit": 30990
+      },
+      "frames": {
+        "motion": 1716,
+        "final": 1716
+      },
+      "sha256": "fba4873dd27805b80e182931646045b9a0a5ab62811d46ca8df1b0fcd58589af"
+    },
+    {
+      "mode": "premium",
+      "runId": "01a254a5-31e3-75a2-bff1-d75209c1f283",
+      "status": "completed",
+      "wallMs": 359165,
+      "videoMs": 58400,
+      "costUsd": 2.92,
+      "steps": {
+        "start": 26,
+        "script": 127,
+        "story": 115,
+        "voice": 297,
+        "image": 18682,
+        "video": 256213,
+        "edit": 65671,
+        "qc": 11572
+      },
+      "frames": {
+        "motion": 0,
+        "final": 1752
+      },
+      "sha256": "e9b2d10f6e70070c33e0cc483b3c6ca66660e16abcaf9072400d03bc45105852"
+    },
+    {
+      "mode": "premium",
+      "runId": "01a254aa-acf2-7913-8f21-6c732672f318",
+      "status": "completed",
+      "wallMs": 412679,
+      "videoMs": 60400,
+      "costUsd": 3.02,
+      "steps": {
+        "image": 15512,
+        "video": 295439,
+        "edit": 81333,
+        "qc": 14306,
+        "start": 35,
+        "script": 85,
+        "story": 74,
+        "voice": 283
+      },
+      "frames": {
+        "motion": 0,
+        "final": 1812
+      },
+      "sha256": "9df52f965ae9caa017711619d6d2adc73b6a077794cd77a9cd3251dddce2be55"
+    }
+  ],
+  "determinism": {
+    "cheap": {
+      "same": true,
+      "first": "0440346e6844a58377e5be67cfbd31d31582793c8b1cdaa68fa1d77959c9fccd",
+      "second": "0440346e6844a58377e5be67cfbd31d31582793c8b1cdaa68fa1d77959c9fccd"
+    },
+    "motion": {
+      "same": true,
+      "first": "fba4873dd27805b80e182931646045b9a0a5ab62811d46ca8df1b0fcd58589af",
+      "second": "fba4873dd27805b80e182931646045b9a0a5ab62811d46ca8df1b0fcd58589af"
+    },
+    "premium": {
+      "same": true,
+      "first": "9df52f965ae9caa017711619d6d2adc73b6a077794cd77a9cd3251dddce2be55",
+      "second": "9df52f965ae9caa017711619d6d2adc73b6a077794cd77a9cd3251dddce2be55"
+    }
+  }
+}

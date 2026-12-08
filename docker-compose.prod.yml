@@ -104,6 +104,8 @@ services:
   # scripts, approvals or publishing. When it runs, set WORKER_QUEUES=orchestration,ai-cloud,system,interactive in
   # .env.production so the main backend stops taking render jobs. It has its own temp volume and sweeps it itself.
   # On another machine: run this service there with DATABASE_URL / REDIS_URL / S3_ENDPOINT pointing at this host.
+  # docs/29 §7 V2: also set MOTION_SEGMENT_JOBS=true in .env.production, so long Motion scenes are split into segments
+  # that render workers (this one, and any copies of it) take from the queue; checkpoints then live in the bucket.
   render-worker:
     <<: *restart
     profiles: [split-render]
