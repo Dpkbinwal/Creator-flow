@@ -21,6 +21,6 @@ import { OrchestrationWorker } from './internal/worker.service';
   imports: [EntitlementsModule, AuditModule, AuthModule, AiGatewayModule, ContentModule, ProductionModule, ApprovalModule, PublishingModule, AnalyticsModule],
   controllers: [RunsController, ScheduleController],
   providers: [EngineService, RunsService, OrchestrationWorker, RealtimeGateway, ScheduleService, StepHandlerRegistry],
-  exports: [ScheduleService],
+  exports: [ScheduleService, RunsService],
 })
 export class OrchestrationModule {}

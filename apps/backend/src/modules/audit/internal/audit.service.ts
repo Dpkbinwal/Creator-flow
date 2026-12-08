@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../platform/platform.module';
+import { currentVia } from '../../../platform/request-context';
 
 export interface AuditEvent {
   workspaceId: string | null;
@@ -12,6 +13,8 @@ export interface AuditEvent {
   before?: unknown;
   after?: unknown;
   ip?: string | null;
+  /** How it was done (docs/29 §5.1). Defaults to the current request's key or app, if any. */
+  via?: string | null;
 }
 
 const json = (v: unknown) => (v === undefined || v === null ? Prisma.DbNull : (JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue));
@@ -33,6 +36,7 @@ export class AuditService {
         before: json(e.before),
         after: json(e.after),
         ip: e.ip ?? null,
+        via: e.via !== undefined ? e.via : currentVia(),
       },
     });
   }

@@ -108,13 +108,31 @@ export class OpsService {
     });
     const page = rows.slice(0, q.limit);
     const users = await this.prisma.user.findMany({ where: { id: { in: page.map((r) => r.actorId).filter((x): x is string => !!x && /^[0-9a-f-]{36}$/.test(x)) } }, select: { id: true, name: true } });
+    const vias = await this.viaNames(page.map((r) => r.via));
     return {
-      items: page.map((r) => ({ id: r.id, at: r.at.toISOString(), actorKind: r.actorKind, actorName: this.actorName(r, users), action: r.action, targetType: r.targetType, targetId: r.targetId, ip: r.ip, before: r.before, after: r.after })),
+      items: page.map((r) => ({ id: r.id, at: r.at.toISOString(), actorKind: r.actorKind, actorName: this.actorName(r, users), via: r.via ? (vias.get(r.via) ?? null) : null, action: r.action, targetType: r.targetType, targetId: r.targetId, ip: r.ip, before: r.before, after: r.after })),
       nextCursor: rows.length > q.limit ? page.at(-1)!.id : null,
     };
   }
 
   /** Platform staff are labelled as such in a customer's log (support view, plan changes by CreatorFlow). */
+  /** docs/29 §5.1: names for "done through" (an API key's name, or the connected app's name). */
+  private async viaNames(vias: (string | null)[]): Promise<Map<string, { kind: 'api_key' | 'oauth'; name: string }>> {
+    const ids = (kind: string) => [...new Set(vias.filter((v): v is string => !!v?.startsWith(`${kind}:`)).map((v) => v.slice(kind.length + 1)))].filter((x) => /^[0-9a-f-]{36}$/.test(x));
+    const [keys, grants] = await Promise.all([
+      this.prisma.apiKey.findMany({ where: { id: { in: ids('api_key') } }, select: { id: true, name: true } }),
+      this.prisma.oAuthGrant.findMany({ where: { id: { in: ids('oauth') } }, select: { id: true, client: { select: { name: true } } } }),
+    ]);
+    const out = new Map<string, { kind: 'api_key' | 'oauth'; name: string }>();
+    for (const v of vias) {
+      if (!v || out.has(v)) continue;
+      const [kind, id] = [v.slice(0, v.indexOf(':')), v.slice(v.indexOf(':') + 1)];
+      if (kind === 'api_key') out.set(v, { kind, name: keys.find((k) => k.id === id)?.name ?? 'a deleted API key' });
+      else if (kind === 'oauth') out.set(v, { kind, name: grants.find((g) => g.id === id)?.client.name ?? 'a disconnected app' });
+    }
+    return out;
+  }
+
   private actorName(r: { actorKind: string; actorId: string | null }, users: { id: string; name: string }[]): string | null {
     const name = users.find((u) => u.id === r.actorId)?.name;
     if (r.actorKind === 'platform') return `${name ?? 'Staff'} (CreatorFlow support)`;
@@ -124,6 +142,6 @@ export class OpsService {
   async auditCsv(a: AuthContext, q: { action?: string; actorKind?: string; from?: string; to?: string }) {
     const rows = await this.prisma.auditLog.findMany({ where: this.auditWhere(a, q), orderBy: { at: 'desc' }, take: 10_000 });
     const cell = (v: unknown) => { const s = v === null || v === undefined ? '' : typeof v === 'string' ? v : JSON.stringify(v); return /[",\n]/.test(s) || /^[=+\-@]/.test(s) ? `"${s.replace(/"/g, '""').replace(/^([=+\-@])/, "'$1")}"` : s; };
-    return ['at,actor_kind,actor_id,action,target_type,target_id,ip,before,after', ...rows.map((r) => [r.at.toISOString(), r.actorKind, r.actorId, r.action, r.targetType, r.targetId, r.ip, r.before, r.after].map(cell).join(','))].join('\n') + '\n';
+    return ['at,actor_kind,actor_id,action,target_type,target_id,ip,before,after,via', ...rows.map((r) => [r.at.toISOString(), r.actorKind, r.actorId, r.action, r.targetType, r.targetId, r.ip, r.before, r.after, r.via].map(cell).join(','))].join('\n') + '\n';
   }
 }

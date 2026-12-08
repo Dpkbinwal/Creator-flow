@@ -515,6 +515,8 @@ model AuditLog {
   before      Json?
   after       Json?
   ip          String?
+  /// docs/29 §5.1: null = the web app; api_key:<id> or oauth:<grantId> when done through a key or connected app.
+  via         String?
   at          DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([workspaceId, at])

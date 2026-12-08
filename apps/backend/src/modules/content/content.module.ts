@@ -15,6 +15,6 @@ import { ContentProcessor } from './internal/processor.service';
   imports: [AuditModule, AiGatewayModule, MediaModule, RenderModule, StyleModule, LearningModule, IntelModule],
   controllers: [ContentController],
   providers: [ContentProcessor, ContentService],
-  exports: [ContentProcessor],
+  exports: [ContentProcessor, ContentService],
 })
 export class ContentModule {}

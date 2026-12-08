@@ -174,6 +174,8 @@ export interface ChannelModes { email: 'smtp' | 'simulated' | 'off'; telegram: '
 export interface AuditEntry {
   id: string; at: string; actorKind: 'user' | 'system' | 'anonymous' | 'client' | 'platform'; actorName: string | null; action: string;
   targetType: string | null; targetId: string | null; ip: string | null; before: unknown; after: unknown;
+  /** docs/29 §5.1: done through an API key or a connected app (null = in the web app). */
+  via?: { kind: 'api_key' | 'oauth'; name: string } | null;
 }
 
 // ---------- billing (Phase 9) ----------

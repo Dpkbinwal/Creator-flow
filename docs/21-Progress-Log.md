@@ -170,6 +170,35 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 25: application services start, and the audit trail records keys and apps (docs/29 §5.1, §5.2) ✅
+- **Audit "via":**
+  - New column `audit_logs.via` (migration 0064):
+    - null = done in the web app;
+    - `api_key:<id>` or `oauth:<grantId>` = done through an API key or a connected app.
+  - The actor stays the person, as before. `via` records how the action was done.
+  - **How it is filled:**
+    - a request context (AsyncLocalStorage, `platform/request-context.ts`) is opened per HTTP request;
+    - the bearer guard marks it;
+    - `AuditService.record` fills `via` from it.
+    - So all ~100 audit call sites record it without changes.
+  - **Where it shows:**
+    - the audit API returns `via: { kind, name }`, with the key's name or the connected app's name;
+    - the CSV export gains a trailing `via` column;
+    - the web audit page shows a "via API key “name”" / "via app “name”" chip under the actor.
+- **§5.2 application services:**
+  - **`ProjectsService`** (workspace module, exported from `public/`) now holds the project rules: list with video counts, create with Video #1 and audit, get, and optimistic update.
+  - **Each method asserts the policy** for its actor, so a caller outside HTTP (agent, job, MCP) cannot skip the check. `ProjectsController` is HTTP only.
+  - New policy action `project.update` (editor, write, not open to keys, which is unchanged behaviour). PATCH /projects/:id carries `@Act('project.update')`.
+  - `RunsService` (orchestration) and `ContentService` (content) are now exported through `public/` as the plan asked.
+  - **Not yet:** the heavier Prisma use in the videos, clients and ai controllers. It moves the same way when those entry points get MCP or agent callers.
+- **Tests:**
+  - `test/stage4-audit-via.spec.ts` 2/2. It covers:
+    - a key-made project is audited via the key, and the same action in the app is not;
+    - the audit API names the key;
+    - the CSV carries `via`;
+    - ProjectsService refuses a read-only key and an API-key update, and allows an agent create (which also makes Video #1).
+  - Regressions pass (89/89): stage4-policy, stage4-mcp, stage4-oauth, stage4-mcp-tasks, phase1, phase13-lifecycle, g5-offboarding, g5-retention, g6-schema-lint, multi-video-p4, launch.
+
 ### 2026-12-08 — Stage 4 batch 24: StepHandlerRegistry and context providers (docs/29 §5.4) ✅
 - **StepHandlerRegistry** (`orchestration/internal/step-handlers.ts`):
   - One table from pipeline node to the processor that runs it, built once at startup. A node claimed twice, or an unknown node, fails at boot.

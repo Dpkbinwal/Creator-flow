@@ -9,6 +9,7 @@ import { SessionsService } from './modules/auth/public';
 import { config, cookieSecure, platformTotpRequired } from './platform/config';
 import { httpLogger } from './platform/logger';
 import { QueueService } from './platform/queues';
+import { requestContext } from './platform/request-context';
 
 const BULL_BOARD_PATH = '/api/v1/admin/queues';
 
@@ -22,6 +23,7 @@ export function configureHttp(app: INestApplication, ip: ClientIpOptions = { tru
   http.set('trust proxy', trustValue(ip.trustProxy));
   http.disable('x-powered-by');
   if (ip.clientIpHeader) app.use(edgeClientIp(ip.clientIpHeader.toLowerCase()));
+  app.use(requestContext);
   app.use(securityHeaders);
   app.use(httpLogger);
   app.use(cookieParser());

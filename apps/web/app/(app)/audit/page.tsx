@@ -149,6 +149,12 @@ function AuditRow({ r, open, onToggle }: { r: AuditEntry; open: boolean; onToggl
         <td className="max-w-[220px] px-3 py-2">
           <span className="block truncate">{r.actorName ?? (r.actorKind === 'system' ? 'System' : '—')}</span>
           <span className="block text-xs text-fg-3">{ACTOR_LABEL[r.actorKind] ?? r.actorKind}</span>
+          {r.via && (
+            <span data-testid="audit-via" className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-fg-2" title={r.via.kind === 'api_key' ? 'Done with an API key this person made' : 'Done by an app this person connected'}>
+              <Icon name={r.via.kind === 'api_key' ? 'key' : 'link'} className="h-3 w-3 shrink-0" />
+              <span className="truncate">via {r.via.kind === 'api_key' ? 'API key' : 'app'} “{r.via.name}”</span>
+            </span>
+          )}
         </td>
         <td className="whitespace-nowrap px-3 py-2 font-mono text-[13px]">{r.action}</td>
         <td className="max-w-[240px] px-3 py-2">

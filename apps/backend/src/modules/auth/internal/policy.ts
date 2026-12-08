@@ -46,6 +46,7 @@ export const ACTIONS = {
   'mcp.connect': r('connect over MCP'),
   // ── writes ──
   'project.create': { minRole: 'editor', effect: 'write', keys: true, label: 'create projects' },
+  'project.update': { minRole: 'editor', effect: 'write', keys: false, label: 'edit project settings' },
   'review.request': { minRole: 'editor', effect: 'write', keys: true, label: 'send a version for client review' },
   'source.manage': { minRole: 'editor', effect: 'write', keys: false, label: 'manage intel sources' },
   'playbook.edit': { minRole: 'editor', effect: 'write', keys: false, label: 'edit client playbooks' },

@@ -6,6 +6,7 @@ import type { MemberRole, PlatformRole } from '@cf/shared';
 import { platformAdminIps, platformTotpRequired, webPublicUrl } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { ApiKeysService, type ResolvedKey } from './api-keys.service';
+import { setVia } from '../../../platform/request-context';
 import {
   API_KEY_SCOPE_KEY,
   type ApiScope,
@@ -139,6 +140,7 @@ export class SessionGuard implements CanActivate {
       impersonatorUserId: null, readOnly: false, sessionId: '', csrfToken: '', ip: clientIp(req),
       actorKind: isOAuth ? 'oauth' : 'api_key', apiKeyId: k.apiKeyId, scopes: k.scopes,
     };
+    setVia(`${isOAuth ? 'oauth' : 'api_key'}:${k.apiKeyId}`);
     const action = meta<Action | undefined>(ACTION_KEY);
     if (action) Policy.assert(req.auth, action);
     return true;
