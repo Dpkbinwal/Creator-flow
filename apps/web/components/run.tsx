@@ -108,9 +108,9 @@ export function OutputPreview({ step }: { step: RunStep }) {
       <div className="space-y-2">
         {typeof o.overall === 'string' && <p className="text-sm text-fg-2">Overall: <span className={cx('font-medium', mark[o.overall]?.[1])}>{o.overall === 'warn' ? 'passed with warnings' : o.overall === 'pass' ? 'passed' : 'failed'}</span></p>}
         <ul className="grid grid-cols-[minmax(0,1fr)] gap-1 text-base sm:grid-cols-2">
-          {o.checks.map((c: { id?: string; label?: string; check?: string; result: string; detail?: string }, i: number) => {
+          {o.checks.map((c: { id?: string; label?: string; check?: string; result: string; detail?: string; scenes?: number[] }, i: number) => {
             const [sym, tone] = mark[c.result] ?? ['✓', 'text-ok'];
-            return <li key={c.id ?? c.check ?? i} title={c.detail} className="flex gap-1.5"><span className={cx('w-3 shrink-0 text-center', tone)} aria-label={c.result}>{sym}</span><span className="min-w-0 truncate">{c.label ?? c.check}</span></li>;
+            return <li key={c.id ?? c.check ?? i} title={c.detail} className="flex gap-1.5"><span className={cx('w-3 shrink-0 text-center', tone)} aria-label={c.result}>{sym}</span><span className="min-w-0 truncate">{c.label ?? c.check}{c.scenes?.length ? <span className="text-fg-3"> · scene{c.scenes.length > 1 ? 's' : ''} {c.scenes.join(', ')}</span> : null}</span></li>;
           })}
         </ul>
       </div>

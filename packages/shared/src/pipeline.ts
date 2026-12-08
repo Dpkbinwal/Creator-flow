@@ -91,6 +91,8 @@ export const StartRunBody = z
         motionFault: z.enum(['network', 'no_cf', 'loop', 'blank']).optional(), // the simulated Motion writer's first HTML breaks the contract (repair test)
         motionFaultTwice: z.boolean().optional(), // …and the repair is broken too (fails for good)
         qcFault: z.enum(['black', 'silence']).optional(), // inject a QC failure into the final render
+        sceneQcFail: z.array(z.number().int().min(1).max(50)).max(20).optional(), // the simulated scene judge fails these scenes (docs/29 V7/V8)
+        sceneQcFailTimes: z.number().int().min(1).max(10).optional(), // …until each was regenerated this many times (default 1)
         fakeMedia: z.boolean().optional(), // image/video/edit/qc use the instant gateway fakes, not real renders (orchestration tests)
       })
       .strict()

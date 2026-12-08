@@ -8,6 +8,8 @@ export interface SimulateOptions {
   motionFault?: 'network' | 'no_cf' | 'loop' | 'blank';
   motionFaultTwice?: boolean;
   qcFault?: 'black' | 'silence';
+  sceneQcFail?: number[];
+  sceneQcFailTimes?: number;
   fakeMedia?: boolean;
 }
 
@@ -107,8 +109,21 @@ export const isProvidersExhausted = (e: unknown) => !!e && typeof e === 'object'
  * `no_provider`: everything allowed is down, out of quota or circuit-open. `budget_reached`: a cap blocks every paid option.
  */
 export class GateRequired extends Error {
-  constructor(readonly reason: Extract<GateReason, 'no_provider' | 'budget_reached' | 'qc_review'>, message: string) {
+  /** `result`: what the step already did and paid for (QC's report and its judge call), saved with the gate. */
+  constructor(readonly reason: Extract<GateReason, 'no_provider' | 'budget_reached' | 'qc_review'>, message: string, readonly result?: NodeResult) {
     super(message);
     this.name = 'GateRequired';
+  }
+}
+
+/**
+ * docs/29 §7 V8: QC named the scenes whose picture is wrong (garbled text, a different character, unsafe content).
+ * The engine regenerates only those scenes and renders again, instead of opening the review gate.
+ */
+export class RegenerateScenes extends Error {
+  /** `result`: the checking step's own calls (billed) and rows (the QC report), written with the regeneration. */
+  constructor(readonly scenes: number[], message: string, readonly result?: NodeResult) {
+    super(message);
+    this.name = 'RegenerateScenes';
   }
 }

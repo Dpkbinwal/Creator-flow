@@ -56,6 +56,12 @@ export function runQc(i: {
     add('loudness', 'Loudness', off <= 1 ? 'pass' : off <= 2 ? 'warn' : 'fail', `${analysis.lufs.toFixed(1)} LUFS integrated (target −14 ±1)${analysis.truePeak !== null ? `, true peak ${analysis.truePeak.toFixed(1)} dBTP` : ''}`);
   }
 
+  // docs/29 §7 V7: true peak. Platforms re-encode to AAC, and a mix over −1 dBTP can clip after that; over 0 dBTP it already clips.
+  if (analysis.truePeak !== null) {
+    const tp = analysis.truePeak;
+    add('true_peak', 'True peak', tp <= -1 ? 'pass' : tp <= 0 ? 'warn' : 'fail', `${tp.toFixed(1)} dBTP (limit −1 dBTP${tp > 0 ? '; the audio clips' : ''})`);
+  }
+
   // Silence gaps > 1.5 s.
   const longest = Math.max(0, ...analysis.silences.map((x) => x.end - x.start));
   add('silence', 'Silence gaps', !analysis.silences.length ? 'pass' : longest > 3 ? 'fail' : 'warn', analysis.silences.length ? `${analysis.silences.length} gap(s) over 1.5 s: ${spans(analysis.silences)}` : 'No gaps over 1.5 s');

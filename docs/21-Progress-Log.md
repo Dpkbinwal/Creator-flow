@@ -170,6 +170,37 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 6 batch 30: scene-attributed QC and automatic scene regeneration (docs/29 §7 V7 + V8) ✅
+- **V7, QC looks at the content:**
+  - The edit step now records where each scene sits in the final render (`sceneTimeline`: the intro plus each clip, after trims).
+  - QC grabs one frame from the middle of every scene and sends them to a vision judge (`scene-qc@1`, one call per render) with each scene's caption and the storyboard's character.
+  - It reports per scene: garbled AI text, a character that does not match, unsafe content and third-party watermarks fail; captions covering on-screen text warn.
+  - The result is a new "Scene content" check whose `scenes` field names the blamed scenes (`QcCheck.scenes`).
+  - No vision model or no budget is not a failure: the check warns "Not checked" and the rest of QC decides.
+  - New `true_peak` audio check: pass at or under −1 dBTP, warn up to 0, fail above (clipping). Renders measure about −10 dBTP.
+- **V8, regenerate only the failing scenes:**
+  - When the only failing check is Scene content, the QC step throws `RegenerateScenes`.
+  - In one transaction, the engine:
+    - bills the judge call and saves the QC report of the bad render;
+    - remakes only those scenes' images and clips (a Motion scene only its clip), then renders and checks again;
+    - logs a `qc.auto_regenerate` event naming the scenes.
+  - Other scenes keep their media.
+  - Each scene gets 2 automatic tries (`SCENE_QC_MAX_AUTO`). After that, or when anything else fails (black frames, loudness…), the run waits at the `qc_review` gate as before.
+  - Media Library scenes are never remade automatically.
+  - `GateRequired` can now carry the step's result, so a QC gate also bills the judge call in the gate transaction.
+- **Web:**
+  - QC check lists show the blamed scenes as chips linking to the Scenes tab, with a note that failing scenes are remade automatically up to twice.
+  - The run's QC output lists the scenes next to the check.
+- **Tests:**
+  - `test/stage6-scene-qc.spec.ts` 3/3, with real FFmpeg renders and the simulated judge (`simulate.sceneQcFail` / `sceneQcFailTimes`):
+    - the check mapping;
+    - scene 2 fails once → only scene 2's image and clip are remade (task regens `[0,1,0]`), version 2 passes, the run completes;
+    - scene 2 keeps failing → 2 automatic tries, then the `qc_review` gate on version 3.
+  - Regressions pass: phase2, phase5 (QC gate and override), phase6, stage2-lanes, stage4-dispatch, style-score, g3-music.
+- **Deferred from V7:**
+  - silence on the voice stem and the voice-to-music ratio (need a stems export from assembly);
+  - the ASR word error rate against the script (needs a local Whisper).
+
 ### 2026-12-08 — Stage 5 batch 29: insight-summariser skill (docs/29 §9.3) ✅
 - **New skill `insight-summariser` (`insight-summary@1`):**
   - Registered in the Skill Registry with 2 evals (no invented numbers; a flat playbook), and exported as `skills/insight-summariser/SKILL.md` with its golden output.

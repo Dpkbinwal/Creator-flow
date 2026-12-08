@@ -370,6 +370,15 @@ export function QcChecks({ checks, label = 'Quality checks' }: { checks: QcCheck
             <span className="min-w-0 flex-1">
               <span className="block text-base font-medium">{c.label}</span>
               <span className="block break-words text-sm text-fg-2">{c.detail}</span>
+              {/* docs/29 §7 V7: a per-scene check names the scenes it blames; failing ones are remade automatically (twice at most). */}
+              {!!c.scenes?.length && (
+                <span className="mt-1.5 flex flex-wrap items-center gap-1" aria-label={`Scenes: ${c.scenes.join(', ')}`}>
+                  {c.scenes.map((n) => (
+                    <a key={n} href="#scenes" className={cx('rounded-[6px] px-1.5 py-0.5 text-xs font-medium hover:underline', c.result === 'fail' ? 'bg-bad-soft text-bad' : 'bg-warn-soft text-fg-2')}>Scene {n}</a>
+                  ))}
+                  {c.id === 'scene_content' && c.result === 'fail' && <span className="text-xs text-fg-3">Failing scenes are regenerated automatically up to twice; after that you decide.</span>}
+                </span>
+              )}
             </span>
             <Badge tone={tone.badge}>{tone.label}</Badge>
           </li>

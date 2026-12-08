@@ -254,7 +254,7 @@ export class EngineService {
    * No provider may run this step (all down / out of quota / circuit open) or the budget blocks every paid option:
    * the step waits at a gate instead of failing (docs/07 §7.2, FR-BUD-02). Continue with Retry once fixed.
    */
-  async gateStep(step: StepRef, jobId: string, reason: string, message: string) {
+  async gateStep(step: StepRef, jobId: string, reason: string, message: string, result?: NodeResult) {
     await this.tx(step.runId, step.workspaceId, async (tx, emit) => {
       await this.lockRun(tx, step.runId);
       const r = await tx.workflowStep.updateMany({
@@ -262,8 +262,65 @@ export class EngineService {
         data: { status: 'waiting_gate', gateReason: reason, errorClass: 'ResourceError', errorMessage: message, version: { increment: 1 } },
       });
       if (!r.count) return;
+      // What the step did before stopping (QC's report, its paid judge call) is kept and billed with the gate.
+      if (result) {
+        await this.recordUsage(tx, emit, step, null, `gate:${jobId}`, result);
+        if (result.persist) await result.persist(tx);
+      }
       await this.event(tx, emit, { runId: step.runId, workspaceId: step.workspaceId, stepId: step.id, type: `gate.${reason}`, message: `${nodeDef(step.node)?.label}: ${message}` });
       this.stepStatus(emit, step, 'waiting_gate', { gateReason: reason });
+      await this.advance(tx, emit, step.runId);
+    });
+  }
+
+  /**
+   * docs/29 §7 V8: QC blamed these scenes' pictures. Only they are remade (image, then clip; a Motion scene only its
+   * clip), then the video is rendered and checked again; every other scene keeps its media. One transaction, like the
+   * person's "regenerate scene" command, and the event records the try so QC stops after SCENE_QC_MAX_AUTO.
+   */
+  async regenerateScenes(step: StepRef, jobId: string, sceneNos: number[], reason: string, result?: NodeResult) {
+    await this.tx(step.runId, step.workspaceId, async (tx, emit) => {
+      if ((await this.lockRun(tx, step.runId)) !== 'running') return;
+      const r = await tx.workflowStep.updateMany({
+        where: { id: step.id, jobId, status: 'running' },
+        data: { status: 'pending', regen: { increment: 1 }, gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, version: { increment: 1 } },
+      });
+      if (!r.count) return;
+      if (result) {
+        await this.recordUsage(tx, emit, step, null, `autoregen:${jobId}`, result);
+        if (result.persist) await result.persist(tx);
+      }
+      this.stepStatus(emit, step, 'pending');
+      const steps = await tx.workflowStep.findMany({ where: { runId: step.runId }, include: { tasks: { where: { sceneNo: { in: sceneNos } } } } });
+      const image = steps.find((s) => s.node === 'image');
+      const video = steps.find((s) => s.node === 'video');
+      const guidance = `Quality control: ${reason}`.slice(0, 1000);
+      // Picture scenes get a new image (and so a new clip); a scene without an image (Motion) gets a new clip only.
+      const pictured = new Set((image?.tasks ?? []).filter((t) => !!(t.output as { imageAssetId?: string } | null)?.imageAssetId).map((t) => t.sceneNo));
+      if (image && pictured.size) {
+        const targets = image.tasks.filter((t) => pictured.has(t.sceneNo));
+        for (const t of targets) await tx.stepTask.update({ where: { id: t.id }, data: { status: 'pending', regen: { increment: 1 }, output: Prisma.DbNull } });
+        await tx.workflowStep.update({ where: { id: image.id }, data: { status: 'running', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, guidance, version: { increment: 1 } } });
+        for (const t of targets) await this.enqueueTask(tx, emit, t, ['pending']);
+        this.stepStatus(emit, image, 'running');
+      }
+      if (video?.tasks.length) {
+        for (const t of video.tasks) await tx.stepTask.update({ where: { id: t.id }, data: { status: 'pending', regen: { increment: 1 }, output: Prisma.DbNull } });
+        const clipOnly = video.tasks.filter((t) => !pictured.has(t.sceneNo));
+        if (image && pictured.size) {
+          // The clips wait for their new images: the video step runs again after the image step (it fans out the pending scenes).
+          await tx.workflowStep.update({ where: { id: video.id }, data: { status: 'pending', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, guidance: null, version: { increment: 1 } } });
+        } else {
+          await tx.workflowStep.update({ where: { id: video.id }, data: { status: 'running', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, guidance, version: { increment: 1 } } });
+          for (const t of clipOnly) await this.enqueueTask(tx, emit, t, ['pending']);
+          this.stepStatus(emit, video, 'running');
+        }
+      }
+      await tx.workflowStep.updateMany({
+        where: { runId: step.runId, node: { in: ['edit', 'approval'] }, status: { in: ['waiting_gate', 'failed', 'succeeded'] } },
+        data: { status: 'pending', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, regen: { increment: 1 }, version: { increment: 1 } },
+      });
+      await this.event(tx, emit, { runId: step.runId, workspaceId: step.workspaceId, stepId: step.id, type: 'qc.auto_regenerate', message: reason.slice(0, 500), payload: { scenes: sceneNos, reason } });
       await this.advance(tx, emit, step.runId);
     });
   }

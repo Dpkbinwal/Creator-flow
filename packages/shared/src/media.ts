@@ -22,7 +22,8 @@ export interface VideoSceneView {
   clip: { stage: SceneStage; url: string | null; thumbUrl: string | null; providerId: string | null; error: string | null; attempt: number; costUsd: number; mode: VideoMode | null /* the mode this clip was actually made with */ };
   motion: MotionInfo | null;
 }
-export interface QcCheck { id: string; label: string; result: 'pass' | 'warn' | 'fail'; detail: string }
+/** `scenes`: the scene numbers a per-scene check blames (docs/29 §7 V7). */
+export interface QcCheck { id: string; label: string; result: 'pass' | 'warn' | 'fail'; detail: string; scenes?: number[] }
 export interface QcReportView {
   id: string; overall: 'pass' | 'warn' | 'fail'; checks: QcCheck[]; createdAt: string;
   override: { by: string; reason: string; at: string } | null;

@@ -11,7 +11,7 @@ import { metrics } from '../../../platform/metrics';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
 import { bullRedis, channel, QueueService, type QueueName } from '../../../platform/queues';
-import { AiBudget, AiGateway, GateRequired, isProvidersExhausted } from '../../ai-gateway/public';
+import { AiBudget, AiGateway, GateRequired, isProvidersExhausted, RegenerateScenes } from '../../ai-gateway/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
 import { EngineService } from './engine.service';
 import { StepHandlerRegistry } from './step-handlers';
@@ -197,7 +197,8 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
       await this.engine.completeStep(step, job.id!, inputHash, result);
       return { done: true };
     } catch (e) {
-      if (e instanceof GateRequired && !w.stopped()) { await this.engine.gateStep(step, job.id!, e.reason, e.message); return { gated: e.reason }; }
+      if (e instanceof GateRequired && !w.stopped()) { await this.engine.gateStep(step, job.id!, e.reason, e.message, e.result); return { gated: e.reason }; }
+      if (e instanceof RegenerateScenes && !w.stopped()) { await this.engine.regenerateScenes(step, job.id!, e.scenes, e.message, e.result); return { regenerating: e.scenes }; }
       await this.onFailure('step', job, e, w, (err, final) => (final && isProvidersExhausted(e) ? this.engine.gateStep(step, job.id!, 'no_provider', err.message) : this.engine.failStep(step, job.id!, err, final)));
       return { failed: true };
     } finally {

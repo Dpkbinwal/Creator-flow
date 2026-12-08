@@ -7,7 +7,7 @@ import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { brandFont, withBrandFont } from '../../../platform/fonts';
 import { runVideo } from '../../../platform/videos';
-import { AiGateway, GateRequired, stockQuery, type CallScope, type NodeRequest, type NodeResult, type StockClip, type UsageCall } from '../../ai-gateway/public';
+import { AiGateway, GateRequired, RegenerateScenes, stockQuery, type CallScope, type NodeRequest, type NodeResult, type StockClip, type UsageCall } from '../../ai-gateway/public';
 import { logger } from '../../../platform/logger';
 import { ApprovalService } from '../../approval/public';
 import { MediaService } from '../../media/public';
@@ -16,6 +16,7 @@ import { captionStyleFor, clipMotion, lookRef, motionLook, musicFor, styleSuffix
 import { buildPreset } from './presets';
 import { MotionOutput, motionRepairUser, motionSystem, motionUser, MOTION_PROMPT_VERSION, simulateMotion, withPreviewDriver, type MotionFault, type MotionInput } from './motion';
 import { runQc } from './qc';
+import { SCENE_QC_MAX_AUTO, SCENE_QC_VERSION, sceneChecks, SceneJudgement, sceneJudgeSystem, sceneJudgeUser, simulateJudgement, type SceneQcInput } from './scene-qc';
 
 /** FR-REN-01 logo card lengths: under QC's frozen (2 s) and silence (1.5 s, the music bed plays) limits. */
 const INTRO_MS = 1200;
@@ -463,6 +464,17 @@ export class ProductionProcessor {
     const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
     const captionLook = captionStyleFor((videoRow?.captionStyle as CaptionStyle | null) ?? null, look, captionStyle);
     const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + (intro?.ms ?? 0), ...caption, style: captionLook }) : null;
+    // docs/29 §7 V7: where each scene sits in the final render, so QC can blame a scene (intro + clips, after trims).
+    const sceneTimeline: { sceneNo: number; startMs: number; endMs: number }[] = [];
+    {
+      let at = intro?.ms ?? 0;
+      for (const [i, sc] of (sb?.scenes ?? []).entries()) {
+        const t = clipTrims.length === clips.length ? clipTrims[i] : null;
+        const ms = t ? Math.round((t.endS - t.startS) * 1000) : sc.durationMs;
+        sceneTimeline.push({ sceneNo: sc.sceneNo, startMs: at, endMs: at + ms });
+        at += ms;
+      }
+    }
     const { mp4, durationMs } = await this.render.assemble({ clips, voiceWav, captionsAss: captions, music: fault === 'silence' || track === 'none' ? null : track, fonts: font ? [{ name: font.file, data: font.data }] : [], intro, outro, clipTrims: clipTrims.length === clips.length ? clipTrims : undefined, width, height, fps }, signal);
     const probe = await this.render.probe(mp4);
     const digest = sha256(mp4);
@@ -481,7 +493,7 @@ export class ProductionProcessor {
       extras.push({ format, id: randomUUID(), assetId: a.id, sha256: sha256(out), width: W, height: H, sizeBytes: out.length });
     }
     return this.result(
-      { mediaVersionId: versionId, stylePack: lookRef(look), captionStyle: captionLook, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, introMs: intro?.ms ?? 0, outroMs: outro?.ms ?? 0, music: track, sceneTrims: trims, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16', ...extras.map((x) => x.format)], extraVersionIds: Object.fromEntries(extras.map((x) => [x.format, x.id])) },
+      { mediaVersionId: versionId, stylePack: lookRef(look), captionStyle: captionLook, renderAssetId: asset.id, captionsAssetId: captionsAsset?.id ?? null, introMs: intro?.ms ?? 0, outroMs: outro?.ms ?? 0, music: track, sceneTrims: trims, sceneTimeline, durationMs, width: probe.width, height: probe.height, fps: probe.fps, sha256: digest, voiceTrackId: voice?.track.id ?? null, formats: ['9x16', ...extras.map((x) => x.format)], extraVersionIds: Object.fromEntries(extras.map((x) => [x.format, x.id])) },
       [{ ...FREE, providerId: 'ffmpeg-assembly', model: 'libx264+aac', units: { seconds: Math.round(durationMs / 100) / 10 }, latencyMs: Date.now() - t0, notes: voice ? [] : ['Edit & render: no voice-over yet, so the video has silence where the voice goes'] }],
       async (tx) => {
         if (await tx.mediaVersion.findUnique({ where: { sourceKey } })) return;
@@ -509,7 +521,7 @@ export class ProductionProcessor {
     const run = await this.prisma.workflowRun.findUniqueOrThrow({ where: { id: req.runId } });
     const t0 = Date.now();
     const editStep = await this.prisma.workflowStep.findFirst({ where: { runId: run.id, node: 'edit', status: 'succeeded' }, select: { outputId: true } });
-    const editOut = editStep?.outputId ? ((await this.prisma.stepOutput.findUnique({ where: { id: editStep.outputId } }))?.data as { mediaVersionId?: string; captionsAssetId?: string | null; introMs?: number; outroMs?: number } | null) : null;
+    const editOut = editStep?.outputId ? ((await this.prisma.stepOutput.findUnique({ where: { id: editStep.outputId } }))?.data as { mediaVersionId?: string; captionsAssetId?: string | null; introMs?: number; outroMs?: number; sceneTimeline?: { sceneNo: number; startMs: number; endMs: number }[] } | null) : null;
     const version = editOut?.mediaVersionId ? await this.prisma.mediaVersion.findUnique({ where: { id: editOut.mediaVersionId } }) : null;
     if (!version) throw PermanentError('There is no final render to check. Run Auto edit & render first.');
     const mp4 = await this.media.getBuffer(version.assetId);
@@ -521,6 +533,17 @@ export class ProductionProcessor {
     // The logo intro/outro (FR-REN-01) is part of the expected length.
     const bookends = (editOut?.introMs ?? 0) + (editOut?.outroMs ?? 0);
     const report = runQc({ probe, analysis, expected: { width, height, fps, voiceMs: voice ? voice.track.durationMs + bookends : null }, words: voice?.words ?? [], captions, bannedWords });
+    const calls: UsageCall[] = [{ ...FREE, providerId: 'ffmpeg-qc', model: 'ffprobe+ebur128', latencyMs: Date.now() - t0, notes: [] }];
+
+    // docs/29 §7 V7: a vision judge looks at one frame from the middle of every scene and blames scenes, not the video.
+    const sb = await this.storyboardFor(run.id, run.videoId);
+    const scene = sb ? await this.sceneContent(req, run.workspaceId, sb, mp4, editOut?.sceneTimeline ?? null, editOut?.introMs ?? 0, signal) : null;
+    if (scene) {
+      report.checks.push(scene.check);
+      if (scene.call) calls.push(scene.call);
+      if (scene.check.result === 'fail') report.overall = 'fail';
+      else if (scene.check.result === 'warn' && report.overall === 'pass') report.overall = 'warn';
+    }
 
     const reportId = randomUUID();
     const persist = async (tx: Prisma.TransactionClient) => {
@@ -532,18 +555,77 @@ export class ProductionProcessor {
       else await tx.qcReport.create({ data: { id: reportId, workspaceId: run.workspaceId, mediaVersionId: version.id, ...data } });
       await tx.mediaVersion.update({ where: { id: version.id }, data: { qcStatus: report.overall } });
     };
+    const result = () => this.result({ overall: report.overall, mediaVersionId: version.id, reportId, checks: report.checks }, calls, persist);
     if (report.overall === 'fail') {
-      // A failing render waits for a person: override with a reason, or fix and re-render (FR-QC-02).
-      await this.prisma.$transaction((tx) => persist(tx));
+      // docs/29 §7 V8: when only the picture of some scenes is wrong, remake just those scenes and render again; each
+      // scene gets SCENE_QC_MAX_AUTO tries before a person decides. Anything else (black frames, loudness, …) waits for a person.
+      const onlyScenes = report.checks.every((x) => x.result !== 'fail' || x.id === 'scene_content');
+      if (scene && onlyScenes && scene.failing.length && scene.failing.every((n) => scene.eligible.includes(n))) {
+        const why = scene.failing.map((n) => `scene ${n}: ${scene.notes.get(n)}`).join('; ');
+        throw new RegenerateScenes(scene.failing, `Quality control found problems in ${why}. Regenerating ${scene.failing.length === 1 ? 'that scene' : 'those scenes'} automatically.`.slice(0, 900), result());
+      }
+      // A failing render waits for a person: override with a reason, or fix and re-render (FR-QC-02). The report and the
+      // judge's bill are saved with the gate.
       const failed = report.checks.filter((x) => x.result === 'fail').map((x) => `${x.label}: ${x.detail}`).join('; ');
-      throw new GateRequired('qc_review', `Quality control failed: ${failed}. Override with a reason, or fix and re-render.`);
+      throw new GateRequired('qc_review', `Quality control failed: ${failed}. Override with a reason, or fix and re-render.`, result());
     }
-    const warnings = report.checks.filter((x) => x.result === 'warn').map((x) => `QC warning: ${x.label} (${x.detail})`);
-    return this.result(
-      { overall: report.overall, mediaVersionId: version.id, reportId, checks: report.checks },
-      [{ ...FREE, providerId: 'ffmpeg-qc', model: 'ffprobe+ebur128', latencyMs: Date.now() - t0, notes: warnings }],
-      persist,
-    );
+    calls[0].notes = report.checks.filter((x) => x.result === 'warn').map((x) => `QC warning: ${x.label} (${x.detail})`);
+    return result();
+  }
+
+  /**
+   * docs/29 §7 V7: one mid-scene frame per scene → the vision judge → a "Scene content" check that names scenes.
+   * No vision model (or no budget) is not a failure: the check says it was not run. `eligible`: scenes V8 may remake
+   * (not a Media Library asset, and fewer than SCENE_QC_MAX_AUTO automatic tries so far).
+   */
+  private async sceneContent(
+    req: NodeRequest, workspaceId: string, sb: NonNullable<Awaited<ReturnType<ProductionProcessor['storyboardFor']>>>, mp4: Buffer,
+    timeline: { sceneNo: number; startMs: number; endMs: number }[] | null, introMs: number, signal: AbortSignal,
+  ) {
+    if (!sb.scenes.length) return null;
+    let at = introMs;
+    const spans = sb.scenes.map((sc) => {
+      const t = timeline?.find((x) => x.sceneNo === sc.sceneNo);
+      const span = t ?? { sceneNo: sc.sceneNo, startMs: at, endMs: at + sc.durationMs };
+      at = span.endMs;
+      return span;
+    });
+    const frames = await Promise.all(spans.map((x) => this.render.thumbnail(mp4, { atMs: Math.round((x.startMs + x.endMs) / 2), maxWidth: 540 })));
+    const character = (sb.character as { description?: string } | null)?.description ?? null;
+    const input: SceneQcInput = { character, scenes: sb.scenes.map((sc) => ({ sceneNo: sc.sceneNo, caption: sc.caption, hasCharacter: sc.hasCharacter && !!character })) };
+
+    // How often each scene was already remade automatically in this run.
+    const tries = new Map<number, number>();
+    for (const e of await this.prisma.stepEvent.findMany({ where: { runId: req.runId, type: 'qc.auto_regenerate' }, select: { payload: true } })) {
+      for (const n of (e.payload as { scenes?: number[] } | null)?.scenes ?? []) tries.set(n, (tries.get(n) ?? 0) + 1);
+    }
+    const failSim = (req.simulate?.sceneQcFail ?? []).filter((n) => (tries.get(n) ?? 0) < (req.simulate?.sceneQcFailTimes ?? 1));
+
+    const scope: CallScope = { runId: req.runId, stepId: req.stepId, workspaceId, node: 'qc', attempt: req.attempt, simulate: req.simulate, label: 'Scene check' };
+    let judgement: SceneJudgement | null = null;
+    let call: UsageCall | null = null;
+    let skipped = '';
+    try {
+      const r = await this.gateway.call<string>(scope, 'text', {
+        kind: 'text', promptId: 'scene-qc', promptVersion: SCENE_QC_VERSION, system: sceneJudgeSystem, user: sceneJudgeUser(input), maxOutTokens: 1200,
+        images: frames.map((data) => ({ mime: 'image/jpeg' as const, data })), simulate: () => JSON.stringify(simulateJudgement(input, failSim)),
+      }, signal);
+      const { data, capability: _c, ...usage } = r;
+      call = usage;
+      let parsed;
+      try { parsed = SceneJudgement.safeParse(JSON.parse(data)); } catch { parsed = null; }
+      if (parsed?.success) judgement = { scenes: parsed.data.scenes.filter((x) => sb.scenes.some((sc) => sc.sceneNo === x.sceneNo)) };
+      else skipped = 'the vision model did not answer in the right shape';
+    } catch (e) {
+      if (!(e instanceof GateRequired)) throw e;
+      skipped = e.message;
+    }
+    if (!judgement) {
+      return { check: { id: 'scene_content', label: 'Scene content', result: 'warn' as const, detail: `Not checked: ${skipped}`.slice(0, 300) }, failing: [], eligible: [], notes: new Map<number, string>(), call };
+    }
+    const out = sceneChecks(judgement);
+    const eligible = sb.scenes.filter((sc) => !sc.assetId && (tries.get(sc.sceneNo) ?? 0) < SCENE_QC_MAX_AUTO).map((sc) => sc.sceneNo);
+    return { ...out, eligible, call };
   }
 }
 
