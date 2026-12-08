@@ -40,6 +40,8 @@ async function workspace(key: string, role: 'admin' | 'editor' = 'admin', worksp
 const get = (s: Session, url: string) => s.agent.get(`${API}${url}`);
 const post = (s: Session, url: string, body: object = {}) => s.agent.post(`${API}${url}`).set('X-CSRF-Token', s.csrf).send(body);
 
+/** A post from earlier TODAY (UTC): 0.1 day ago, or half the time since UTC midnight when the day has just begun. */
+const freshDaysAgo = () => Math.min(0.1, ((Date.now() % DAY) / 2) / DAY);
 /** A published post as the publish worker would leave it, plus the simulated platform's own record. */
 async function seedPost(s: Session, o: { projectId: string; clientId: string; accountId: string; externalAccount: string; platform: 'youtube' | 'instagram'; daysAgo: number; title: string }) {
   const publishedAt = new Date(Date.now() - o.daysAgo * DAY);
@@ -88,7 +90,7 @@ beforeAll(async () => {
     await seedPost(s, { projectId: projectA, clientId: client.id, accountId: yt.id, externalAccount: yt.externalId, platform: 'youtube', daysAgo: 12, title: 'Five AI tools' }),
     await seedPost(s, { projectId: projectA, clientId: client.id, accountId: ig.id, externalAccount: ig.externalId, platform: 'instagram', daysAgo: 12, title: 'Five AI tools' }),
     await seedPost(s, { projectId: projectB, clientId: client.id, accountId: yt.id, externalAccount: yt.externalId, platform: 'youtube', daysAgo: 40, title: 'Old winter menu' }),
-    await seedPost(s, { projectId: projectB, clientId: client.id, accountId: ig.id, externalAccount: ig.externalId, platform: 'instagram', daysAgo: 0.1, title: 'Fresh post' }),
+    await seedPost(s, { projectId: projectB, clientId: client.id, accountId: ig.id, externalAccount: ig.externalId, platform: 'instagram', daysAgo: freshDaysAgo(), title: 'Fresh post' }),
   ];
 });
 afterAll(async () => {

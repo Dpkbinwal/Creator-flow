@@ -5,7 +5,7 @@ import { ApprovalGateBody, FactReviewBody, NicheGateBody, QcOverrideBody, RunCom
 import { internalApprovalAllowed } from '../../../platform/config';
 import { Errors } from '../../../platform/errors';
 import { parse } from '../../../platform/http';
-import { ApiKeyAllowed, AuthContext, CurrentAuth, RequireVerifiedEmail, Roles } from '../../auth/public';
+import { Act, AuthContext, CurrentAuth, RequireVerifiedEmail } from '../../auth/public';
 import { RunsService } from './runs.service';
 
 const ListRunsQuery = z.object({ projectId: z.string().uuid().optional(), videoId: z.string().uuid().optional(), status: z.enum(['active']).optional() });
@@ -17,13 +17,13 @@ const EstimateQuery = z.object({ templateKey: z.enum(['full', 'scriptvoice', 'to
 export class RunsController {
   constructor(private readonly runs: RunsService) {}
 
-  @ApiKeyAllowed('read')
+  @Act('template.read')
   @Get('templates')
   templates() {
     return { items: this.runs.templates() };
   }
 
-  @ApiKeyAllowed('read')
+  @Act('run.read')
   @Get('runs/estimate')
   estimate(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     const { templateKey, nodes, projectId, videoId, videoMode } = parse(EstimateQuery, q);
@@ -31,7 +31,7 @@ export class RunsController {
     return this.runs.estimate(a, resolveEnabledNodes(templateKey, custom), projectId, videoMode, videoId);
   }
 
-  @ApiKeyAllowed('spend')
+  @Act('run.start')
   @Post('projects/:id/runs')
   @RequireVerifiedEmail() // unverified sign-ups can look around but not spend (ADR-010)
   async start(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) projectId: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
@@ -41,7 +41,7 @@ export class RunsController {
   }
 
   /** docs/23: start a run for one video of the project. */
-  @ApiKeyAllowed('spend')
+  @Act('run.start')
   @Post('videos/:videoId/runs')
   @RequireVerifiedEmail()
   async startVideo(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
@@ -50,43 +50,45 @@ export class RunsController {
     return r;
   }
 
-  @ApiKeyAllowed('read')
+  @Act('run.read')
   @Get('projects/:id/runs')
   projectRuns(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) projectId: string) {
     return this.runs.list(a, { projectId });
   }
 
-  @ApiKeyAllowed('read')
+  @Act('run.read')
   @Get('videos/:videoId/runs')
   videoRuns(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string) {
     return this.runs.list(a, { videoId });
   }
 
-  @ApiKeyAllowed('read')
+  @Act('run.read')
   @Get('runs')
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     const { projectId, videoId, status } = parse(ListRunsQuery, q);
     return this.runs.list(a, { projectId, videoId, active: status === 'active' });
   }
 
-  @ApiKeyAllowed('read')
+  @Act('run.read')
   @Get('runs/:id')
   get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.runs.get(a, id);
   }
 
-  @ApiKeyAllowed('read')
+  @Act('run.read')
   @Get('runs/:id/events')
   events(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Query() q: unknown) {
     const { cursor, limit } = parse(EventsQuery, q);
     return this.runs.events(a, id, cursor, limit);
   }
 
+  @Act('run.control')
   @Post('runs/:id/commands')
   command(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.runs.runCommand(a, id, parse(RunCommandBody, body).command);
   }
 
+  @Act('run.control')
   @Post('runs/:id/steps/:node/commands')
   stepCommand(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Param('node') node: string, @Body() body: unknown) {
     const { command, sceneNo, guidance, withClips } = parse(StepCommandBody, body);
@@ -100,6 +102,7 @@ export class RunsController {
   }
 
   /** docs/29 §8.3: continue past the fact_review gate with a reason; every open contradicted claim is marked overridden (audited). */
+  @Act('facts.override')
   @Post('runs/:id/gates/facts')
   @HttpCode(200)
   facts(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
@@ -107,6 +110,7 @@ export class RunsController {
   }
 
   /** FR-QC-02: override a failing QC report with a reason (editors and admins; audited). Continues a run waiting at QC review. */
+  @Act('qc.override')
   @Post('versions/:id/qc/override')
   @HttpCode(200)
   overrideQc(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
@@ -114,8 +118,8 @@ export class RunsController {
   }
 
   /** Interim until the client review portal (Phase 6): an admin records the approval. Off in production. */
+  @Act('approval.decide')
   @Post('runs/:id/gates/approval')
-  @Roles('admin')
   approve(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     if (!internalApprovalAllowed) throw Errors.forbidden('Approvals come from the client review portal.');
     parse(ApprovalGateBody, body);

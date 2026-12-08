@@ -11,7 +11,7 @@ import { ERROR_HELP, GATE_HELP, searchHelp } from './knowledge';
 import { LIMIT_RESOURCES, nodeDef, PLANS, type AssistantAction, type ErrorClass, type GateReason, type LimitResource, type PlanId } from '@cf/shared';
 import { aiSimulation } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
-import { roleAtLeast, type AuthContext } from '../../auth/public';
+import { type Action, Policy, roleAtLeast, type AuthContext } from '../../auth/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
 
 const DAY = 86_400_000;
@@ -96,6 +96,14 @@ export const TOOL_DEFS = [
 ] as const;
 export type ToolName = (typeof TOOL_DEFS)[number]['name'];
 
+/** docs/29 §5.1/§5.5: each assistant tool is a policy action, asserted with the assistant as an `agent` actor. */
+export const TOOL_ACTION: Record<ToolName, Action> = {
+  workspace_overview: 'project.read', list_runs: 'run.read', get_run: 'run.read', get_billing: 'billing.read', get_limits: 'billing.read',
+  list_social_accounts: 'account.read', list_post_problems: 'post.read', search_help: 'help.read',
+  // These two only offer a button; the person who clicks it is checked again by the route it calls.
+  propose_action: 'help.read', offer_support_ticket: 'help.read',
+};
+
 export interface ToolOutcome { result: unknown; action?: AssistantAction }
 
 export interface OverviewResult {
@@ -123,6 +131,8 @@ export class AssistantTools {
 
   /** Runs one tool for this user. Unknown tools and bad input come back as an error result, never an exception. */
   async run(a: AuthContext, name: string, input: Record<string, unknown>): Promise<ToolOutcome> {
+    const action = TOOL_ACTION[name as ToolName] as Action | undefined;
+    if (action && !Policy.allows({ ...a, actorKind: 'agent' }, action)) return { result: { error: 'That is not available to this user.' } };
     switch (name as ToolName) {
       case 'workspace_overview': return { result: await this.overview(a) };
       case 'list_runs': return { result: await this.listRuns(a, String(input.status ?? 'any'), Number(input.limit ?? 5)) };

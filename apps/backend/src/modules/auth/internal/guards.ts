@@ -22,6 +22,7 @@ import {
   VERIFIED_KEY,
 } from './context';
 import { OAuthService } from './oauth.service';
+import { ACTION_KEY, type Action, Policy } from './policy';
 import { SessionsService } from './sessions.service';
 
 export const SESSION_COOKIE = 'cf_session';
@@ -106,6 +107,8 @@ export class SessionGuard implements CanActivate {
       ip: clientIp(req),
       actorKind: 'user',
     };
+    const action = meta<Action | undefined>(ACTION_KEY);
+    if (action && req.auth.workspaceId) Policy.assert(req.auth, action);
     return true;
   }
 
@@ -136,6 +139,8 @@ export class SessionGuard implements CanActivate {
       impersonatorUserId: null, readOnly: false, sessionId: '', csrfToken: '', ip: clientIp(req),
       actorKind: isOAuth ? 'oauth' : 'api_key', apiKeyId: k.apiKeyId, scopes: k.scopes,
     };
+    const action = meta<Action | undefined>(ACTION_KEY);
+    if (action) Policy.assert(req.auth, action);
     return true;
   }
 }

@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { CreateSourceBody, OpportunityPatch, OpportunityQuery, UpdateSourceBody } from '@cf/shared';
 import { parse } from '../../../platform/http';
-import { ApiKeyAllowed, AuthContext, CurrentAuth } from '../../auth/public';
+import { Act, AuthContext, CurrentAuth } from '../../auth/public';
 import { IntelService } from './intel.service';
 
 /** Content intelligence (docs/29 §8): a client's sources and the opportunities found in them. Any workspace member. */
@@ -9,7 +9,7 @@ import { IntelService } from './intel.service';
 export class IntelController {
   constructor(private readonly intel: IntelService) {}
 
-  @ApiKeyAllowed('read')
+  @Act('intel.read')
   @Get('clients/:id/sources')
   list(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.intel.listSources(a, id);
@@ -37,7 +37,7 @@ export class IntelController {
     return this.intel.fetchNow(a, id);
   }
 
-  @ApiKeyAllowed('read')
+  @Act('intel.read')
   @Get('clients/:id/opportunities')
   opportunities(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Query() q: unknown) {
     return this.intel.listOpportunities(a, id, parse(OpportunityQuery, q));

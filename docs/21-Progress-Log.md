@@ -170,6 +170,48 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 19: policy layer and tool projection (docs/29 §5.1, §5.5) ✅
+- **One action table** (`modules/auth/internal/policy.ts`), a closed list of 26 actions (`client.read` … `run.start`, `post.schedule`, `approval.decide`). Each action declares:
+  - a minimum role;
+  - an **effect** (read / write / spend / publish / destructive);
+  - whether API keys and OAuth apps may call it;
+  - `humanOnly`.
+- **Derived from the table:**
+  - The API-key scope **is** the effect.
+  - The MCP hints follow the effect.
+  - Actions keys may not use have no scope at all.
+- **The invariant (Pendpost): an agent can never approve or wave through its own work.**
+  - `approval.decide`, `qc.override` and `facts.override` are `humanOnly`.
+  - They are refused for API keys, OAuth apps, agents and system jobs, even an owner's key with every scope.
+  - They are asserted at the route (guard) **and** inside the service methods (`RunsService.approveInternally / overrideQc / overrideFacts`, `ApprovalService.approveInternally`), so a future non-HTTP entry point cannot bypass them.
+- **`@Act(action)` replaces `@ApiKeyAllowed(scope)` on all 34 key-open routes.**
+  - It sets the scope and the minimum role from the table.
+  - The guard runs `Policy.assert` for sessions, keys and OAuth tokens, so a route cannot drift from the table.
+  - The human gates and run/step commands also name their action now.
+  - Behaviour for the web app is unchanged.
+- **MCP tools (§5.5 projection):**
+  - each tool declares its `action`; its scope and `readOnlyHint` come from the table;
+  - a tool that points at a human-only action fails at load;
+  - `tools/list` shows exactly what `Policy.allows` permits for the caller.
+- **In-app assistant:** each of its 10 tools maps to an action and is checked with the assistant as an `agent` actor.
+- `ActorContext` / `actorKind` now includes `agent` and `system`.
+- **Not in this batch:** moving the remaining controller logic into application services (§5.2), and the capability and skill registries (§5.3–5.4).
+- **Tests:**
+  - `test/stage4-policy.spec.ts` 7/7:
+    - human gates are refused for every non-human actor kind;
+    - scopes match effects;
+    - roles still apply;
+    - **every route open to keys** (found by scanning all controllers) names its action, with the same scope, and the three human gates are not among them;
+    - an owner's all-scope key gets 403 on approve, QC override and fact override, and `INSUFFICIENT_SCOPE` for a write with a read key;
+    - MCP tools' scope and hints match their actions;
+    - `tools/list` filtering;
+    - assistant tools run as an agent.
+  - With stage4-mcp, stage4-oauth, stage4-api-keys, assistant and stage5-factcheck: 49/49.
+  - **Full backend suite:** 637 of 644 passed on the first run. The 7 failures, fixed or explained:
+    - **Schema lint:** `claim_evidence` (batch 18) and the `oauth_*` tables (batch 14) were missing from the no-workspace allowlist. They are now listed with reasons: platform-wide, or children deleted with a parent that carries `workspace_id`.
+    - **phase8 analytics:** a test clock bug. Its "fresh" post was seeded 2.4 h back, which falls on the previous UTC day just after midnight. It is now seeded earlier the same UTC day.
+    - **g5-offboarding and phase7 TC-PUB-05:** they pass when run alone. They raced with the running dev server's workers on the shared database.
+
 ### 2026-12-08 — Stage 5 batch 18: content intelligence, part 2: grounding and fact check (docs/29 §8.3) ✅
 - **Migration `0062_fact_check`:** `claims` (per script: sentence number, claim text, verdict supported / contradicted / unsupported, override by / reason / time) and `claim_evidence` (the source passage it was checked against: chunk, URL, title, the exact quote, stance supports / contradicts).
 - **Research is grounded:** the client's own stored passages (best full-text matches for the niche, topic and brief) go to the research model first, as `source` signals, ahead of YouTube and Google Trends. The model never sees raw web text, only stored chunks.

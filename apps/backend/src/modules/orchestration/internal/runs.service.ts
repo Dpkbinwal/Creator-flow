@@ -10,7 +10,7 @@ import { AiGateway } from '../../ai-gateway/public';
 import { ApprovalService, type ApprovalDecisionEvent } from '../../approval/public';
 import { AuditService } from '../../audit/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
-import type { AuthContext } from '../../auth/public';
+import { type AuthContext, Policy } from '../../auth/public';
 import { ACTIVE_STEP, EngineService } from './engine.service';
 
 const conflict = (code: 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION', message: string) => new AppError(409, code, message);
@@ -273,6 +273,7 @@ export class RunsService implements OnModuleInit {
 
   /** Dev/test shortcut (ALLOW_INTERNAL_APPROVAL): an admin approves for the client; the approval row records it too. */
   async approveInternally(a: AuthContext, runId: string) {
+    Policy.assert(a, 'approval.decide'); // docs/29 §5.1: never an agent, app or key, whatever the entry point
     await this.findRun(a, runId);
     const step = await this.prisma.workflowStep.findUnique({ where: { runId_node: { runId, node: 'approval' } } });
     const out = step?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: step.outputId } }) : null;
@@ -310,6 +311,7 @@ export class RunsService implements OnModuleInit {
    * "overridden" and, if its run is waiting at the QC review gate, the run continues.
    */
   async overrideQc(a: AuthContext, versionId: string, reason: string) {
+    Policy.assert(a, 'qc.override');
     const v = await this.prisma.mediaVersion.findFirst({ where: { id: versionId, workspaceId: a.workspaceId }, include: { qc: true } });
     if (!v) throw Errors.notFound('Media version');
     if (!v.qc) throw conflict('INVALID_TRANSITION', 'This version has no QC report yet.');
@@ -333,6 +335,7 @@ export class RunsService implements OnModuleInit {
    * (who, when, why) and the run moves on. Fixing the script instead means regenerating the step or editing it first.
    */
   async overrideFacts(a: AuthContext, runId: string, reason: string) {
+    Policy.assert(a, 'facts.override');
     const run = await this.prisma.workflowRun.findFirst({ where: { id: runId, workspaceId: a.workspaceId }, select: { id: true, videoId: true } });
     if (!run) throw Errors.notFound('Run');
     const step = await this.prisma.workflowStep.findFirst({ where: { runId, node: 'script', status: 'waiting_gate', gateReason: 'fact_review' } });

@@ -7,7 +7,7 @@ import { parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
 import { latestVideo, resolveVideo, settingsOf, videoTitle } from '../../../platform/videos';
 import { AuditService } from '../../audit/public';
-import { ApiKeyAllowed, AuthContext, CurrentAuth } from '../../auth/public';
+import { Act, AuthContext, CurrentAuth } from '../../auth/public';
 import { MediaService } from '../../media/public';
 
 const OVERRIDABLE = ['title', 'topic', 'targetSeconds', 'videoMode', 'language', 'voice', 'voiceSpeed', 'platforms', 'slotAt'] as const;
@@ -94,7 +94,7 @@ export class VideosController {
   }
 
   /** Planned videos of the workspace with a slot in [from, to) — the Content Calendar shows them next to posts. */
-  @ApiKeyAllowed('read')
+  @Act('video.read')
   @Get('videos')
   async planned(@CurrentAuth() a: AuthContext, @Query() q: unknown): Promise<{ items: VideoBrief[] }> {
     const { from, to, clientId } = parse(WorkspaceVideosQuery, q);
@@ -120,7 +120,7 @@ export class VideosController {
     };
   }
 
-  @ApiKeyAllowed('read')
+  @Act('video.read')
   @Get('projects/:id/videos')
   async list(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Query() q: unknown): Promise<VideosView> {
     const { status } = parse(VideosQuery, q);
@@ -162,7 +162,7 @@ export class VideosController {
     }
   }
 
-  @ApiKeyAllowed('read')
+  @Act('video.read')
   @Get('videos/:videoId')
   async get(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string, @Res({ passthrough: true }) res: Response): Promise<VideoDetail> {
     const { project, video } = await resolveVideo(this.prisma, a.workspaceId, { videoId });

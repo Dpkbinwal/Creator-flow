@@ -5,7 +5,7 @@ import { AccountsQuery, CreatePostsBody, PLATFORM_RULES, PostsQuery, SOCIAL_PLAT
 import { publishSimulation } from '../../../platform/config';
 import { parse } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
-import { AuthContext, CurrentAuth, Public, RequireVerifiedEmail, SessionsService, SESSION_COOKIE, ApiKeyAllowed } from '../../auth/public';
+import { AuthContext, CurrentAuth, Public, RequireVerifiedEmail, SessionsService, SESSION_COOKIE, Act } from '../../auth/public';
 import { MediaService } from '../../media/public';
 import { AccountsService } from './accounts.service';
 import { PostsService } from './posts.service';
@@ -46,7 +46,7 @@ export class ConnectLinkController {
 export class AccountsController {
   constructor(private readonly accounts: AccountsService, private readonly sessions: SessionsService) {}
 
-  @ApiKeyAllowed('read')
+  @Act('account.read')
   @Get()
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     return this.accounts.list(a, parse(AccountsQuery, q).clientId);
@@ -133,19 +133,19 @@ export class PostsController {
     return this.posts.setup(a, id);
   }
 
-  @ApiKeyAllowed('publish')
+  @Act('post.schedule')
   @Post('versions/:id/posts')
   create(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.posts.create(a, id, parse(CreatePostsBody, body));
   }
 
-  @ApiKeyAllowed('read')
+  @Act('post.read')
   @Get('posts')
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     return this.posts.list(a, parse(PostsQuery, q));
   }
 
-  @ApiKeyAllowed('read')
+  @Act('post.read')
   @Get('posts/:id')
   get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.posts.get(a, id);
@@ -168,7 +168,7 @@ export class PostsController {
     return this.posts.retry(a, id, true);
   }
 
-  @ApiKeyAllowed('publish')
+  @Act('post.cancel')
   @Delete('posts/:id')
   cancel(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.posts.cancel(a, id);

@@ -14,7 +14,7 @@ import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
 import { settingsOf, touchVideo, videoTitle } from '../../../platform/videos';
 import { AuditService } from '../../audit/public';
-import type { AuthContext } from '../../auth/public';
+import { type AuthContext, Policy } from '../../auth/public';
 import { MediaService } from '../../media/public';
 import { MessagesService } from '../../notifications/public';
 
@@ -336,6 +336,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
 
   /** Dev/test shortcut behind ALLOW_INTERNAL_APPROVAL: record a team approval (audited, marked as internal). */
   async approveInternally(a: AuthContext, approvalId: string) {
+    Policy.assert(a, 'approval.decide');
     const me = await this.prisma.user.findUnique({ where: { id: a.userId }, select: { name: true } });
     const r = await this.prisma.approval.updateMany({
       where: { id: approvalId, workspaceId: a.workspaceId, status: { in: ['pending', 'changes_requested'] } },

@@ -22,6 +22,10 @@ const NOT_PER_WORKSPACE: Record<string, string> = {
   plan_catalog: 'the platform-wide plan catalog edited in Admin → Plans & pricing',
   billing_settings: 'platform-wide trial, GST and seller settings (Admin → Plans & pricing)',
   coupons: 'platform-wide discount codes created by CreatorFlow staff (Admin → Coupons); redemptions are per workspace',
+  oauth_clients: 'MCP apps registered once for the whole platform (CIMD / dynamic registration, docs/29 §6.2); consent is per workspace in oauth_grants',
+  oauth_codes: 'child of oauth_grants (which carries workspace_id); deleted with it (ON DELETE CASCADE)',
+  oauth_tokens: 'child of oauth_grants (which carries workspace_id); deleted with it (ON DELETE CASCADE)',
+  claim_evidence: 'child of claims (which carries workspace_id); deleted with it (ON DELETE CASCADE, docs/29 §8.3)',
   _prisma_migrations: 'Prisma\'s own bookkeeping (test database only)',
 };
 

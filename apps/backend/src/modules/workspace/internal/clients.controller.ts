@@ -6,7 +6,7 @@ import { Errors } from '../../../platform/errors';
 import { page, parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
 import { AuditService } from '../../audit/public';
-import { ApiKeyAllowed, AuthContext, CurrentAuth, Roles } from '../../auth/public';
+import { Act, AuthContext, CurrentAuth, Roles } from '../../auth/public';
 import { OffboardingService } from './offboarding.service';
 import { EntitlementsService } from '../../billing/public/entitlements';
 
@@ -28,7 +28,7 @@ export class ClientsController {
     return c;
   }
 
-  @ApiKeyAllowed('read')
+  @Act('client.read')
   @Get()
   async list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     const { cursor, limit } = parse(ListQuery, q);
@@ -55,7 +55,7 @@ export class ClientsController {
     return c;
   }
 
-  @ApiKeyAllowed('read')
+  @Act('client.read')
   @Get(':id')
   async get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
     const c = await this.find(a.workspaceId, id);

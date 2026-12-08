@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { PlaybookPatch } from '@cf/shared';
 import { parse } from '../../../platform/http';
-import { ApiKeyAllowed, AuthContext, CurrentAuth } from '../../auth/public';
+import { Act, AuthContext, CurrentAuth } from '../../auth/public';
 import { LearningService } from './learning.service';
 
 /** A client's playbook (docs/29 §9.3): what has worked for its videos. Any workspace member reads and edits it. */
@@ -9,7 +9,7 @@ import { LearningService } from './learning.service';
 export class LearningController {
   constructor(private readonly learning: LearningService) {}
 
-  @ApiKeyAllowed('read')
+  @Act('playbook.read')
   @Get()
   get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.learning.view(a, id);

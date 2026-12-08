@@ -4,7 +4,7 @@ import { ApprovalQuery, ReviewCommentBody, ReviewDecisionBody, SendForReviewBody
 import { PrismaService } from '../../../platform/platform.module';
 import { Errors } from '../../../platform/errors';
 import { parse } from '../../../platform/http';
-import { AuthContext, CurrentAuth, Public, ApiKeyAllowed } from '../../auth/public';
+import { AuthContext, CurrentAuth, Public, Act } from '../../auth/public';
 import { ApprovalService } from './approval.service';
 
 /** Team side of client review (docs/09 §2.6). Any workspace member (editors send for review). */
@@ -20,19 +20,19 @@ export class ApprovalController {
     return this.approvals.teamDecide({ workspaceId: a.workspaceId, userId: a.userId, name: me?.name ?? 'A teammate', via: 'team', ip: a.ip }, id, parse(TeamDecisionBody, body));
   }
 
-  @ApiKeyAllowed('read')
+  @Act('approval.read')
   @Get('approvals')
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
     return this.approvals.list(a, parse(ApprovalQuery, q));
   }
 
-  @ApiKeyAllowed('read')
+  @Act('approval.read')
   @Get('approvals/:id')
   get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.approvals.get(a, id);
   }
 
-  @ApiKeyAllowed('write')
+  @Act('review.request')
   @Post('versions/:id/approvals')
   async send(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     const input = parse(SendForReviewBody, body ?? {});

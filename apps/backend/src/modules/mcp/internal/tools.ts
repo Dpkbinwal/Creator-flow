@@ -5,6 +5,8 @@
 // There is deliberately no approve or publish-now tool: an agent cannot approve or ship its own work. It can open a
 // review (the link goes to the client by e-mail, never to the agent) and schedule only an already-approved version.
 
+import { type Action, ACTIONS, annotationsFor, scopeFor } from '../../auth/public';
+
 export type Args = Record<string, unknown>;
 
 export interface ToolDef {
@@ -13,7 +15,9 @@ export interface ToolDef {
   description: string;
   inputSchema: { type: 'object'; properties: Record<string, unknown>; required?: string[]; additionalProperties: false };
   annotations: { readOnlyHint: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
-  /** The API-key scope the underlying route needs (tools/list hides tools the key cannot use; the route still checks). */
+  /** docs/29 §5.5: the policy action behind the tool. Its scope and readOnly hint come from the policy table, and the route asserts the same action. */
+  action: Action;
+  /** Derived from the action (tools/list hides tools the key cannot use; the route still checks). */
   scope: 'read' | 'write' | 'spend' | 'publish';
   /** HTTP method of the underlying route (default GET). */
   method?: 'GET' | 'POST' | 'DELETE';
@@ -35,45 +39,45 @@ const q = (params: Args) => {
   return s ? `?${s}` : '';
 };
 
-export const TOOLS: ToolDef[] = [
+const DEFS: Omit<ToolDef, 'scope'>[] = [
   {
-    name: 'list_clients', title: 'List clients', annotations: read, scope: 'read',
+    name: 'list_clients', title: 'List clients', annotations: read, action: 'client.read',
     description: 'The clients (brands) in this CreatorFlow workspace, with their default platforms.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     path: () => '/clients',
   },
   {
-    name: 'list_projects', title: 'List projects', annotations: read, scope: 'read',
+    name: 'list_projects', title: 'List projects', annotations: read, action: 'project.read',
     description: "Projects (content streams) in the workspace, newest first. Optionally only one client's.",
     inputSchema: { type: 'object', properties: { clientId: id('Only projects of this client') }, additionalProperties: false },
     path: (a) => `/projects${q({ clientId: a.clientId })}`,
   },
   {
-    name: 'get_project', title: 'Get a project', annotations: read, scope: 'read',
+    name: 'get_project', title: 'Get a project', annotations: read, action: 'project.read',
     description: 'One project: client, settings, video mode and recent activity.',
     inputSchema: { type: 'object', properties: { projectId: id('The project') }, required: ['projectId'], additionalProperties: false },
     path: (a) => `/projects/${a.projectId}`,
   },
   {
-    name: 'list_videos', title: 'List videos', annotations: read, scope: 'read',
+    name: 'list_videos', title: 'List videos', annotations: read, action: 'video.read',
     description: 'Videos of one project (with status, schedule slot and latest version), or the planned videos across the workspace when no project is given.',
     inputSchema: { type: 'object', properties: { projectId: id('Only videos of this project') }, additionalProperties: false },
     path: (a) => (a.projectId ? `/projects/${a.projectId}/videos` : '/videos'),
   },
   {
-    name: 'get_video', title: 'Get a video', annotations: read, scope: 'read',
+    name: 'get_video', title: 'Get a video', annotations: read, action: 'video.read',
     description: 'One video: topic, status, versions, QC and review state.',
     inputSchema: { type: 'object', properties: { videoId: id('The video') }, required: ['videoId'], additionalProperties: false },
     path: (a) => `/videos/${a.videoId}`,
   },
   {
-    name: 'list_runs', title: 'List pipeline runs', annotations: read, scope: 'read',
+    name: 'list_runs', title: 'List pipeline runs', annotations: read, action: 'run.read',
     description: 'Pipeline runs (newest first), for one project or the whole workspace.',
     inputSchema: { type: 'object', properties: { projectId: id('Only runs of this project') }, additionalProperties: false },
     path: (a) => (a.projectId ? `/projects/${a.projectId}/runs` : '/runs'),
   },
   {
-    name: 'get_run_status', title: 'Get run status', annotations: read, scope: 'read',
+    name: 'get_run_status', title: 'Get run status', annotations: read, action: 'run.read',
     description: 'Where a pipeline run is: overall status, why it waits (gate), and each step with its status and error.',
     inputSchema: { type: 'object', properties: { runId: id('The run') }, required: ['runId'], additionalProperties: false },
     path: (a) => `/runs/${a.runId}`,
@@ -83,19 +87,19 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'get_analytics', title: 'Get analytics', annotations: read, scope: 'read',
+    name: 'get_analytics', title: 'Get analytics', annotations: read, action: 'analytics.read',
     description: 'Views, likes, comments, shares and engagement: for one project, or the workspace summary.',
     inputSchema: { type: 'object', properties: { projectId: id('Only this project') }, additionalProperties: false },
     path: (a) => (a.projectId ? `/projects/${a.projectId}/analytics` : '/analytics/summary'),
   },
   {
-    name: 'get_playbook', title: 'Get a client playbook', annotations: read, scope: 'read',
+    name: 'get_playbook', title: 'Get a client playbook', annotations: read, action: 'playbook.read',
     description: 'What has worked for one client\'s videos, measured against the client\'s own earlier posts: per-feature effects in standard deviations with sample sizes (e.g. "Question hooks: +0.4σ (n=23)"), the suggested hook type for the next video, and the team\'s notes. Says "not_enough_data" until enough posts have results.',
     inputSchema: { type: 'object', properties: { clientId: id('The client') }, required: ['clientId'], additionalProperties: false },
     path: (a) => `/clients/${a.clientId}/playbook`,
   },
   {
-    name: 'list_opportunities', title: 'List content opportunities', annotations: read, scope: 'read',
+    name: 'list_opportunities', title: 'List content opportunities', annotations: read, action: 'intel.read',
     description: 'Ranked ideas for a client\'s next videos, found in the client\'s own sources (RSS feeds and web pages): a title, angle, suggested hooks, format and length, a 0–100 score with its factors (relevance, velocity, novelty, prior), and citations to the fetched articles. Cite those sources; do not invent others.',
     inputSchema: {
       type: 'object',
@@ -105,7 +109,7 @@ export const TOOLS: ToolDef[] = [
     path: (a) => `/clients/${a.clientId}/opportunities${q({ status: a.status, limit: a.limit })}`,
   },
   {
-    name: 'estimate_run', title: 'Estimate a run', annotations: read, scope: 'read',
+    name: 'estimate_run', title: 'Estimate a run', annotations: read, action: 'run.read',
     description: 'What a pipeline run would cost before starting it: AI spend per step and whether the plan and budget allow it. Give a project or a video.',
     inputSchema: {
       type: 'object',
@@ -115,7 +119,7 @@ export const TOOLS: ToolDef[] = [
     path: (a) => `/runs/estimate${q({ projectId: a.projectId, videoId: a.videoId, templateKey: a.templateKey, videoMode: a.videoMode })}`,
   },
   {
-    name: 'create_project', title: 'Create a project', scope: 'write', method: 'POST',
+    name: 'create_project', title: 'Create a project', action: 'project.create', method: 'POST',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: "Create a project (a content stream) for a client. Nothing is generated or spent until a run is started. Platforms and video mode default to the client's and workspace's settings.",
     inputSchema: {
@@ -136,7 +140,7 @@ export const TOOLS: ToolDef[] = [
     body: (a) => a,
   },
   {
-    name: 'start_run', title: 'Start a pipeline run', scope: 'spend', method: 'POST',
+    name: 'start_run', title: 'Start a pipeline run', action: 'run.start', method: 'POST',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     description: 'Start making a video. Runs the AI pipeline for a project (or one planned video) and SPENDS AI budget, so check estimate_run first. Returns the run id at once; poll get_run_status. The finished video still needs human approval before anything is published.',
     inputSchema: {
@@ -158,13 +162,13 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'get_review_status', title: 'Get review status', annotations: read, scope: 'read',
+    name: 'get_review_status', title: 'Get review status', annotations: read, action: 'approval.read',
     description: 'Client review of a video: each sent version with its status (pending, changes_requested, approved), due date and comments. There is no tool to approve: people decide.',
     inputSchema: { type: 'object', properties: { videoId: id('The video') }, required: ['videoId'], additionalProperties: false },
     path: (a) => `/approvals${q({ videoId: a.videoId, status: 'all' })}`,
   },
   {
-    name: 'send_for_review', title: 'Send a version for client review', scope: 'write', method: 'POST',
+    name: 'send_for_review', title: 'Send a version for client review', action: 'review.request', method: 'POST',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     description: 'Opens the human approval gate for a finished video version: the client gets a review link by e-mail (it is never returned to you). Use get_video to find the version id.',
     inputSchema: {
@@ -182,19 +186,19 @@ export const TOOLS: ToolDef[] = [
     body: (a) => ({ clientEmail: a.clientEmail, message: a.message, dueAt: a.dueAt }),
   },
   {
-    name: 'list_accounts', title: 'List social accounts', annotations: read, scope: 'read',
+    name: 'list_accounts', title: 'List social accounts', annotations: read, action: 'account.read',
     description: 'Connected social accounts (YouTube, Instagram, Facebook, Threads) and their status, optionally for one client. schedule_post needs an account id from here.',
     inputSchema: { type: 'object', properties: { clientId: id('Only this client\'s accounts') }, additionalProperties: false },
     path: (a) => `/social-accounts${q({ clientId: a.clientId })}`,
   },
   {
-    name: 'list_posts', title: 'List posts', annotations: read, scope: 'read',
+    name: 'list_posts', title: 'List posts', annotations: read, action: 'post.read',
     description: 'Scheduled, published and failed posts: for one video or project, or the most recent in the workspace.',
     inputSchema: { type: 'object', properties: { projectId: id('Only this project'), videoId: id('Only this video') }, additionalProperties: false },
     path: (a) => `/posts${q({ projectId: a.projectId, videoId: a.videoId })}`,
   },
   {
-    name: 'schedule_post', title: 'Schedule an approved video', scope: 'publish', method: 'POST',
+    name: 'schedule_post', title: 'Schedule an approved video', action: 'post.schedule', method: 'POST',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     description: 'Schedules an APPROVED video version to one social account at a future time. Refused unless that exact version was approved (and re-checked at upload). Confirm the platform, time and caption with the person before calling.',
     inputSchema: {
@@ -214,14 +218,14 @@ export const TOOLS: ToolDef[] = [
     body: (a) => ({ targets: [{ accountId: a.accountId, publishAt: a.publishAt, ...(a.title ? { title: a.title } : {}), caption: a.caption ?? '', hashtags: a.hashtags ?? [] }] }),
   },
   {
-    name: 'cancel_scheduled_post', title: 'Cancel a scheduled post', scope: 'publish', method: 'DELETE',
+    name: 'cancel_scheduled_post', title: 'Cancel a scheduled post', action: 'post.cancel', method: 'DELETE',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description: 'Cancels a post that has not started uploading. Published posts are not deleted from the platform.',
     inputSchema: { type: 'object', properties: { postId: id('The post (list_posts)') }, required: ['postId'], additionalProperties: false },
     path: (a) => `/posts/${a.postId}`,
   },
   {
-    name: 'regenerate_scene', title: 'Regenerate a storyboard scene', scope: 'spend', method: 'POST',
+    name: 'regenerate_scene', title: 'Regenerate a storyboard scene', action: 'scene.regenerate', method: 'POST',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     description: 'Rewrites one storyboard scene with optional guidance (uses AI budget). Returns the new storyboard version.',
     inputSchema: {
@@ -285,3 +289,14 @@ export function checkArgs(tool: ToolDef, args: unknown): { ok: true; args: Args 
   if (extra) return { ok: false, message: extra };
   return { ok: true, args: out };
 }
+
+/**
+ * docs/29 §5.5 projection: one definition per tool, its scope and read-only hint taken from the policy action.
+ * A tool whose action keys may never use (a human gate) cannot be defined: loading fails.
+ */
+export const TOOLS: ToolDef[] = DEFS.map((t) => {
+  const scope = scopeFor(t.action);
+  if (!scope) throw new Error(`MCP tool ${t.name} uses ${t.action}, which apps may never call`);
+  const base = annotationsFor(t.action);
+  return { ...t, scope, annotations: { ...t.annotations, readOnlyHint: base.readOnlyHint, ...(ACTIONS[t.action].effect === 'read' ? { destructiveHint: false } : {}) } };
+});

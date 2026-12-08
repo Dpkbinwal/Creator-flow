@@ -15,6 +15,8 @@ export {
 } from '../internal/context';
 export type { ApiScope } from '../internal/context';
 export type { AuthContext } from '../internal/context';
+export { Act, ACTIONS, ACTION_NAMES, annotationsFor, Policy, scopeFor } from '../internal/policy';
+export type { Action, ActionDef, ActorContext, ActorKind, Effect } from '../internal/policy';
 export { hashPassword } from '../internal/password';
 export { SessionsService } from '../internal/sessions.service';
 export type { ResolvedSession } from '../internal/sessions.service';

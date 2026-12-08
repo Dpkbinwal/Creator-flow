@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { buildInfo } from '../../../platform/production';
-import { ApiKeyAllowed } from '../../auth/public';
+import { Act, type AuthContext, Policy } from '../../auth/public';
 import { checkArgs, TOOLS } from './tools';
 
 /** Protocol revisions this server speaks (stateless Streamable HTTP, JSON responses). Newest first. */
@@ -24,7 +24,7 @@ const fail = (id: RpcRequest['id'], code: number, message: string, data?: unknow
 @Controller('mcp')
 export class McpController {
   @Get()
-  @ApiKeyAllowed('read')
+  @Act('mcp.connect')
   stream(@Res() res: Response) {
     // No server → client stream in this stateless server.
     res.status(405).set('Allow', 'POST').json({ error: { code: 'METHOD_NOT_ALLOWED', message: 'Send JSON-RPC messages with POST.' } });
@@ -32,7 +32,7 @@ export class McpController {
 
   @Post()
   @HttpCode(200)
-  @ApiKeyAllowed('read')
+  @Act('mcp.connect')
   async rpc(@Req() req: Request, @Res() res: Response, @Body() body: unknown) {
     const batch = Array.isArray(body);
     const msgs = (batch ? body : [body]) as RpcRequest[];
@@ -71,10 +71,10 @@ export class McpController {
     }
   }
 
-  /** Tools this caller can use: an API key sees only tools within its scopes; a session sees all (routes still check). */
+  /** Tools this caller may use under the policy (scopes and role); the route behind each tool asserts the same action. */
   private usable(req: Request) {
-    const scopes = (req as Request & { auth?: { actorKind?: string; scopes?: string[] } }).auth;
-    return scopes?.actorKind === 'api_key' || scopes?.actorKind === 'oauth' ? TOOLS.filter((t) => scopes.scopes?.includes(t.scope)) : TOOLS;
+    const auth = (req as Request & { auth?: AuthContext }).auth;
+    return auth ? TOOLS.filter((t) => Policy.allows(auth, t.action)) : [];
   }
 
   private async call(req: Request, m: RpcRequest): Promise<RpcResponse> {
