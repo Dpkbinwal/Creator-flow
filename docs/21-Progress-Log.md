@@ -170,6 +170,16 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — docs/30 Platform Guide ✅
+- New [30-Platform-Guide](30-Platform-Guide.md): how the system works today, in one place:
+  - modules, processes and queues;
+  - the 13 pipeline steps, gates, QC and automatic scene regeneration;
+  - AI providers and routing;
+  - the 7 skills;
+  - the connectors (API keys and scopes, the permission rules, the 21 MCP tools, OAuth, signed webhooks, social platforms);
+  - content intelligence, the learning loop and background jobs;
+  - where to see each thing in the app, how to test it, and where to change the code.
+
 ### 2026-12-08 — Stage 6 batch 30: scene-attributed QC and automatic scene regeneration (docs/29 §7 V7 + V8) ✅
 - **V7, QC looks at the content:**
   - The edit step now records where each scene sits in the final render (`sceneTimeline`: the intro plus each clip, after trims).
