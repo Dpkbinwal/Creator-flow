@@ -11,6 +11,7 @@ import { ApprovalService, type ApprovalDecisionEvent } from '../../approval/publ
 import { AuditService } from '../../audit/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
 import { type AuthContext, Policy } from '../../auth/public';
+import { SKILL_PINS } from '../../content/public';
 import { ACTIVE_STEP, EngineService } from './engine.service';
 
 const conflict = (code: 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION', message: string) => new AppError(409, code, message);
@@ -107,7 +108,7 @@ export class RunsService implements OnModuleInit {
         const r = await tx.workflowRun.create({
           data: {
             workspaceId: a.workspaceId, projectId, videoId: video.id, templateKey: input.templateKey, runMode: ws.defaultRunMode,
-            videoMode: settings.videoMode, createdBy: a.userId, options: { ...(input.simulate ? { simulate: input.simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
+            videoMode: settings.videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(input.simulate ? { simulate: input.simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
           },
         });
         await tx.workflowStep.createMany({

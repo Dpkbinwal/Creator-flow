@@ -1,0 +1,7 @@
+{
+  "version": "research@1",
+  "digests": {
+    "with-signal": "cc0c2187c6ec589e",
+    "no-signals": "fc31b29f3beafa29"
+  }
+}

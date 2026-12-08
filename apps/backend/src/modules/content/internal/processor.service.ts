@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, CLAIM_VERDICTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
+import { BadOutputError, CLAIM_VERDICTS, PermanentError, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
@@ -10,6 +10,7 @@ import { IntelService, quoteMatches } from '../../intel/public';
 import { LearningService } from '../../learning/public';
 import { MediaService } from '../../media/public';
 import { graphicScenes, lookRef, storyboardLookLines, storyboardStyle, StyleLookService } from '../../style/public';
+import { digest, SKILL_PINS, skillByVersion } from './skills';
 import { factCheckPrompt, fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, splitSentences, storyboardPrompt, type Prompt, type TrendSignal } from './prompts';
 import { trendSignalsFor } from './trends';
 
@@ -23,7 +24,9 @@ const findBanned = (text: string, banned: string[]) =>
   banned.filter((w) => new RegExp(`(^|[^\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu').test(text));
 
 interface Ctx {
-  req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number };
+  req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number; skills?: Record<string, string> };
+  /** docs/29 §5.4: digest of the step's main skill input (its first structured call), recorded with the output. */
+  inputDigest?: string;
   /** The run's video with its effective settings (video override, else project default) — docs/23. */
   project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string };
   client: { name: string; lockedNiche: { title: string; audience: string } | null }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
@@ -50,13 +53,21 @@ export class ContentProcessor {
 
   async process(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
     const ctx = await this.context(req);
-    switch (req.node) {
+    // docs/29 §5.4: the run pinned each step's skill version at start; a pin this build cannot serve fails clearly.
+    const pin = ctx.runOptions.skills?.[req.node] ?? SKILL_PINS[req.node] ?? null;
+    if (pin && !skillByVersion(pin)) throw PermanentError(`This run was started with skill ${pin}, which this version of CreatorFlow no longer has. Start a new run.`);
+    const res = await this.dispatch(ctx, signal);
+    return pin ? { ...res, data: { ...res.data, skill: pin, inputDigest: ctx.inputDigest ?? null } } : res;
+  }
+
+  private dispatch(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
+    switch (ctx.req.node) {
       case 'niche': return this.niche(ctx, signal);
       case 'research': return this.research(ctx, signal);
       case 'script': return this.script(ctx, signal);
       case 'story': return this.storyboard(ctx, signal);
       case 'voice': return this.voice(ctx, signal);
-      default: throw new Error(`not a content node: ${req.node}`);
+      default: throw new Error(`not a content node: ${ctx.req.node}`);
     }
   }
 
@@ -88,6 +99,7 @@ export class ContentProcessor {
   /** One structured model call, validated; an invalid answer gets exactly one repair attempt, then BadOutputError. */
   private async structured<I, O>(ctx: Ctx, prompt: Prompt<I, O>, input: I, signal: AbortSignal): Promise<{ value: O; calls: UsageCall[] }> {
     const user = prompt.render(input);
+    ctx.inputDigest ??= digest({ skill: prompt.version, input });
     const breakFirst = ctx.req.simulate?.badOutput === ctx.req.node;
     const first = await this.gateway.call<string>(ctx.scope, 'text', {
       kind: 'text', promptId: prompt.id, promptVersion: prompt.version, system: prompt.system, user, maxOutTokens: prompt.maxOutTokens,

@@ -1,0 +1,8 @@
+{
+  "version": "script@1",
+  "digests": {
+    "english-30s": "71c8165465f59699",
+    "hindi-15s": "4c246bf8cdeede77",
+    "playbook-hook": "ced06fe36708d204"
+  }
+}

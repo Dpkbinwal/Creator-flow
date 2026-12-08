@@ -25,7 +25,7 @@ interface Envelope { runId: string; stepId: string; taskId: string | null; works
 const jobLogFields = (queue: string, job: Job<Envelope>) => ({
   queue, jobId: job.id ?? null, runId: job.data?.runId ?? null, stepId: job.data?.stepId ?? null, taskId: job.data?.taskId ?? null, workspaceId: job.data?.workspaceId ?? null,
 });
-interface RunOptions { simulate?: Parameters<AiGateway['execute']>[0]['simulate'] }
+interface RunOptions { simulate?: Parameters<AiGateway['execute']>[0]['simulate']; /** docs/29 §5.4: skill pinned per step at run start. */ skills?: Record<string, string> }
 
 /** Retry schedule for TransientError (docs/07 §6): 10 s, 30 s, 2 m, 10 m, 30 m, ±20 % jitter. */
 const SCHEDULE_MS = [10_000, 30_000, 120_000, 600_000, 1_800_000];
@@ -193,7 +193,9 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     }
     const w = this.watch(step.runId, step.node);
     try {
-      const inputHash = sha256(`${step.runId}|${step.node}|r${step.regen}`);
+      // docs/29 §5.4: the pinned skill version is part of the step's identity (runs from before pinning keep their old hash).
+      const pin = (step.run.options as RunOptions | null)?.skills?.[step.node];
+      const inputHash = sha256(`${step.runId}|${step.node}|r${step.regen}${pin ? `|${pin}` : ''}`);
       const existing = await this.prisma.stepOutput.findUnique({ where: { inputHash } });
       const req = { node: step.node as NodeId, runId: step.runId, stepId: step.id, attempt: step.attempt, regen: step.regen, simulate: (step.run.options as RunOptions).simulate, context: await this.context(step.runId) };
       // Content steps (niche … voice) have real processors; the rest still use the gateway's stand-in.

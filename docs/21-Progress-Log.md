@@ -170,6 +170,45 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 20: Skill Registry, first step (docs/29 §5.4) ✅
+- **The existing prompts are now versioned skills, with no behaviour change.**
+  - The six skills are `niche-finder` (niche@2), `idea-researcher` (research@1), `script-writer` (script@1), `storyboard-artist` (storyboard@1), `scene-rewriter` (scene@1) and `fact-checker` (factcheck@1).
+  - Registry: `modules/content/internal/skills.ts`.
+  - **Each skill declares:**
+    - the step it serves;
+    - its routing description;
+    - required capabilities;
+    - its context providers (brand kit, brief, style look, prior outputs, playbook, sources);
+    - its effect (spend) and cost class;
+    - its evals.
+  - Permissions still come from the engine and the policy layer, never from a skill.
+- **Evals:** 10 golden inputs, 1–3 per skill. Their graders check:
+  - schema validity;
+  - determinism;
+  - each skill's own checks (for example: no banned word, hook ≤ 14 words, the fact checker catches the seeded contradiction, the storyboard keeps the scene count);
+  - **no output change in simulation:** the digest of each simulated output must match `skills/<name>/evals/golden.json`.
+- **Open Agent Skills export:**
+  - `pnpm --filter backend skills:export` writes `apps/backend/skills/<name>/SKILL.md`. It has `name` and `description` frontmatter plus metadata, and the instructions are the prompt's system text. The same command refreshes the golden digests.
+  - CI fails when a SKILL.md is out of date, or when a prompt change alters output without re-exporting.
+- **Reproducibility:**
+  - Every new run pins each step's skill version in `options.skills` at start.
+  - The step's idempotency hash now includes the pinned version. Runs from before this keep their old hash.
+  - Each content step's output records `skill` and an `inputDigest` (hash of the skill version and its first structured input).
+  - A run pinned to a skill version this build no longer has fails with a clear PermanentError ("start a new run").
+- **Not yet:**
+  - replacing the processors' `handles()` chain with a `StepHandlerRegistry`;
+  - context providers replacing `Ctx`, and data-driven artifact mappers;
+  - the nightly live evals with a small budget;
+  - the new skills (hook-writer, repurpose, brand-consistency, caption-writer, visual-qc, insight-summariser).
+- **Tests:**
+  - `test/stage4-skills.spec.ts` 15/15:
+    - the registry;
+    - every skill's evals against golden digests;
+    - every SKILL.md in sync;
+    - a changed output is caught;
+    - a real run stores the pins, and its script output records `skill` and `inputDigest`.
+  - Regressions all pass (79/79): phase2, phase3, phase4, stage2-lanes (redelivery / idempotency), g3-music (regenerate), g1-languages, stage5-learning, stage5-factcheck.
+
 ### 2026-12-08 — Stage 4 batch 19: policy layer and tool projection (docs/29 §5.1, §5.5) ✅
 - **One action table** (`modules/auth/internal/policy.ts`), a closed list of 26 actions (`client.read` … `run.start`, `post.schedule`, `approval.decide`). Each action declares:
   - a minimum role;
