@@ -13,6 +13,7 @@ import { cloudflareImageAdapter } from './cloudflare';
 import type { AlignOutput, SynthInput, SynthOutput } from './engines/voice';
 import { geminiTextAdapter, geminiTtsAdapter } from './gemini';
 import { groqTextAdapter, groqWhisperAdapter } from './groq';
+import { falImageAdapter, falVideoAdapter } from './fal';
 import { replicateVideoAdapter } from './replicate';
 import { pexelsAdapter, pixabayAdapter, type StockClip, type StockInput } from './stock';
 import type { NodeRequest } from './types';
@@ -27,11 +28,14 @@ export interface ImageInput {
   /** FR-SB-03: a character reference image. Providers with image input use it; text-only ones (FLUX schnell on
    * Cloudflare) rely on the character description, which is always in the prompt too. */
   reference?: Buffer;
+  /** docs/34: style negative prompt and LoRA, for providers that take them. */
+  negativePrompt?: string;
+  lora?: { url: string; scale: number };
 }
 /** Word timings for a known script (alignment, not recognition: captions keep the script words; spike S6). */
 export interface TranscribeInput { wav: Buffer; text: string; language: string; durationMs: number }
 /** Image-to-video for one scene (Premium). The production step conforms the result to the scene's size and length. */
-export interface VideoInput { png: Buffer; prompt: string; durationMs: number; width: number; height: number; fps: number; seed: string }
+export interface VideoInput { png: Buffer; prompt: string; durationMs: number; width: number; height: number; fps: number; seed: string; /** docs/34 */ negativePrompt?: string }
 
 export interface LiveAdapter {
   /** Whole-node calls (providers that produce a step's output directly). */
@@ -62,6 +66,18 @@ export const LIVE_ADAPTERS: Record<string, LiveAdapter> = {
   'groq-whisper': groqWhisperAdapter(),
   'cloudflare-flux': cloudflareImageAdapter(),
   'replicate-wan': replicateVideoAdapter(),
+  // docs/34: fal.ai, one key for every model (keyGroup 'fal').
+  'fal-flux': falImageAdapter('fal-flux'),
+  'fal-flux-kontext-pro': falImageAdapter('fal-flux-kontext-pro'),
+  'fal-flux-kontext-lora': falImageAdapter('fal-flux-kontext-lora'),
+  'fal-veo-lite': falVideoAdapter('fal-veo-lite'),
+  'fal-wan': falVideoAdapter('fal-wan'),
+  'fal-kling-std': falVideoAdapter('fal-kling-std'),
+  'fal-hailuo': falVideoAdapter('fal-hailuo'),
+  'fal-veo-fast': falVideoAdapter('fal-veo-fast'),
+  'fal-kling-pro': falVideoAdapter('fal-kling-pro'),
+  'fal-veo': falVideoAdapter('fal-veo'),
+  'fal-seedance': falVideoAdapter('fal-seedance'),
   pexels: pexelsAdapter(),
   pixabay: pixabayAdapter(),
 };

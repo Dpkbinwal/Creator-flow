@@ -56,6 +56,17 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | F2 | Real Claude adapter | ✅ (needs a funded key) | 2026-11-27 | 2026-11-27 | **Done:** official `@anthropic-ai/sdk` 1.8.0 adapter for Claude Haiku/Sonnet/Opus 5.5; the gateway text path now reaches live adapters (content steps + Motion HTML); streaming, adaptive thinking, cacheable system prompt, cache-aware billing, error mapping. **8/8** against a local fake of the Messages API (incl. end to end with `AI_SIMULATE=false`); phase3 + phase4 **37/37**. Goes live with a key that has credits |
 | GA | Go-live | 🟡 ready to sign | 2026-11-27 | | **Software done; sign-offs pending:** Admin › Launch measures and records the go-live checklist (25 items) and the Business Owner's decision (refused while anything required blocks); UAT feedback per video; AI-content labels on posts (NFR-CMP-04); draft privacy/terms/data deletion pages + Meta deletion callback; production stack (Docker images, Cloudflare Tunnel, Redis password) and a start-up guard. GA API 8/8, GA browser 8/8. **M6 waits for** platform approvals, real keys, pilots/UAT and the sign-offs |
 
+### AI Video Styles (docs/34) — branch `feature/video-styles`
+| Phase | Name | Status | Date | Notes |
+|---|---|---|---|---|
+| VS-0 | Style benchmark (real renders, blind ranking) | 🟡 harness ready | 2026-12-09 | `pnpm --filter @cf/backend style-bench` estimates for free (192 calls ≈ $133). **Waits for** a funded `FAL_KEY` and the owner's OK to spend up to $150 (`-- --run`) |
+| VS-1 | Foundations: style catalog, fal.ai adapters, style routing | ✅ | 2026-12-09 | 12 styles × 3 tiers, 11 fal models (FLUX Kontext, Kling, Veo, Hailuo, Wan, Seedance), one key per vendor (key groups), platform `FAL_KEY`, provider contract 1.3.0. Tests 19/19 + regression suites green |
+| VS-2 | Styles in the pipeline | ⬜ | | |
+| VS-3 | Credits | ⬜ | | |
+| VS-4 | Style UX | ⬜ | | |
+| VS-5 | Quality loop | ⬜ | | |
+| VS-6 | Mobile | ⬜ | | Plan only |
+
 ---
 
 ## 2. Decisions log
@@ -169,6 +180,18 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-09 — AI Video Styles, Phase 1: catalog, fal.ai, style routing ✅ (docs/34)
+- **Plan**: [34-AI-Video-Styles-Plan](34-AI-Video-Styles-Plan.md). Owner decisions: credits on top of plans, fal.ai first (Replicate backup), all 12 styles, Auto model choice with a quality tier (Standard / Pro / Ultra).
+- **Style catalog** (`packages/shared/src/video-styles.ts`): 12 styles with versioned recipes (style prompt, negative prompt, camera, motion, caption style, music), a scene kit, FFmpeg finishing passes, and a render plan per tier: `code` (Claude HTML), `hybrid` (AI stills + Ken Burns) or `ai_video` (image-to-video on hero scenes). `resolveStyleRoute` turns style + tier + plan into the provider order and hero seconds, and lowers a tier the plan does not allow.
+- **IP-safe prompts**: `styleTermProblems` blocks studio, brand and franchise names; a test checks every recipe ("global illumination" stays allowed).
+- **fal.ai** (`ai-gateway/internal/fal.ts`): queue submit → poll → result → CDN download; cancel on stop; per-model clip lengths (Veo "6s", Kling "10"), sound off; error classes (content refusal → next provider). FLUX Kontext uses the edit endpoint when a reference is given (closes docs/29 V4 once live).
+- **Key groups**: all fal models share one key; a workspace stores it once. The platform's `FAL_KEY` serves credit-billed tiers when the workspace has none. `FAL_KEY` is blanked in tests.
+- **Gateway**: `preferList` + `paidStyle` on the call scope: a paid style tier may use its paid providers even when the workspace route is free-only; every other rule (fit, key, quota, breaker, budget) still applies.
+- **Phase 0 harness**: `style-bench` (estimate free; `--run` spends with a hard cap, blind review sheet + key).
+- **Tests**: video-styles 19/19; regression live-adapters 15/15, g2-video 13/13, phase3 20/20, stage4-capabilities 4/4, stage7-contracts 5/5 (own test DB `creatorflow_vstyles_test`, so the parallel session's Jest is untouched).
+- **Next**: Phase 2, styles in the pipeline.
+
 
 ### 2026-12-08 — Stage exit review ✅
 - Checked docs/29 §11 against what is built. **Stage 2 and Stage 7 exit criteria are met**; docs/29 status updated.

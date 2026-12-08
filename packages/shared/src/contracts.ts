@@ -19,7 +19,7 @@ export type ContractKind = (typeof CONTRACT_KINDS)[number];
 
 /** What this build of CreatorFlow implements, per contract. Bump the minor when adding an optional member. */
 export const HOST_CONTRACTS: Record<ContractKind, { current: string; supported: string[] }> = {
-  provider: { current: '1.2.0', supported: ['1'] },
+  provider: { current: '1.3.0', supported: ['1'] },
   social: { current: '1.1.0', supported: ['1'] },
   skill: { current: '1.1.0', supported: ['1'] },
   tool: { current: '1.0.0', supported: ['1'] },
@@ -94,7 +94,11 @@ export type ProviderOperationKind = 'text' | 'image' | 'video' | 'speech' | 'tra
 /** What one operation of a provider can do; the router matches requests on these (docs/29 §5.3). */
 export interface ProviderOperationV1 {
   kind: ProviderOperationKind;
-  features?: { references?: number; tools?: boolean; streaming?: boolean; aspect?: string[]; maxDurationS?: number; contextTokens?: number; languages?: string[] };
+  features?: {
+    references?: number; tools?: boolean; streaming?: boolean; aspect?: string[]; maxDurationS?: number; contextTokens?: number; languages?: string[];
+    /** @since 1.3 (docs/34): image takes a style LoRA; video animates a still; video can make sound; price band. */
+    lora?: boolean; i2v?: boolean; audio?: boolean; band?: 'budget' | 'mid' | 'top';
+  };
   limits?: { rpm?: number; rpd?: number; concurrency?: number; maxBytes?: number };
   /** Price per unit; the gateway turns units into USD for estimates, holds and ai_usage. @since 1.1 */
   price?: { kind: 'free' | 'tokens' | 'per_image' | 'per_1k_chars' | 'per_second' | 'per_minute'; usd?: number; inPerM?: number; outPerM?: number };

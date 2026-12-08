@@ -51,8 +51,31 @@ export interface ProviderDef {
   /** docs/27: reads images in a text call (style references). The router skips the others for image-bearing calls. */
   vision?: boolean;
   /** docs/29 §5.3: what an operation accepts beyond its capability. references = character/style images it can condition on. */
-  features?: { references?: number };
+  features?: ProviderFeatures;
+  /**
+   * docs/34: providers that share one vendor account share one key (every fal.ai model uses the same fal key). A
+   * workspace stores the key once, on any provider of the group, and the others use it.
+   */
+  keyGroup?: string;
 }
+
+/** docs/29 §5.3 + docs/34 §3: what a provider's operation accepts, matched by the router (`fit`). */
+export interface ProviderFeatures {
+  /** Character/style reference images it can condition on. */
+  references?: number;
+  /** Image: accepts a style LoRA. */
+  lora?: boolean;
+  /** Video: animates a still (image-to-video). Every video provider in the catalog is image-to-video today. */
+  i2v?: boolean;
+  /** Video: the longest clip it makes in one call, in seconds (longer scenes are slowed/held by conformClip). */
+  maxClipSec?: number;
+  /** Video: can generate a soundtrack with the clip (off by default; the edit step owns the audio). */
+  audio?: boolean;
+  /** docs/34 §2: the price band a video model sits in (budget, mid, top). */
+  band?: VideoBand;
+}
+export const VIDEO_BANDS = ['budget', 'mid', 'top'] as const;
+export type VideoBand = (typeof VIDEO_BANDS)[number];
 
 // docs/10 §2. Claude model ids per docs/10 §6. Verify prices against each vendor before go-live.
 export const PROVIDERS: ProviderDef[] = [
@@ -66,7 +89,12 @@ export const PROVIDERS: ProviderDef[] = [
   // images
   { id: 'comfyui-flux', label: 'ComfyUI · FLUX.1-schnell', vendor: 'ComfyUI (local)', model: 'flux1-schnell', capabilities: ['image'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 2 },
   { id: 'cloudflare-flux', label: 'Cloudflare Workers AI · FLUX schnell', vendor: 'Cloudflare', model: '@cf/black-forest-labs/flux-1-schnell', capabilities: ['image'], tier: 'cloud_free', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 230 }, speed: 1, keyHint: '<account id>:<API token>' },
-  { id: 'fal-flux', label: 'fal · FLUX schnell', vendor: 'fal.ai', model: 'fal-ai/flux/schnell', capabilities: ['image'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_image', usd: 0.003 }, limits: {}, speed: 0.6, keyHint: 'fal key' },
+  { id: 'fal-flux', label: 'fal · FLUX schnell', vendor: 'fal.ai', model: 'fal-ai/flux/schnell', capabilities: ['image'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_image', usd: 0.003 }, limits: {}, speed: 0.6, keyHint: 'fal key', keyGroup: 'fal' },
+  // docs/34 §2: style keyframes. Kontext takes a reference image (character / style lock) — closes docs/29 V4.
+  // fal bills Kontext LoRA per megapixel rounded up ($0.035/MP): a 1080×1920 or 1024² still is 2 MP = $0.07.
+  // Endpoint ids and prices are third-party readings (Sep–Nov 2026): confirm on fal.ai in Phase 0 (docs/34 §6d).
+  { id: 'fal-flux-kontext-pro', label: 'fal · FLUX Kontext Pro', vendor: 'fal.ai', model: 'fal-ai/flux-pro/kontext', capabilities: ['image'], tier: 'cloud_paid', licence: { name: 'BFL API terms (via fal)', commercial: true }, price: { kind: 'per_image', usd: 0.04 }, limits: {}, speed: 0.8, keyHint: 'fal key', keyGroup: 'fal', features: { references: 1 } },
+  { id: 'fal-flux-kontext-lora', label: 'fal · FLUX Kontext + style LoRA', vendor: 'fal.ai', model: 'fal-ai/flux-kontext-lora', capabilities: ['image'], tier: 'cloud_paid', licence: { name: 'BFL API terms (via fal)', commercial: true }, price: { kind: 'per_image', usd: 0.07 }, limits: {}, speed: 0.9, keyHint: 'fal key', keyGroup: 'fal', features: { references: 1, lora: true } },
   // voice
   { id: 'kokoro', label: 'Kokoro-82M', vendor: 'Kokoro (local, CPU)', model: 'kokoro-82m', capabilities: ['speech'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.5, languages: ['en', 'hi'] },
   { id: 'gemini-tts', label: 'Gemini TTS', vendor: 'Google AI Studio', model: 'gemini-tts', capabilities: ['speech'], tier: 'cloud_free', licence: { name: 'Google API terms', commercial: true }, price: { kind: 'free' }, limits: { rpd: 100 }, speed: 0.8, keyHint: 'AIza…' },
@@ -77,13 +105,25 @@ export const PROVIDERS: ProviderDef[] = [
   { id: 'groq-whisper', label: 'Groq Whisper', vendor: 'Groq', model: 'whisper-large-v3-turbo', capabilities: ['transcribe'], tier: 'cloud_free', licence: { name: 'MIT (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 2000 }, speed: 0.3, keyHint: 'gsk_…' },
   // scene video
   { id: 'comfyui-wan', label: 'ComfyUI · Wan 2.x 1.3B', vendor: 'ComfyUI (local)', model: 'wan2.1-t2v-1.3b', capabilities: ['video'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 4 },
-  { id: 'replicate-wan', label: 'Replicate · Wan 2.x', vendor: 'Replicate', model: 'wan-video/wan-2.1-i2v-480p', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_second', usd: 0.05 }, limits: {}, speed: 1, keyHint: 'r8_…' },
+  { id: 'replicate-wan', label: 'Replicate · Wan 2.x', vendor: 'Replicate', model: 'wan-video/wan-2.1-i2v-480p', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_second', usd: 0.05 }, limits: {}, speed: 1, keyHint: 'r8_…', features: { i2v: true, maxClipSec: 5, band: 'budget' } },
+  // docs/34 §2: style video models on fal.ai, by price band. Image-to-video only (keyframe-first keeps every scene on style).
+  // Per-second prices without audio; fal bills the clip length it makes, so units = the clip seconds chosen (fal.ts).
+  { id: 'fal-veo-lite', label: 'fal · Veo 3.1 Lite', vendor: 'fal.ai', model: 'fal-ai/veo3.1/lite/image-to-video', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Google API terms (via fal)', commercial: true }, price: { kind: 'per_second', usd: 0.03 }, limits: {}, speed: 0.8, keyHint: 'fal key', keyGroup: 'fal', features: { i2v: true, maxClipSec: 8, audio: true, band: 'budget' } },
+  { id: 'fal-wan', label: 'fal · Wan i2v', vendor: 'fal.ai', model: 'fal-ai/wan/v2.6/image-to-video', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_second', usd: 0.1 }, limits: {}, speed: 1, keyHint: 'fal key', keyGroup: 'fal', features: { i2v: true, maxClipSec: 10, band: 'budget' } },
+  { id: 'fal-kling-std', label: 'fal · Kling 3 Standard', vendor: 'fal.ai', model: 'fal-ai/kling-video/v3/standard/image-to-video', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Kling API terms (via fal)', commercial: true }, price: { kind: 'per_second', usd: 0.084 }, limits: {}, speed: 1.2, keyHint: 'fal key', keyGroup: 'fal', features: { i2v: true, maxClipSec: 10, band: 'mid' } },
+  { id: 'fal-hailuo', label: 'fal · Hailuo 02 Pro', vendor: 'fal.ai', model: 'fal-ai/minimax/hailuo-02/pro/image-to-video', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'MiniMax API terms (via fal)', commercial: true }, price: { kind: 'per_second', usd: 0.08 }, limits: {}, speed: 1.2, keyHint: 'fal key', keyGroup: 'fal', features: { i2v: true, maxClipSec: 10, band: 'mid' } },
+  { id: 'fal-veo-fast', label: 'fal · Veo 3.1 Fast', vendor: 'fal.ai', model: 'fal-ai/veo3.1/fast/image-to-video', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Google API terms (via fal)', commercial: true }, price: { kind: 'per_second', usd: 0.1 }, limits: {}, speed: 1, keyHint: 'fal key', keyGroup: 'fal', features: { i2v: true, maxClipSec: 8, audio: true, band: 'mid' } },
+  { id: 'fal-kling-pro', label: 'fal · Kling 3 Pro', vendor: 'fal.ai', model: 'fal-ai/kling-video/v3/pro/image-to-video', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Kling API terms (via fal)', commercial: true }, price: { kind: 'per_second', usd: 0.112 }, limits: {}, speed: 1.4, keyHint: 'fal key', keyGroup: 'fal', features: { i2v: true, maxClipSec: 10, band: 'mid' } },
+  { id: 'fal-veo', label: 'fal · Veo 3.1', vendor: 'fal.ai', model: 'fal-ai/veo3.1/image-to-video', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'Google API terms (via fal)', commercial: true }, price: { kind: 'per_second', usd: 0.2 }, limits: {}, speed: 1.6, keyHint: 'fal key', keyGroup: 'fal', features: { i2v: true, maxClipSec: 8, audio: true, band: 'top' } },
+  { id: 'fal-seedance', label: 'fal · Seedance 2.0', vendor: 'fal.ai', model: 'fal-ai/bytedance/seedance/v2/image-to-video', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'ByteDance API terms (via fal)', commercial: true }, price: { kind: 'per_second', usd: 0.3 }, limits: {}, speed: 1.6, keyHint: 'fal key', keyGroup: 'fal', features: { i2v: true, maxClipSec: 10, band: 'top' } },
   { id: 'ltx-fast', label: 'LTX-2.5 Fast', vendor: 'Lightricks', model: 'ltx-2.5-fast-720p', capabilities: ['video'], tier: 'cloud_paid', licence: { name: 'LTX commercial terms', commercial: true }, price: { kind: 'per_second', usd: 0.09 }, limits: {}, speed: 0.7, keyHint: 'ltx key' },
   // stock footage (FR-VID-02, Cheap mode): free libraries; each clip records its source, author and licence
   { id: 'pexels', label: 'Pexels videos', vendor: 'Pexels', model: 'videos/search', capabilities: ['stock'], tier: 'cloud_free', licence: { name: 'Pexels License', commercial: true }, price: { kind: 'free' }, limits: { rpd: 600 }, speed: 0.4, keyHint: 'Pexels API key' },
   { id: 'pixabay', label: 'Pixabay videos', vendor: 'Pixabay', model: 'api/videos', capabilities: ['stock'], tier: 'cloud_free', licence: { name: 'Pixabay Content License', commercial: true }, price: { kind: 'free' }, limits: { rpd: 5000 }, speed: 0.4, keyHint: 'Pixabay API key' },
 ];
 export const providerDef = (id: string) => PROVIDERS.find((p) => p.id === id);
+/** docs/34: the providers that share `id`'s key (itself included). */
+export const keySiblings = (id: string) => { const g = providerDef(id)?.keyGroup; return g ? PROVIDERS.filter((p) => p.keyGroup === g).map((p) => p.id) : [id]; };
 
 /**
  * The main capability each pipeline node uses. null = internal work (no AI provider). The Voice step also makes a

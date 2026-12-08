@@ -65,6 +65,13 @@ export interface CallScope {
   label?: string;
   /** A provider to try first (FR-MOT-02: the project's Motion HTML writer). The route stays as the fallback. */
   prefer?: string | null;
+  /**
+   * docs/34 §3: a video style's provider order (resolveStyleRoute). Tried first, in order, before the route. When
+   * `paidStyle` is set the user is paying credits for this tier, so these providers may use paid tiers even when the
+   * workspace's route mode is free-only; every other rule (key, quota, breaker, budget, fit) still applies.
+   */
+  preferList?: string[];
+  paidStyle?: boolean;
 }
 
 /** docs/27: an image sent with a text call (JPEG or PNG bytes). */
@@ -80,9 +87,13 @@ export type CallRequest =
   /** A still per scene (Cheap and Premium modes). Returns a PNG. */
   | { kind: 'image'; prompt: string; caption: string; palette: { bg: string; fg: string; accent: string }; sceneNo: number; seed: string; width: number; height: number;
       /** FR-SB-03: the storyboard's character reference image, for providers that accept an image input. */
-      reference?: Buffer }
+      reference?: Buffer;
+      /** docs/34: the style's negative prompt and LoRA (providers that take them; the rest ignore them). */
+      negativePrompt?: string; lora?: { url: string; scale: number } }
   /** Image-to-video per scene (Premium mode). Returns an MP4 without audio. */
-  | { kind: 'video'; png: Buffer; prompt: string; durationMs: number; seed: string; width: number; height: number; fps: number }
+  | { kind: 'video'; png: Buffer; prompt: string; durationMs: number; seed: string; width: number; height: number; fps: number;
+      /** docs/34: style negative prompt. */
+      negativePrompt?: string }
   /**
    * FR-VID-02: a stock clip for a Cheap-mode scene. Returns StockClip | null (null = no good match: use Ken Burns).
    * `png` is the scene's still, used only by the simulator to stand in for footage.

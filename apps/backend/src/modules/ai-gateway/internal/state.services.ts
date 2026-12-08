@@ -1,7 +1,7 @@
 // Small stateful pieces of the gateway: keys (Postgres, encrypted), routes (Postgres), circuit breakers and
 // simulation faults (Redis, rebuildable), daily quotas (Postgres, survives a Redis wipe).
 import { Injectable } from '@nestjs/common';
-import { CAPABILITIES, maskKey, PRESET_ROUTES, providerDef, type AiRouteView, type Capability, type Mode, type Preset, type Price, type ProviderDef, type SimFault } from '@cf/shared';
+import { CAPABILITIES, keySiblings, maskKey, PRESET_ROUTES, PROVIDERS, providerDef, type AiRouteView, type Capability, type Mode, type Preset, type Price, type ProviderDef, type SimFault } from '@cf/shared';
 import { aiSimulation, config } from '../../../platform/config';
 import { decryptSecret, encryptSecret } from '../../../platform/crypto';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
@@ -45,13 +45,29 @@ export class KeysService {
 
   async all(workspaceId: string): Promise<Map<string, KeyState>> {
     const m = new Map<string, KeyState>();
-    for (const [id, r] of await this.rows(workspaceId)) m.set(id, { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: null });
+    const rows = await this.rows(workspaceId);
+    for (const [id, r] of rows) m.set(id, { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: null });
+    // docs/34: a key stored on one provider of a key group (e.g. fal) serves the whole group.
+    for (const def of PROVIDERS) {
+      if (m.has(def.id) || !def.keyGroup) continue;
+      const r = KeysService.groupRow(rows, def.id);
+      if (r) m.set(def.id, { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: null });
+    }
     return m;
   }
 
+  /** The key row for `providerId`: its own, else the newest one stored on a provider of its key group. */
+  private static groupRow<R extends { updatedAt: Date }>(rows: Map<string, R>, providerId: string): R | undefined {
+    const own = rows.get(providerId);
+    if (own) return own;
+    return keySiblings(providerId).map((id) => rows.get(id)).filter((r): r is R => !!r).sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
+  }
+
   async state(workspaceId: string, providerId: string): Promise<KeyState> {
-    const r = (await this.rows(workspaceId)).get(providerId);
+    const r = KeysService.groupRow(await this.rows(workspaceId), providerId);
     if (r) return { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: decryptSecret(r.secretEnc) };
+    // docs/34: credit-billed style models run on the platform's own fal key when the workspace has none.
+    if (config.FAL_KEY && providerDef(providerId)?.keyGroup === 'fal') return { configured: true, masked: maskKey(config.FAL_KEY), simulated: false, updatedAt: null, secret: config.FAL_KEY };
     return aiSimulation
       ? { configured: true, masked: 'sim-…auto', simulated: true, updatedAt: null, secret: `sim-auto-${providerId}` }
       : { configured: false, masked: null, simulated: false, updatedAt: null, secret: null };
