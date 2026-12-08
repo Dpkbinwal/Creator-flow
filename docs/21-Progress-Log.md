@@ -170,6 +170,39 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 22: MCP v3, tasks and idempotency (docs/29 §6.3) ✅
+- **Tasks (MCP tasks extension):**
+  - **How it is exposed:**
+    - `initialize` advertises `capabilities.tasks.requests.tools.call`.
+    - `tools/list` marks `start_run` with `execution.taskSupport: "optional"`.
+  - **Starting a task:** calling `start_run` with `params.task` returns a `CreateTaskResult`. **The task id is the workflow run id:** the durable run is the task, so there is no second state machine.
+  - **`tasks/get`** reads the run with the caller's own credentials and maps its status:
+    - running / paused → `working` (with a "n/m steps done" message);
+    - waiting → `input_required` ("Waiting for a person: pick_niche …");
+    - completed / failed / cancelled stay as they are, with readable messages.
+  - **`tasks/result`** returns the finished run (with `_meta io.modelcontextprotocol/related-task`). Before the run finishes it gives error -32002 "not finished, poll tasks/get".
+  - Another workspace's run, or a non-UUID, is an unknown task (-32602).
+  - Cancel is not offered: stopping a run stays with people.
+- **New tool `choose_niche`** (new policy action `niche.choose`, spend scope; the niche gate route now carries `@Act('niche.choose')`). It continues a run waiting at `pick_niche`. A read-only key does not see the tool.
+- **`idempotencyKey` on every write tool:**
+  - it is added automatically to every non-read tool's schema by the policy projection;
+  - a retry with the same key returns the first answer for 24 h, and for `start_run` as a task the same task;
+  - a concurrent duplicate gets "IN_PROGRESS";
+  - a refused call is forgotten, so it can be fixed and retried with the same key;
+  - keys are scoped by workspace, caller (key or user) and tool.
+- **Not yet:**
+  - MRTR `input_required` confirmation for `schedule_post`, and `server/discover` (both need the 2026-07-28 stateless spec in clients);
+  - `get_insights`;
+  - per-connection rate limits beyond the existing per-key limit;
+  - `traceparent` from `_meta` (comes with OpenTelemetry).
+- **Tests:**
+  - `test/stage4-mcp-tasks.spec.ts` 4/4:
+    - the capabilities and task / idempotency schema;
+    - idempotent create_project (one row; a new key makes a new project; a refused call can be retried);
+    - start_run as a task: the same key gives the same task and one run, then working → completed and tasks/result; a stranger gets an unknown task;
+    - a full run is input_required at pick_niche, tasks/result says not finished, and choose_niche continues it.
+  - Regressions all pass (48/48): stage4-mcp, stage4-policy, stage4-oauth, g3-niche-lock, phase4.
+
 ### 2026-12-08 — Stage 4 batch 21: Capability Registry, router side (docs/29 §5.3) ✅
 - **One place decides whether a provider fits a call** (`ai-gateway/internal/capabilities.ts` `fit()`). It replaces the scattered checks in the router.
   - **Hard requirements** (the provider is skipped, with the reason shown in the run log):

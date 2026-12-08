@@ -96,6 +96,7 @@ export class RunsController {
     return this.runs.stepCommand(a, id, node, command, sceneNo, guidance, withClips);
   }
 
+  @Act('niche.choose')
   @Post('runs/:id/gates/niche')
   niche(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.runs.pickNiche(a, id, parse(NicheGateBody, body).nicheIndex);

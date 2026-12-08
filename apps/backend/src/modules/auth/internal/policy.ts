@@ -53,6 +53,7 @@ export const ACTIONS = {
   'run.start': { minRole: 'editor', effect: 'spend', keys: true, label: 'start pipeline runs' },
   'run.control': { minRole: 'editor', effect: 'spend', keys: false, label: 'pause, resume, retry or regenerate steps' },
   'scene.regenerate': { minRole: 'editor', effect: 'spend', keys: true, label: 'regenerate a scene' },
+  'niche.choose': { minRole: 'editor', effect: 'spend', keys: true, label: 'choose a niche for a waiting run' },
   // ── publish ──
   'post.schedule': { minRole: 'editor', effect: 'publish', keys: true, label: 'schedule approved videos' },
   'post.cancel': { minRole: 'editor', effect: 'publish', keys: true, label: 'cancel scheduled posts' },

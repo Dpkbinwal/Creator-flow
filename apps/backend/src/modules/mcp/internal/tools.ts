@@ -25,6 +25,8 @@ export interface ToolDef {
   path(args: Args): string;
   /** JSON body for POST tools. */
   body?: (args: Args) => Record<string, unknown>;
+  /** docs/29 §6.3 tasks: long-running tools name the workflow run they started (the durable run is the task). */
+  task?: (body: unknown) => string | null;
   /** Optional trimming of the REST answer, to keep tool results small and to the point. */
   shape?: (body: unknown) => unknown;
 }
@@ -158,8 +160,23 @@ const DEFS: Omit<ToolDef, 'scope'>[] = [
     body: (a) => ({ templateKey: a.templateKey ?? 'full', topic: a.topic, targetSeconds: a.targetSeconds }),
     shape: (b) => {
       const r = b as { id?: string; runId?: string; status?: string };
-      return { runId: r.id ?? r.runId, status: r.status ?? 'running', next: 'Poll get_run_status with this runId. The video needs human approval before it is published.' };
+      return { runId: r.id ?? r.runId, status: r.status ?? 'running', next: 'Poll get_run_status with this runId (or tasks/get when started as a task). The video needs human approval before it is published.' };
     },
+    task: (b) => { const r = b as { id?: string; runId?: string } | null; return r?.runId ?? r?.id ?? null; },
+  },
+  {
+    name: 'choose_niche', title: 'Choose a niche for a run', action: 'niche.choose', method: 'POST',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: 'A run that starts with research waits for someone to pick one of its suggested niches (get_run_status shows gateReason "pick_niche"). Pick one by its index (0 = the first suggestion) and the run continues, spending AI budget.',
+    inputSchema: {
+      type: 'object',
+      properties: { runId: id('The waiting run'), nicheIndex: { type: 'integer', minimum: 0, maximum: 9, description: 'Index of the suggested niche (0-based)' } },
+      required: ['runId', 'nicheIndex'],
+      additionalProperties: false,
+    },
+    path: (a) => `/runs/${a.runId}/gates/niche`,
+    body: (a) => ({ nicheIndex: a.nicheIndex }),
+    shape: (b) => { const r = b as { id?: string; status?: string }; return { runId: r.id, status: r.status }; },
   },
   {
     name: 'get_review_status', title: 'Get review status', annotations: read, action: 'approval.read',
@@ -298,5 +315,8 @@ export const TOOLS: ToolDef[] = DEFS.map((t) => {
   const scope = scopeFor(t.action);
   if (!scope) throw new Error(`MCP tool ${t.name} uses ${t.action}, which apps may never call`);
   const base = annotationsFor(t.action);
+  // docs/29 §6.3: every write tool takes an idempotencyKey; a retry with the same key returns the first answer.
+  const props = t.inputSchema.properties;
+  if (ACTIONS[t.action].effect !== 'read') props.idempotencyKey = { type: 'string', minLength: 8, maxLength: 128, description: 'Any unique string per intended action (e.g. a UUID). Retrying with the same key returns the first result instead of doing the work twice.' };
   return { ...t, scope, annotations: { ...t.annotations, readOnlyHint: base.readOnlyHint, ...(ACTIONS[t.action].effect === 'read' ? { destructiveHint: false } : {}) } };
 });
