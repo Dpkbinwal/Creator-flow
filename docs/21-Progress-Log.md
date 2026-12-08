@@ -170,6 +170,17 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage exit review ✅
+- Checked docs/29 §11 against what is built. **Stage 2 and Stage 7 exit criteria are met**; docs/29 status updated.
+- Stage 5 exit pieces are covered in simulation by stage5-sources, stage5-factcheck and stage5-learning.
+- **Left, all needing the owner:**
+  - Track X platform reviews and Stage 3 live runs.
+  - Stage 4 exit with a real Claude client over OAuth.
+  - Stage 6 character match across 8 scenes (needs V4 reference images or a ComfyUI GPU box).
+  - V11 Remotion.
+  - pgvector (needs a Postgres image change, which means recreating the container).
+  - Converting production tables to partitions.
+
 ### 2026-12-08 — Shared Motion renders, ComfyUI, voice scaling, benchmark, 10k-a-month load test ✅
 - **Motion segments as shared work (V2):** a long Motion scene is split into 30-frame segments. Each segment is claimed with a Redis lease (renewed every 10 s; a lapsed lease is taken over) and saved in the bucket under `scratch/motion/<input hash>/`.
   - The worker running the scene queues up to `MOTION_HELPERS` (2) `motion.help` jobs on the render lane. Helpers render the free segments; the coordinator renders the rest, takes over any lapsed lease, fetches what others rendered and joins.
