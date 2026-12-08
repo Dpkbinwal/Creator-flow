@@ -145,6 +145,10 @@ model Workspace {
   couponRedemptions     CouponRedemption[]
   invoices              Invoice[]
   checkoutSessions      CheckoutSession[]
+  creditWallet          CreditWallet?
+  creditLedger          CreditLedger[]
+  creditHolds           CreditHold[]
+  creditPurchases       CreditPurchase[]
   apiKeys               ApiKey[]
   oauthGrants           OAuthGrant[]
   webhookEndpoints      WebhookEndpoint[]
@@ -2237,4 +2241,74 @@ model ClaimEvidence {
 
   @@index([claimId])
   @@map("claim_evidence")
+}
+
+/// docs/34 Phase 3 (migration 0081): credits on top of plans. planBalance expires at planPeriodEnd (the next grant
+/// replaces it); packBalance is purchased credits (may go below 0 when a run spent past its estimate); held = set aside
+/// for runs in progress. available = planBalance + packBalance − held.
+model CreditWallet {
+  workspaceId   String    @id @map("workspace_id") @db.Uuid
+  planBalance   Int       @default(0) @map("plan_balance")
+  packBalance   Int       @default(0) @map("pack_balance")
+  held          Int       @default(0)
+  planPeriodEnd DateTime? @map("plan_period_end") @db.Timestamptz(3)
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@map("credit_wallets")
+}
+
+/// Append-only: every wallet change, with the balances after it. Unique per idempotency key (a retried call is charged once).
+model CreditLedger {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  workspaceId    String    @map("workspace_id") @db.Uuid
+  kind           String // grant | expire | purchase | hold | release | spend | refund | adjust
+  credits        Int
+  planAfter      Int       @map("plan_after")
+  packAfter      Int       @map("pack_after")
+  heldAfter      Int       @map("held_after")
+  runId          String?   @map("run_id") @db.Uuid
+  packId         String?   @map("pack_id")
+  costUsd        Decimal?  @map("cost_usd") @db.Decimal(12, 6)
+  reason         String
+  idempotencyKey String    @unique @map("idempotency_key")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([runId])
+  @@map("credit_ledger")
+}
+
+/// One per paid-tier run: the estimate set aside at start, spent down by its paid calls, the rest released at the end.
+model CreditHold {
+  runId       String    @id @map("run_id") @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  credits     Int
+  remaining   Int
+  status      String    @default("open") // open | closed
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  closedAt    DateTime? @map("closed_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, status])
+  @@map("credit_holds")
+}
+
+/// A paid credit pack (one per paid checkout, keyed by its invoice).
+model CreditPurchase {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  packId      String    @map("pack_id")
+  credits     Int
+  invoiceId   String?   @unique @map("invoice_id") @db.Uuid
+  amount      Decimal   @db.Decimal(12, 2)
+  currency    String
+  paymentRef  String?   @map("payment_ref")
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@map("credit_purchases")
 }

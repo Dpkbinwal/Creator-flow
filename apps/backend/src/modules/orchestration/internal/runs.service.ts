@@ -1,7 +1,7 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { laneVideoMode, nodeDef, NODES, QUALITY_TIERS, resolveEnabledNodes, resolveStyleRoute, StartRunBody, TEMPLATES, type NodeId, type QualityTier } from '@cf/shared';
+import { estimateStyleCredits, laneVideoMode, nodeDef, NODES, planForTier, PLANS, resolveEnabledNodes, resolveStyleRoute, StartRunBody, TEMPLATES, type NodeId, type QualityTier } from '@cf/shared';
 import { AppError, Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
@@ -9,7 +9,7 @@ import { resolveVideo, touchVideo, videoTitle } from '../../../platform/videos';
 import { AiGateway } from '../../ai-gateway/public';
 import { ApprovalService, type ApprovalDecisionEvent } from '../../approval/public';
 import { AuditService } from '../../audit/public';
-import { EntitlementsService } from '../../billing/public/entitlements';
+import { CreditsService, EntitlementsService } from '../../billing/public/entitlements';
 import { type AuthContext, Policy } from '../../auth/public';
 import { SKILL_PINS } from '../../content/public';
 import { ACTIVE_STEP, EngineService } from './engine.service';
@@ -26,6 +26,7 @@ export class RunsService implements OnModuleInit {
     private readonly gateway: AiGateway,
     private readonly approvals: ApprovalService,
     private readonly entitlements: EntitlementsService,
+    private readonly credits: CreditsService,
   ) {}
 
   onModuleInit() {
@@ -88,9 +89,9 @@ export class RunsService implements OnModuleInit {
 
   // ───────────── start (POST /videos/:videoId/runs; POST /projects/:id/runs = the project's newest video) ─────────────
 
-  /** docs/34: the quality tiers this workspace's plan allows (Phase 3 gates them by plan; every tier until then). */
-  private async styleTiers(_workspaceId: string): Promise<QualityTier[]> {
-    return [...QUALITY_TIERS];
+  /** docs/34 §4: the quality tiers this workspace's plan allows (PLAN_TIERS). */
+  private async styleTiers(workspaceId: string): Promise<QualityTier[]> {
+    return this.credits.tiers(workspaceId);
   }
 
   async start(a: AuthContext, ref: { videoId: string } | { projectId: string }, input: z.output<typeof StartRunBody>) {
@@ -111,6 +112,8 @@ export class RunsService implements OnModuleInit {
       ? resolveStyleRoute(settings.style, settings.qualityTier, { durationS: input.targetSeconds ?? settings.targetSeconds, ...(settings.heroSeconds !== null ? { heroSeconds: settings.heroSeconds } : {}), allowedTiers: await this.styleTiers(a.workspaceId) })
       : null;
     const videoMode = styleRoute ? laneVideoMode(styleRoute.lane) : settings.videoMode;
+    // docs/34 §4: a paid tier sets its estimated credits aside at start (402 CREDITS_NEEDED when the wallet is short).
+    const estimate = styleRoute ? estimateStyleCredits(styleRoute, input.targetSeconds ?? settings.targetSeconds) : null;
 
     try {
       const run = await this.prisma.$transaction(async (tx) => {
@@ -126,11 +129,17 @@ export class RunsService implements OnModuleInit {
         await tx.workflowStep.createMany({
           data: NODES.map((n, i) => ({ runId: r.id, workspaceId: a.workspaceId, node: n.id, position: i, status: enabled.has(n.id) ? 'pending' : 'disabled' })),
         });
+        if (estimate?.credits) await this.credits.hold(tx, a.workspaceId, r.id, estimate.credits, `Estimate: ${estimate.style}, ${estimate.tier}, ${estimate.heroSeconds}s AI motion`);
         await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'run.start', targetType: 'run', targetId: r.id, after: { projectId, videoId: video.id, templateKey: input.templateKey, nodes: [...enabled] }, ip: a.ip }, tx);
         return r;
       });
       await this.engine.tx(run.id, a.workspaceId, async (tx, emit) => {
         await this.engine.event(tx, emit, { runId: run.id, workspaceId: a.workspaceId, type: 'run.started', message: `Run started: ${TEMPLATES[input.templateKey].label}` });
+        if (styleRoute?.downgraded) {
+          const plan = planForTier(styleRoute.requestedTier);
+          await this.engine.event(tx, emit, { runId: run.id, workspaceId: a.workspaceId, type: 'step.event', message: `The ${styleRoute.requestedTier} tier needs the ${PLANS[plan].name} plan or above; this video uses ${styleRoute.tier}.` });
+        }
+        if (estimate?.credits) await this.engine.event(tx, emit, { runId: run.id, workspaceId: a.workspaceId, type: 'credits.held', message: `${estimate.credits} credits set aside for this video (${estimate.tier}, ${estimate.heroSeconds}s AI motion); unspent credits come back when it ends` });
         if (nicheLocked) await this.engine.event(tx, emit, { runId: run.id, workspaceId: a.workspaceId, type: 'step.event', message: `Niche discovery skipped: the client's niche is locked to "${lock!.title}"` });
         await this.engine.advance(tx, emit, run.id);
       });

@@ -26,7 +26,7 @@ export const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
 // ───────────────────────── keys ─────────────────────────
 
-export interface KeyState { configured: boolean; masked: string | null; simulated: boolean; updatedAt: Date | null; secret: string | null }
+export interface KeyState { configured: boolean; masked: string | null; simulated: boolean; updatedAt: Date | null; secret: string | null; /** docs/34: the workspace's own key (BYOK): it pays the vendor itself, so no credits. */ own?: boolean }
 
 @Injectable()
 export class KeysService {
@@ -65,7 +65,7 @@ export class KeysService {
 
   async state(workspaceId: string, providerId: string): Promise<KeyState> {
     const r = KeysService.groupRow(await this.rows(workspaceId), providerId);
-    if (r) return { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: decryptSecret(r.secretEnc) };
+    if (r) return { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: decryptSecret(r.secretEnc), own: true };
     // docs/34: credit-billed style models run on the platform's own fal key when the workspace has none.
     if (config.FAL_KEY && providerDef(providerId)?.keyGroup === 'fal') return { configured: true, masked: maskKey(config.FAL_KEY), simulated: false, updatedAt: null, secret: config.FAL_KEY };
     return aiSimulation

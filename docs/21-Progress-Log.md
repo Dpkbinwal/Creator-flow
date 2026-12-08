@@ -62,7 +62,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | VS-0 | Style benchmark (real renders, blind ranking) | 🟡 harness ready | 2026-12-09 | `pnpm --filter @cf/backend style-bench` estimates for free (192 calls ≈ $133). **Waits for** a funded `FAL_KEY` and the owner's OK to spend up to $150 (`-- --run`) |
 | VS-1 | Foundations: style catalog, fal.ai adapters, style routing | ✅ | 2026-12-09 | 12 styles × 3 tiers, 11 fal models (FLUX Kontext, Kling, Veo, Hailuo, Wan, Seedance), one key per vendor (key groups), platform `FAL_KEY`, provider contract 1.3.0. Tests 19/19 + regression suites green |
 | VS-2 | Styles in the pipeline | ✅ | 2026-12-09 | Style on project/video (migration 0080), run keeps its resolved route, storyboard writes in the style, keyframes + hero clips on the style's models, FFmpeg finishing passes, new code-lane kits `comic_panel` and `lowpoly_3d`. Tests 29/29 + 9 regression suites green |
-| VS-3 | Credits | ⬜ | | |
+| VS-3 | Credits | ✅ | 2026-12-09 | Wallet, append-only ledger, run holds, packs (migration 0081); plan grants and tier gating; `GET /styles`, `/credits/*`; 402 `CREDITS_NEEDED`; pack checkout on the existing billing (simulated / Razorpay link, `credits` invoice). Ledger = ai_usage in tests. Tests 7/7 + 10 regression suites green |
 | VS-4 | Style UX | ⬜ | | |
 | VS-5 | Quality loop | ⬜ | | |
 | VS-6 | Mobile | ⬜ | | Plan only |
@@ -180,6 +180,16 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-09 — AI Video Styles, Phase 3: credits ✅ (docs/34 §4)
+- **Data** (migration 0081): `credit_wallets` (plan credits this period, purchased credits, held), `credit_ledger` (append-only, unique idempotency key, balances after each change), `credit_holds` (one per paid-tier run), `credit_purchases` (one per paid pack, keyed by its invoice).
+- **Rules** (`packages/shared/src/credits.ts`): 1 credit = $0.01; a paid call costs ceil(vendor cost × 100 × 2.5). Plan grants per period: Free 100, Starter 1,000, Creator 3,000, Agency/Enterprise 12,000 (the rest expires at the period end). Packs: 1k $10/₹899, 5k $45/₹3,999, 20k $160/₹13,999, valid 12 months. Tiers by plan: Free and Starter up to Pro, Creator and above get Ultra (a higher tier is lowered, and the run says which plan it needs).
+- **Flow**: run start estimates the credits (stills per scene + hero seconds on the route's first models) and sets them aside in the start transaction, or answers 402 `CREDITS_NEEDED` {needed, available, packs} and starts nothing. Each paid style call is charged in the transaction that writes its ai_usage row, with the same key, so it is never charged twice and the ledger always matches ai_usage. The run's unspent hold comes back when it completes, fails or is stopped. Standard and code-lane styles use no credits; a workspace's own fal key (BYOK) is not charged.
+- **Buying**: `POST /credits/packs/:id/checkout` uses the existing checkout (simulated test cards or a Razorpay payment link, GST for Indian buyers, account credit applied); the pack is credited once with a `credits` invoice, from the browser return or the webhook.
+- **API**: `GET /styles`, `/credits/wallet`, `/credits/ledger`, `/credits/packs`, `/credits/estimate` (docs/09 §2.13). Tables in docs/08 §3.11.
+- **Tests**: credits 7/7 (maths, plan gating, grant once per period, pack bought once and declined card, 402 then pack then run, Pro run reconciles with ai_usage and releases its hold, Standard spends nothing); regression billing 12/12, billing-phase2 8/8, billing-phase3 8/8, video-styles 19/19, video-styles-pipeline 10/10, live-adapters 15/15, g2-video 13/13, phase3 20/20, phase4 17/17.
+- **Follow-ups**: expiry job for packs older than 12 months, Admin credit adjustments screen (`CreditsService.adjust` exists), margin dashboard, re-hold when a failed run is retried.
+- **Next**: Phase 4, the style gallery and wallet in the web app.
 
 ### 2026-12-09 — AI Video Styles, Phase 2: styles in the pipeline ✅ (docs/34)
 - **Data** (migration 0080): `projects.default_style / default_quality_tier`, `videos.style / quality_tier / hero_seconds` (CHECK constraints). A video's own choice wins over its project's; no style = the pipeline is unchanged.

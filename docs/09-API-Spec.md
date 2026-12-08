@@ -259,6 +259,19 @@ Posts (§2.7) also carry `aiDisclosure` (default `true`), the platform's AI-cont
 | POST | `/review/batch/approvals/:approvalId/decision` · `/review/batch/videos/:videoId/late-decision` | public (Review token) | The client decides; ids must belong to the link's project |
 | GET | `/videos?from&to&clientId` · `/videos/attention` | EDT+ | Planned videos for the calendar (at most 62 days) · Dashboard "Needs you" (late, due within 6 h, paused schedules) |
 
+### 2.13 Video styles and credits (docs/34)
+
+| Method | Path | Role | Purpose |
+|---|---|---|---|
+| GET | `/styles` | any member | The 12 styles: lane and hero seconds per tier, whether the plan allows the tier, credits for a 60 s video |
+| GET | `/credits/estimate?style&tier&durationS&heroSeconds` | any member | Before a run: tier after plan gating (`downgraded`, `upgradeTo`), hero seconds, credits, models, `enough` |
+| GET | `/credits/wallet` | any member | Plan credits (this period), purchased credits, held, available; applies a due plan grant first |
+| GET | `/credits/ledger?cursor&limit` | any member | Append-only history (grant, expire, purchase, hold, spend, release, refund, adjust), newest first |
+| GET | `/credits/packs` | any member | Top-up packs (1k / 5k / 20k) with USD and INR prices |
+| POST | `/credits/packs/:id/checkout` | ADM | Same checkout as a plan (`/billing/checkout` with `{mode: "credits", packId}`): simulated page or Razorpay link; credited once on payment, with a `credits` invoice |
+
+Starting a run (`POST /projects/:id/runs`, `/videos/:videoId/runs`) for a Pro or Ultra style sets the estimate aside; a short wallet gives `402 CREDITS_NEEDED` with `details: {needed, available, packs}`. A tier the plan lacks is lowered (run event names the plan needed).
+
 ## 3. WebSocket (Socket.IO)
 
 **Connection:** `wss://<host>/ws` with the session cookie. The client then joins rooms; joining is authorised per workspace.

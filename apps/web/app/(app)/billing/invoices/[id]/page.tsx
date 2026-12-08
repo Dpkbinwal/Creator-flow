@@ -12,7 +12,7 @@ import { fmtDate, useInvoice } from '../../../../../lib/billing';
 const STATUS: Record<InvoiceStatus, { label: string; tone: 'ok' | 'warn' | 'bad' | 'neutral' }> = {
   paid: { label: 'Paid', tone: 'ok' }, open: { label: 'Open', tone: 'warn' }, failed: { label: 'Payment failed', tone: 'bad' }, void: { label: 'Void', tone: 'neutral' }, refunded: { label: 'Refunded', tone: 'neutral' },
 };
-const KIND = { subscription: 'Subscription', renewal: 'Renewal', upgrade: 'Upgrade (prorated)' } as const;
+const KIND = { subscription: 'Subscription', renewal: 'Renewal', upgrade: 'Upgrade (prorated)', credits: 'Credit pack' } as const;
 
 function Party({ title, p, fallback }: { title: string; p: InvoiceParty | null; fallback: string }) {
   return (

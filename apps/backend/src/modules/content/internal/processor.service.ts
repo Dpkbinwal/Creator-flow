@@ -401,7 +401,7 @@ export class ContentProcessor {
 
 /** A call's billing fields only (drops the payload, which may be a large audio buffer). */
 function strip(c: UsageCall & { data?: unknown; capability?: unknown }): UsageCall {
-  return { providerId: c.providerId, model: c.model, costUsd: c.costUsd, latencyMs: c.latencyMs, units: c.units, holdId: c.holdId, notes: c.notes, simulated: c.simulated };
+  return { providerId: c.providerId, model: c.model, costUsd: c.costUsd, latencyMs: c.latencyMs, units: c.units, holdId: c.holdId, notes: c.notes, simulated: c.simulated, ...(c.paidStyle ? { paidStyle: true } : {}) };
 }
 
 /**

@@ -5,7 +5,7 @@
 | Product | CreatorFlow AI |
 | Document | Plan: named video styles, quality tiers, fal.ai video models, credits |
 | Version | 1.0 (2026-12-09) |
-| Status | Phase 1 in progress; Phase 0 waits for a fal.ai key and a $150 spike cap |
+| Status | Phases 1–3 built (branch `feature/video-styles`); Phase 0 waits for a fal.ai key and a $150 spike cap |
 | Related | [10-AI-Model-Strategy](10-AI-Model-Strategy.md) · [26-Trending-Video-Styles](26-Trending-Video-Styles-Plan.md) · [27-Reference-Reel-Style](27-Reference-Reel-Style-Plan.md) · [29-Scale](29-Scale-and-Extensibility-Plan.md) · [31-Extension-Contracts](31-Extension-Contracts.md) |
 
 ## Context
@@ -246,3 +246,14 @@ The kits are deterministic and frame-stepped (virtual time, as Motion is today).
 - **Integration**: dev run with the fal key → one 30 s video per style. Check the `ai_usage` sum = the ledger debits, the estimate is within ±15% of actual, and a vendor failure falls back and refunds.
 - **E2E (web)**: pick style → preview 1 scene → render → wallet decremented → empty wallet hits the `credits_needed` gate → top-up (simulated Razorpay) resumes the run.
 - **Quality**: the `style-bench` script re-run; style-judge pass rate and benchmark time per mode recorded in docs/benchmarks.
+
+## 11. Build status (what is in the code)
+| Phase | State | What was built | Where |
+|---|---|---|---|
+| 0 Spike | 🟡 harness | `style-bench` estimates for free; `--run` spends with a hard cap and writes a blind review sheet | `apps/backend/src/style-bench.ts` |
+| 1 Foundations | ✅ | Style catalog (12 × 3 tiers), `resolveStyleRoute`, IP-term lint, 11 fal models with one shared key, queue adapter, provider contract 1.3.0 | `shared/video-styles.ts`, `ai-gateway/internal/fal.ts` |
+| 2 Pipeline | ✅ | Style on project/video (0080), route kept on the run, storyboard in the style, hero scenes as AI clips, finishing passes, kits `comic_panel` + `lowpoly_3d` | `production/internal/*`, `render.service.ts postFx` |
+| 3 Credits | ✅ | Wallet + ledger + run holds + packs (0081), plan grants and tier gating, estimate, 402 `CREDITS_NEEDED`, pack checkout (simulated / Razorpay link), BYOK calls are not charged | `shared/credits.ts`, `billing/internal/credits.*` |
+
+**Not built yet in Phase 3 (follow-ups):** expiry of purchased credits after 12 months (the date is stored; a nightly job will apply it), an Admin screen for credit adjustments (`CreditsService.adjust` exists), the margin dashboard, and re-holding credits when a failed run is retried (spends still go to the ledger).
+

@@ -167,6 +167,16 @@ erDiagram
 | `project_review_links` | id, workspace_id, project_id, token_hash, expires_at, revoked_at, last_used_at, client_email, message, created_by | **unique(token_hash)**, idx(project_id) | One link per project for the client; only the SHA-256 of the token is stored |
 | (per-video tables) | `video_id` on workflow_runs, scripts, storyboards, voice_tracks, motion_versions, media_versions, approvals, posts (required); media_assets, media_uploads (optional); content_ideas (= the video that used the idea) | Version keys per video: scripts (video_id, language, version), storyboards and voice_tracks (video_id, version), motion_versions (video_id, scene_no, version), media_versions (video_id, format, version); `one_active_run_per_video` (partial unique) | Trigger `cf_fill_video_id` attaches a row written with project_id only to the project's newest video (creating Video #1 if needed): a safety net for older writers, kept on purpose |
 
+### 3.11 Video styles and credits (docs/34, migrations 0080–0081)
+
+| Table | Key columns | Constraints | Notes |
+|---|---|---|---|
+| `projects` / `videos` (columns) | projects: default_style, default_quality_tier · videos: style, quality_tier, hero_seconds | CHECK tier in (`standard`,`pro`,`ultra`); hero_seconds 0–180 | NULL = no named style; a video's value wins over its project's. The run keeps the resolved route in `workflow_runs.options.styleRoute` |
+| `credit_wallets` | workspace_id (PK), plan_balance, pack_balance, held, plan_period_end | plan_balance ≥ 0, held ≥ 0 | Row-locked for every change. Plan credits are replaced each period (the rest expires); pack_balance may go below 0 when a run spends past its estimate |
+| `credit_ledger` | id, workspace_id, kind (`grant`/`expire`/`purchase`/`hold`/`release`/`spend`/`refund`/`adjust`), credits, plan_after, pack_after, held_after, run_id, pack_id, cost_usd, reason, idempotency_key | **unique(idempotency_key)**, idx(workspace_id, created_at), idx(run_id) | Append-only. A spend's key is its ai_usage key, so the ledger reconciles with ai_usage |
+| `credit_holds` | run_id (PK), workspace_id, credits, remaining, status (`open`/`closed`), closed_at | 0 ≤ remaining ≤ credits | One per paid-tier run; released when the run completes, fails or is stopped |
+| `credit_purchases` | id, workspace_id, pack_id, credits, invoice_id, amount, currency, payment_ref, expires_at | **unique(invoice_id)** | One per paid pack checkout (invoice kind `credits`); valid 12 months |
+
 ## 4. Data retention
 
 | Data | Retention |

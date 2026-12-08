@@ -37,6 +37,8 @@ export interface UsageCall {
   /** Fallback notes for the run log, e.g. "used backup provider Groq (Gemini Flash failed: 429)". */
   notes: string[];
   simulated: boolean;
+  /** docs/34 §4: a paid style-tier call (Pro / Ultra): charged in credits too, in the transaction that records it. */
+  paidStyle?: boolean;
 }
 
 export interface NodeResult extends UsageCall {

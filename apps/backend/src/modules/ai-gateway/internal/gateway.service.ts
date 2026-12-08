@@ -202,6 +202,8 @@ export class AiGatewayService {
         if (costUsd > 0) metrics.aiCostUsd.inc({ provider: id }, costUsd);
         return {
           data: data as T, capability, providerId: id, model: def.model, costUsd, latencyMs, units, holdId, simulated,
+          // docs/34 §4: credits pay for paid style calls on the platform's key; a workspace's own key (BYOK) pays the vendor.
+          ...(scope.paidStyle && costUsd > 0 && !(await this.keys.state(ws, id)).own ? { paidStyle: true } : {}),
           notes: [...(incidents.length ? [`${stepLabel}: used backup provider ${def.label} (${incidents.join('; ')})`] : []), ...(fitNote ? [`${stepLabel}: ${fitNote}`] : []), ...(deferred.note && def.tier !== 'local' ? [`${stepLabel}: ${deferred.note}`] : [])],
         };
       } catch (e) {
