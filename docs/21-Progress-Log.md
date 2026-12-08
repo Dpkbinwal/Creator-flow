@@ -64,7 +64,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | VS-2 | Styles in the pipeline | ✅ | 2026-12-09 | Style on project/video (migration 0080), run keeps its resolved route, storyboard writes in the style, keyframes + hero clips on the style's models, FFmpeg finishing passes, new code-lane kits `comic_panel` and `lowpoly_3d`. Tests 29/29 + 9 regression suites green |
 | VS-3 | Credits | ✅ | 2026-12-09 | Wallet, append-only ledger, run holds, packs (migration 0081); plan grants and tier gating; `GET /styles`, `/credits/*`; 402 `CREDITS_NEEDED`; pack checkout on the existing billing (simulated / Razorpay link, `credits` invoice). Ledger = ai_usage in tests. Tests 7/7 + 10 regression suites green |
 | VS-4 | Style UX | ✅ | 2026-12-09 | Style gallery (12 animated previews), tier switch with plan locks, AI-motion slider, live credit estimate; project default (Style page) and per-video style (video page); Credits panel in Billing; top-up dialog on 402. Browser check `e2e/video-styles.mjs` 8/8 |
-| VS-5 | Quality loop | ⬜ | | |
+| VS-5 | Quality loop | ✅ | 2026-12-09 | Safe zones (shared), scene judge `scene-qc@3` (style adherence + UI overlap), QC "not checked" list, pilot → style lock → series, post kit per render, own-voice upload (migration 0082). Tests 7/7 + 13 regression suites (103 tests) green |
 | VS-6 | Mobile | ⬜ | | Plan only |
 
 ---
@@ -180,6 +180,17 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-09 — AI Video Styles, Phase 5: quality loop ✅ (docs/34 §1c, §5)
+- **Safe zones** (`shared/quality-loop.ts`): the bands the platform UI covers, per frame shape (vertical: top 10 %, bottom 20 %, right rail 12 %). The caption safe-area check now uses them and says what it needs. The scene judge is told them too.
+- **Scene judge `scene-qc@3`**: given the video's named style. `off_style` fails a scene only when a style is named, so V8 remakes that scene automatically; `ui_overlap` (text or a face under the app's buttons) warns. Simulation flag `sceneQcOffStyle` for tests.
+- **Honest QC**: every report stores `unchecked` (migration 0082). It holds what QC never checks (facts and claims, how the voice sounds, the hook, rights to uploads) plus checks that could not run. The Studio QC card lists it under "Not checked automatically".
+- **Pilot → style lock → series**: `POST/GET/DELETE /projects/:id/style-lock` locks a finished pilot's style, tier, recipe version, character and reference image, and caption style. A video's style is its own, else the lock, else the project default. Runs copy the lock; the storyboard takes the locked character and reference image; the render takes the locked caption style.
+- **Post kit**: `GET/POST /videos/:id/post-kit` writes a caption, 3–5 hashtags and a cover line, plus the cover frame, for the newest render. It runs on the interactive worker lane, billed like other editor actions, with a deterministic simulated answer. The Publish form's defaults use it.
+- **Own voice**: `PUT /videos/:id/own-voice` with an uploaded MP3/WAV/M4A. The Voice step converts it (FFmpeg → 24 kHz mono WAV, at most 3 min), aligns it for captions and makes no speech call, so it uses no credits.
+- **Web**: on the video page, a Series look card (lock or re-lock to this video, unlock), a Post kit card (cover preview, copy caption) and a Your own voice card (upload, play, back to the AI voice). The project Style page shows the lock. The video style card says when it follows the lock.
+- **Tests**: `test/quality-loop.spec.ts` 7/7; 13 regression suites (103 tests: scene QC, formats, phase 5, styles pipeline, credits, publishing, voice, multi-video) green. Backend and web typecheck clean.
+- **Not built yet**: a separate pre-render frame check (today the judge reads the finished render and only failing scenes are remade), a style-score dashboard, and the ≥ 80 % style-pass benchmark (needs Phase 0's real models).
 
 ### 2026-12-09 — AI Video Styles, Phase 4: style UX ✅ (docs/34 §6)
 - **Style gallery** (`components/video-style.tsx`): 12 styles + "No named style", each with a small animated preview drawn in SVG (no assets; still for reduced motion), its description and the credits of a 60 s video per tier (locked tiers marked). Search box; works at phone width and in dark theme.

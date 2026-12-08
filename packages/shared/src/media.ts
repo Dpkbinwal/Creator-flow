@@ -26,6 +26,8 @@ export interface VideoSceneView {
 export interface QcCheck { id: string; label: string; result: 'pass' | 'warn' | 'fail'; detail: string; scenes?: number[] }
 export interface QcReportView {
   id: string; overall: 'pass' | 'warn' | 'fail'; checks: QcCheck[]; createdAt: string;
+  /** docs/34 Phase 5: what this QC run did not check (always-unchecked items plus checks that could not run). */
+  unchecked: string[];
   override: { by: string; reason: string; at: string } | null;
 }
 export interface MediaVersionView {

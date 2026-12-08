@@ -16,6 +16,9 @@ import { useScope } from '../../../../../../lib/video-scope';
 import { useVideoDetail, useVideos, VIDEO_STATUS } from '../../../../../../lib/videos';
 import { VideoDecisions } from '../../../../../../components/video-decisions';
 import { VideoStyleCard } from '../../../../../../components/video-style';
+import { OwnVoiceCard, PostKitCard, StyleLockCard } from '../../../../../../components/quality-loop';
+import { atLeast } from '../../../../../../lib/api';
+import { useMe } from '../../../../../../lib/session';
 import { ApiError, type Project } from '../../../../../../lib/api';
 import { useUpdateVideo } from '../../../../../../lib/videos';
 import type { VideoDetail } from '@cf/shared';
@@ -31,6 +34,7 @@ export default function VideoPage() {
   const runs = useProjectRuns(id); // VideoScope: this video's runs
   const studio = useVideo(id); // this video's Studio view: holds the final render
   useContentLive(id);
+  const { data: me } = useMe();
 
   if (detail.isLoading || project.isLoading) {
     return <div className="space-y-6"><Skeleton className="h-4 w-72" /><Skeleton className="h-[150px] rounded-card" /><div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]"><Skeleton className="h-[360px] rounded-card" /><Skeleton className="h-[480px] rounded-card" /></div></div>;
@@ -144,6 +148,10 @@ export default function VideoPage() {
         </div>
         <div className="min-w-0 space-y-6 xl:self-start">
           <VideoStylePanel v={v} project={p} etag={detail.data!.etag} />
+          {/* docs/34 Phase 5: pilot → series lock, the post kit, the creator's own voice. */}
+          <StyleLockCard projectId={p.id} videoId={v.id} hasRender={!!studio.data?.final} canEdit={atLeast(me?.role, 'editor')} />
+          <PostKitCard videoId={v.id} hasRender={!!studio.data?.final} />
+          <OwnVoiceCard v={v} projectId={p.id} locked={['published', 'cancelled', 'skipped'].includes(v.status)} />
           <VideoSettingsCard v={v} project={p} etag={detail.data!.etag} onReload={() => detail.refetch()} />
         </div>
       </div>
@@ -214,9 +222,9 @@ function VideoStylePanel({ v, project, etag }: { v: VideoDetail; project: Projec
   return (
     <VideoStyleCard
       title="Video style"
-      subtitle={own.style ? 'Set for this video.' : 'Follows the project. Pick one to change just this video.'}
+      subtitle={own.style ? 'Set for this video.' : v.styleLock?.applies ? 'Follows the series lock. Pick one to change just this video.' : 'Follows the project. Pick one to change just this video.'}
       value={{ style: own.style, qualityTier: own.qualityTier, heroSeconds: own.heroSeconds }}
-      inherited={{ style: project.defaultStyle ?? null, qualityTier: project.defaultQualityTier ?? 'standard' }}
+      inherited={v.styleLock?.applies && v.styleLock.style ? { style: v.styleLock.style, qualityTier: v.styleLock.qualityTier ?? 'standard' } : { style: project.defaultStyle ?? null, qualityTier: project.defaultQualityTier ?? 'standard' }}
       durationS={v.settings.targetSeconds}
       locked={['published', 'cancelled', 'skipped'].includes(v.status)}
       saving={update.isPending}

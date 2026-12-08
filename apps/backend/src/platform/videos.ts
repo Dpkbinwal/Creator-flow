@@ -1,6 +1,6 @@
 // Multi-video projects (docs/23, ADR-013). Every per-video row (run, script, storyboard, voice, media version,
 // approval, post) belongs to one Video; a Video's settings are overrides on top of its Project's defaults.
-import { Prisma, type PrismaClient, type Project, type Video, type VideoStatus } from '@prisma/client';
+import { Prisma, type PrismaClient, type Project, type StyleLock, type Video, type VideoStatus } from '@prisma/client';
 import { isScriptLanguage, QUALITY_TIERS, videoStyleDef, type QualityTier, type ScriptLanguage, type SocialPlatform, type VideoStyleId } from '@cf/shared';
 import { Errors } from './errors';
 
@@ -27,8 +27,16 @@ export function videoTitle(project: Pick<Project, 'title'>, video: Pick<Video, '
   return video.title ?? (video.seq === 1 ? project.title : `${project.title} #${video.seq}`);
 }
 
-export function settingsOf(project: Project, video: Video): VideoSettings {
+/** docs/34 Phase 5: a project with its style lock loaded (resolveVideo / runVideo load it). */
+export type ProjectWithLock = Project & { styleLock?: Pick<StyleLock, 'style' | 'qualityTier'> | null };
+
+/** The project's style lock applies to a video unless the video picked a different style of its own. */
+export const lockApplies = (project: ProjectWithLock, video: Pick<Video, 'style'>) =>
+  !!project.styleLock && (video.style === null || video.style === project.styleLock.style);
+
+export function settingsOf(project: ProjectWithLock, video: Video): VideoSettings {
   const lang = video.language ?? project.language;
+  const lock = lockApplies(project, video) ? project.styleLock! : null;
   return {
     title: videoTitle(project, video),
     topic: video.topic ?? project.topic,
@@ -39,8 +47,9 @@ export function settingsOf(project: Project, video: Video): VideoSettings {
     voiceSpeed: Number(video.voiceSpeed ?? project.voiceSpeed),
     platforms: (video.platforms.length ? video.platforms : project.platforms) as SocialPlatform[],
     publishAt: video.slotAt ?? (video.seq === 1 ? project.publishAt : null),
-    style: (videoStyleDef(video.style ?? project.defaultStyle ?? '')?.id ?? null),
-    qualityTier: ([video.qualityTier, project.defaultQualityTier].find((t): t is QualityTier => QUALITY_TIERS.includes(t as QualityTier)) ?? 'standard'),
+    // Precedence: the video's own value → the project's style lock (pilot → series) → the project default.
+    style: (videoStyleDef(video.style ?? lock?.style ?? project.defaultStyle ?? '')?.id ?? null),
+    qualityTier: ([video.qualityTier, lock?.qualityTier, project.defaultQualityTier].find((t): t is QualityTier => QUALITY_TIERS.includes(t as QualityTier)) ?? 'standard'),
     heroSeconds: video.heroSeconds ?? null,
   };
 }
@@ -53,7 +62,7 @@ export async function latestVideo(db: Db, project: Pick<Project, 'id' | 'workspa
   return db.video.findFirstOrThrow({ where: { projectId: project.id }, orderBy: { seq: 'desc' } });
 }
 
-export interface VideoScope { project: Project; video: Video; settings: VideoSettings }
+export interface VideoScope { project: ProjectWithLock; video: Video; settings: VideoSettings }
 
 /**
  * Resolves the video a request is about, inside the caller's workspace (404 otherwise).
@@ -63,10 +72,10 @@ export async function resolveVideo(db: Db, workspaceId: string, ref: { videoId: 
   if ('videoId' in ref) {
     const video = await db.video.findFirst({ where: { id: ref.videoId, workspaceId } });
     if (!video) throw Errors.notFound('Video');
-    const project = await db.project.findUniqueOrThrow({ where: { id: video.projectId } });
+    const project = await db.project.findUniqueOrThrow({ where: { id: video.projectId }, include: { styleLock: true } });
     return { project, video, settings: settingsOf(project, video) };
   }
-  const project = await db.project.findFirst({ where: { id: ref.projectId, workspaceId } });
+  const project = await db.project.findFirst({ where: { id: ref.projectId, workspaceId }, include: { styleLock: true } });
   if (!project) throw Errors.notFound('Project');
   const video = await latestVideo(db, project);
   return { project, video, settings: settingsOf(project, video) };
@@ -74,7 +83,7 @@ export async function resolveVideo(db: Db, workspaceId: string, ref: { videoId: 
 
 /** The video a run belongs to, with its project and effective settings (pipeline steps). */
 export async function runVideo(db: Db, run: { projectId: string; videoId: string }): Promise<VideoScope> {
-  const [project, video] = await Promise.all([db.project.findUniqueOrThrow({ where: { id: run.projectId } }), db.video.findUniqueOrThrow({ where: { id: run.videoId } })]);
+  const [project, video] = await Promise.all([db.project.findUniqueOrThrow({ where: { id: run.projectId }, include: { styleLock: true } }), db.video.findUniqueOrThrow({ where: { id: run.videoId } })]);
   return { project, video, settings: settingsOf(project, video) };
 }
 

@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { CreateVideoBody, UpdateVideoBody, VideosQuery, WorkspaceVideosQuery, type VideoAttentionView, type VideoBrief, type VideoDetail, type VideosView } from '@cf/shared';
+import { CreateVideoBody, OwnVoiceBody, UpdateVideoBody, VideosQuery, WorkspaceVideosQuery, type VideoAttentionView, type VideoBrief, type VideoDetail, type VideosView } from '@cf/shared';
 import { parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { Act, AuthContext, CurrentAuth } from '../../auth/public';
 import { VideosService } from './videos.service';
@@ -59,6 +59,14 @@ export class VideosController {
   ): Promise<VideoDetail> {
     const input = parse(UpdateVideoBody, body);
     const v = await this.videos.update(a, videoId, requireIfMatch(ifMatch), input);
+    setEtag(res, v.version);
+    return v;
+  }
+
+  /** docs/34 Phase 5: use the creator's own recording (an uploaded audio asset) instead of the synthetic voice. */
+  @Put('videos/:videoId/own-voice')
+  async ownVoice(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string, @Body() body: unknown, @Res({ passthrough: true }) res: Response): Promise<VideoDetail> {
+    const v = await this.videos.setOwnVoice(a, videoId, parse(OwnVoiceBody, body).assetId);
     setEtag(res, v.version);
     return v;
   }

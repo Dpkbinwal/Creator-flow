@@ -20,7 +20,7 @@ import { Icon } from '../../../../../../components/icons';
 import { STATUS_LABEL, StatusDot } from '../../../../../../components/run';
 import { Badge, Button, Card, ErrorBanner, PageHeader, Select, Textarea } from '../../../../../../components/ui';
 import {
-  Hash, MODE_INFO, ModeBadge, ModePicker, unavailableByMode, MotionPlayer, OverrideNote, QcBadge, QcChecks, qcCounts, QcOverrideForm, SceneMedia, StageBadge, Tabs, Timeline,
+  Hash, MODE_INFO, ModeBadge, ModePicker, unavailableByMode, MotionPlayer, OverrideNote, QcBadge, QcChecks, qcCounts, QcOverrideForm, QcUnchecked, SceneMedia, StageBadge, Tabs, Timeline,
 } from '../../../../../../components/video';
 import { useApprovals } from '../../../../../../lib/approvals';
 import { api, type ApprovalView, type MediaVersionView, type Run, type StoryboardView, type VideoSceneView, type VideoView } from '../../../../../../lib/api';
@@ -768,6 +768,7 @@ function QcTab({ projectId, v, run, gate }: { projectId: string; v: VideoView; r
           </div>
           <div className="px-4 sm:px-5">
             {r ? <QcChecks checks={r.checks} label="QC checks" /> : <p className="py-6 text-center text-sm text-fg-3">{checking ? 'Running the checks…' : 'No report yet.'}</p>}
+            {r && <QcUnchecked items={r.unchecked ?? []} />}
           </div>
         </Card>
       </div>

@@ -12,8 +12,10 @@ import { Icon } from '../../../../../components/icons';
 import { cx } from '../../../../../components/list-kit';
 import { StylePackPanel } from '../../../../../components/style-pack';
 import { VideoStyleCard } from '../../../../../components/video-style';
+import { StyleLockCard } from '../../../../../components/quality-loop';
+import { useMe } from '../../../../../lib/session';
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Skeleton } from '../../../../../components/ui';
-import { api, ApiError, getCsrf, type Project } from '../../../../../lib/api';
+import { api, ApiError, atLeast, getCsrf, type Project } from '../../../../../lib/api';
 
 const MAX_BYTES = 200 * 1024 * 1024;
 const fmtS = (s: number) => (s >= 10 ? `${Math.round(s)} s` : `${s.toFixed(1)} s`);
@@ -211,6 +213,7 @@ export default function ProjectStyle() {
       </div>
 
       <ProjectDefaultStyle id={id} />
+      <ProjectStyleLock id={id} />
 
       <Card className={cx('p-4', room <= 0 && 'opacity-70')}>
         <div
@@ -278,4 +281,10 @@ function ProjectDefaultStyle({ id }: { id: string }) {
       onSave={(c) => save.mutate({ style: c.style, qualityTier: c.qualityTier })}
     />
   );
+}
+
+/** docs/34 Phase 5: the series lock, set from a finished video's page; released here. */
+function ProjectStyleLock({ id }: { id: string }) {
+  const { data: me } = useMe();
+  return <StyleLockCard projectId={id} canEdit={atLeast(me?.role, 'editor')} />;
 }

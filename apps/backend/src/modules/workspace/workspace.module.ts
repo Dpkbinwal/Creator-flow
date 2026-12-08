@@ -9,14 +9,16 @@ import { ClientsService } from './internal/clients.service';
 import { OffboardingService } from './internal/offboarding.service';
 import { ProjectsController } from './internal/projects.controller';
 import { ProjectsService } from './internal/projects.service';
+import { StyleLockController } from './internal/style-lock.controller';
+import { StyleLockService } from './internal/style-lock.service';
 import { VideosController } from './internal/videos.controller';
 import { VideosService } from './internal/videos.service';
 import { WorkspaceController } from './internal/workspace.controller';
 
 @Module({
   imports: [EntitlementsModule, AuditModule, AnalyticsModule, MediaModule],
-  controllers: [WorkspaceController, ClientsController, ProjectsController, VideosController, DashboardController],
-  providers: [OffboardingService, ProjectsService, ClientsService, VideosService],
+  controllers: [WorkspaceController, ClientsController, ProjectsController, VideosController, DashboardController, StyleLockController],
+  providers: [OffboardingService, ProjectsService, ClientsService, VideosService, StyleLockService],
   exports: [OffboardingService, ProjectsService, ClientsService, VideosService],
 })
 export class WorkspaceModule {}

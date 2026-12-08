@@ -5,7 +5,7 @@ import { estimateStyleCredits, laneVideoMode, nodeDef, NODES, planForTier, PLANS
 import { AppError, Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
-import { resolveVideo, touchVideo, videoTitle } from '../../../platform/videos';
+import { lockApplies, resolveVideo, touchVideo, videoTitle } from '../../../platform/videos';
 import { AiGateway } from '../../ai-gateway/public';
 import { ApprovalService, type ApprovalDecisionEvent } from '../../approval/public';
 import { AuditService } from '../../audit/public';
@@ -112,6 +112,9 @@ export class RunsService implements OnModuleInit {
       ? resolveStyleRoute(settings.style, settings.qualityTier, { durationS: input.targetSeconds ?? settings.targetSeconds, ...(settings.heroSeconds !== null ? { heroSeconds: settings.heroSeconds } : {}), allowedTiers: await this.styleTiers(a.workspaceId) })
       : null;
     const videoMode = styleRoute ? laneVideoMode(styleRoute.lane) : settings.videoMode;
+    // docs/34 Phase 5: the project's style lock (pilot → series) fixes the character and its reference image too.
+    const lockRow = lockApplies(project, video) ? await this.prisma.styleLock.findUnique({ where: { projectId } }) : null;
+    const styleLock = lockRow ? { id: lockRow.id, pilotVideoId: lockRow.pilotVideoId, character: lockRow.character ?? null, characterRefAssetId: lockRow.characterRefAssetId, captionStyle: lockRow.captionStyle } : null;
     // docs/34 §4: a paid tier sets its estimated credits aside at start (402 CREDITS_NEEDED when the wallet is short).
     const estimate = styleRoute ? estimateStyleCredits(styleRoute, input.targetSeconds ?? settings.targetSeconds) : null;
 
@@ -123,7 +126,7 @@ export class RunsService implements OnModuleInit {
         const r = await tx.workflowRun.create({
           data: {
             workspaceId: a.workspaceId, projectId, videoId: video.id, templateKey: input.templateKey, runMode: ws.defaultRunMode,
-            videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(styleRoute ? { styleRoute: JSON.parse(JSON.stringify(styleRoute)) as Prisma.InputJsonObject } : {}), ...(input.simulate ? { simulate: input.simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
+            videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(styleRoute ? { styleRoute: JSON.parse(JSON.stringify(styleRoute)) as Prisma.InputJsonObject } : {}), ...(styleLock ? { styleLock: JSON.parse(JSON.stringify(styleLock)) as Prisma.InputJsonObject } : {}), ...(input.simulate ? { simulate: input.simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
           },
         });
         await tx.workflowStep.createMany({

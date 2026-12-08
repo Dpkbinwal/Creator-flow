@@ -3,7 +3,7 @@ import { Prisma, type Scene } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { readFile, rm, writeFile } from 'fs/promises';
 import { deflateSync } from 'zlib';
-import { BadOutputError, DEFAULT_CAPTION_STYLE, effectiveMode, formatSize, KIT_PRESETS, laneSceneMode, pickHeroScenes, videoStyleDef, type StyleRoute, type VideoStyleDef, type AspectRatio, musicTrackFor, nodeDef, PermanentError, TransientError, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
+import { BadOutputError, DEFAULT_CAPTION_STYLE, QC_UNCHECKED_ALWAYS, safeZoneText, effectiveMode, formatSize, KIT_PRESETS, laneSceneMode, pickHeroScenes, videoStyleDef, type StyleRoute, type VideoStyleDef, type AspectRatio, musicTrackFor, nodeDef, PermanentError, TransientError, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { brandFont, withBrandFont } from '../../../platform/fonts';
@@ -549,7 +549,9 @@ export class ProductionProcessor {
     const introMs = logo ? INTRO_MS : 0;
     const introS = introMs / 1000;
     const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
-    const captionLook = captionStyleFor((videoRow?.captionStyle as CaptionStyle | null) ?? named?.recipe.captionStyle ?? null, look, captionStyle);
+    // docs/34 Phase 5: a style lock carries the pilot's caption style to the rest of the series.
+    const lockedCaption = ((run.options as { styleLock?: { captionStyle?: string | null } } | null)?.styleLock?.captionStyle ?? null) as CaptionStyle | null;
+    const captionLook = captionStyleFor((videoRow?.captionStyle as CaptionStyle | null) ?? lockedCaption ?? named?.recipe.captionStyle ?? null, look, captionStyle);
     const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + introMs, ...caption, style: captionLook }) : null;
     // docs/29 §7 V7: where each scene sits in the final render, so QC can blame a scene (intro + clips, after trims).
     const sceneTimeline: { sceneNo: number; startMs: number; endMs: number }[] = [];
@@ -651,7 +653,10 @@ export class ProductionProcessor {
       const probe = await this.render.probePath(file);
       const analysis = await this.render.analyzePath(file, signal);
       const frameAt = (atMs: number) => this.render.thumbnailPath(file, { atMs, maxWidth: 540 });
-      const scene = sb ? await this.sceneContent(req, run.workspaceId, sb, frameAt, editOut?.sceneTimeline ?? null, editOut?.introMs ?? 0, signal) : null;
+      const named = videoStyleDef(((run.options as { styleRoute?: StyleRoute } | null)?.styleRoute)?.style ?? '') ?? null;
+      const { width: fw, height: fh } = size(version.format);
+      const judgeCtx = { style: named ? { label: named.label, look: named.recipe.stylePrompt } : null, safeZone: safeZoneText(fw, fh) };
+      const scene = sb ? await this.sceneContent(req, run.workspaceId, sb, frameAt, editOut?.sceneTimeline ?? null, editOut?.introMs ?? 0, judgeCtx, signal) : null;
       return { probe, analysis, scene };
     });
     const { bannedWords } = await this.brand(run.projectId);
@@ -663,6 +668,11 @@ export class ProductionProcessor {
     const report = runQc({ probe, analysis, expected: { width, height, fps, voiceMs: voice ? voice.track.durationMs + bookends : null }, words: voice?.words ?? [], captions, bannedWords });
     const calls: UsageCall[] = [{ ...FREE, providerId: 'ffmpeg-qc', model: 'ffprobe+ebur128', latencyMs: Date.now() - t0, notes: [] }];
 
+    // docs/34 Phase 5: an honest report says what it did not check.
+    const unchecked: string[] = [...QC_UNCHECKED_ALWAYS];
+    if (!sb) unchecked.push('Scene pictures (there is no storyboard to compare with)');
+    else if (scene?.skipped) unchecked.push(`Scene pictures: ${scene.skipped}`.slice(0, 300));
+    if (!captions) unchecked.push('Caption timing and placement (this video has no captions)');
     if (scene) {
       report.checks.push(scene.check);
       if (scene.call) calls.push(scene.call);
@@ -675,12 +685,12 @@ export class ProductionProcessor {
       // A re-run (Retry at the QC gate) replaces the report, unless someone already overrode it.
       const existing = await tx.qcReport.findUnique({ where: { mediaVersionId: version.id } });
       if (existing?.overriddenAt) return;
-      const data = { overall: report.overall, checks: report.checks as unknown as Prisma.InputJsonValue };
+      const data = { overall: report.overall, checks: report.checks as unknown as Prisma.InputJsonValue, unchecked: unchecked as unknown as Prisma.InputJsonValue };
       if (existing) await tx.qcReport.update({ where: { id: existing.id }, data });
       else await tx.qcReport.create({ data: { id: reportId, workspaceId: run.workspaceId, mediaVersionId: version.id, ...data } });
       await tx.mediaVersion.update({ where: { id: version.id }, data: { qcStatus: report.overall } });
     };
-    const result = () => this.result({ overall: report.overall, mediaVersionId: version.id, reportId, checks: report.checks }, calls, persist);
+    const result = () => this.result({ overall: report.overall, mediaVersionId: version.id, reportId, checks: report.checks, unchecked }, calls, persist);
     if (report.overall === 'fail') {
       // docs/29 §7 V8: when only the picture of some scenes is wrong, remake just those scenes and render again; each
       // scene gets SCENE_QC_MAX_AUTO tries before a person decides. Anything else (black frames, loudness, …) waits for a person.
@@ -705,7 +715,8 @@ export class ProductionProcessor {
    */
   private async sceneContent(
     req: NodeRequest, workspaceId: string, sb: NonNullable<Awaited<ReturnType<ProductionProcessor['storyboardFor']>>>, frameAt: (atMs: number) => Promise<Buffer>,
-    timeline: { sceneNo: number; startMs: number; endMs: number }[] | null, introMs: number, signal: AbortSignal,
+    timeline: { sceneNo: number; startMs: number; endMs: number }[] | null, introMs: number,
+    judgeCtx: { style: { label: string; look: string } | null; safeZone: string }, signal: AbortSignal,
   ) {
     if (!sb.scenes.length) return null;
     let at = introMs;
@@ -717,7 +728,7 @@ export class ProductionProcessor {
     });
     const frames = await Promise.all(spans.map((x) => frameAt(Math.round((x.startMs + x.endMs) / 2))));
     const character = (sb.character as { description?: string } | null)?.description ?? null;
-    const input: SceneQcInput = { character, scenes: sb.scenes.map((sc) => ({ sceneNo: sc.sceneNo, caption: sc.caption, hasCharacter: sc.hasCharacter && !!character })) };
+    const input: SceneQcInput = { character, ...judgeCtx, scenes: sb.scenes.map((sc) => ({ sceneNo: sc.sceneNo, caption: sc.caption, hasCharacter: sc.hasCharacter && !!character })) };
 
     // How often each scene was already remade automatically in this run.
     const tries = new Map<number, number>();
@@ -725,6 +736,7 @@ export class ProductionProcessor {
       for (const n of (e.payload as { scenes?: number[] } | null)?.scenes ?? []) tries.set(n, (tries.get(n) ?? 0) + 1);
     }
     const failSim = (req.simulate?.sceneQcFail ?? []).filter((n) => (tries.get(n) ?? 0) < (req.simulate?.sceneQcFailTimes ?? 1));
+    const offStyleSim = (req.simulate?.sceneQcOffStyle ?? []).filter((n) => (tries.get(n) ?? 0) < 1);
 
     const scope: CallScope = { runId: req.runId, stepId: req.stepId, workspaceId, node: 'qc', attempt: req.attempt, simulate: req.simulate, label: 'Scene check' };
     let judgement: SceneJudgement | null = null;
@@ -733,7 +745,7 @@ export class ProductionProcessor {
     try {
       const r = await this.gateway.call<string>(scope, 'text', {
         kind: 'text', promptId: 'scene-qc', promptVersion: SCENE_QC_VERSION, system: sceneJudgeSystem, user: sceneJudgeUser(input), maxOutTokens: 1200,
-        images: frames.map((data) => ({ mime: 'image/jpeg' as const, data })), simulate: () => JSON.stringify(simulateJudgement(input, failSim)),
+        images: frames.map((data) => ({ mime: 'image/jpeg' as const, data })), simulate: () => JSON.stringify(simulateJudgement(input, failSim, offStyleSim)),
       }, signal);
       const { data, capability: _c, ...usage } = r;
       call = usage;
@@ -746,11 +758,11 @@ export class ProductionProcessor {
       skipped = e.message;
     }
     if (!judgement) {
-      return { check: { id: 'scene_content', label: 'Scene content', result: 'warn' as const, detail: `Not checked: ${skipped}`.slice(0, 300) }, failing: [], eligible: [], notes: new Map<number, string>(), call };
+      return { check: { id: 'scene_content', label: 'Scene content', result: 'warn' as const, detail: `Not checked: ${skipped}`.slice(0, 300) }, failing: [], eligible: [], notes: new Map<number, string>(), call, skipped };
     }
-    const out = sceneChecks(judgement);
+    const out = sceneChecks(judgement, { styled: !!input.style });
     const eligible = sb.scenes.filter((sc) => !sc.assetId && (tries.get(sc.sceneNo) ?? 0) < SCENE_QC_MAX_AUTO).map((sc) => sc.sceneNo);
-    return { ...out, eligible, call };
+    return { ...out, eligible, call, skipped: null as string | null };
   }
 }
 

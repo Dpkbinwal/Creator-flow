@@ -353,6 +353,10 @@ export interface VideoDetail extends VideoSummary {
   projectLook: { version: number; captionStyle: CaptionStyle; music: MusicTrack } | null;
   /** FR-REN-02: per-scene trims applied in the final assembly. */
   sceneTrims: SceneTrim[];
+  /** docs/34 Phase 5: the creator's own voice recording (replaces the synthetic voice-over), if any. */
+  ownVoice: { assetId: string; url: string; durationMs: number | null } | null;
+  /** docs/34 Phase 5: the project's style lock, and whether it applies to this video (it does unless the video picked another style). */
+  styleLock: { id: string; pilotVideoId: string; style: VideoStyleId | null; qualityTier: QualityTier | null; applies: boolean } | null;
   projectTitle: string;
   latestRun: { id: string; status: string; startedAt: string } | null;
 }

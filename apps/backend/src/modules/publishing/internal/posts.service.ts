@@ -98,6 +98,10 @@ export class PostsService {
     const s = await this.prisma.script.findFirst({ where: { videoId }, orderBy: [{ createdAt: 'desc' }] });
     const video = await this.prisma.video.findUniqueOrThrow({ where: { id: videoId }, include: { project: true } });
     const p = { title: settingsOf(video.project, video).title };
+    // docs/34 Phase 5: the newest render's post kit, when one was made, gives the caption and hashtags.
+    const newest = await this.prisma.mediaVersion.findFirst({ where: { videoId, master: true }, orderBy: { version: 'desc' }, select: { id: true } });
+    const kit = newest ? await this.prisma.postKit.findUnique({ where: { mediaVersionId: newest.id } }) : null;
+    if (kit) return { title: (s?.title ?? p.title).slice(0, 100), caption: kit.caption, hashtags: kit.hashtags };
     const words = (s?.title ?? p.title).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).slice(0, 3);
     return {
       title: (s?.title ?? p.title).slice(0, 100),

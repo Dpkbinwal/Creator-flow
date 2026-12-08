@@ -270,6 +270,19 @@ Posts (§2.7) also carry `aiDisclosure` (default `true`), the platform's AI-cont
 | GET | `/credits/packs` | any member | Top-up packs (1k / 5k / 20k) with USD and INR prices |
 | POST | `/credits/packs/:id/checkout` | ADM | Same checkout as a plan (`/billing/checkout` with `{mode: "credits", packId}`): simulated page or Razorpay link; credited once on payment, with a `credits` invoice |
 
+**Quality loop (docs/34 Phase 5)**
+
+| Method | Path | Role | Purpose |
+|---|---|---|---|
+| GET | `/projects/:id/style-lock` | any member | The project's series lock (`{lock: null}` when none) |
+| POST | `/projects/:id/style-lock` | EDT+ | `{videoId}`: lock the look of a finished pilot video of this project (style + tier, character + reference image, caption style). 400 for another project's video, 409 with no render or a failed QC |
+| DELETE | `/projects/:id/style-lock` | EDT+ | Release the lock (204) |
+| GET | `/videos/:videoId/post-kit` | any member | The newest render's post kit (`{kit: null}` when none) |
+| POST | `/videos/:videoId/post-kit` | EDT+ | Write (or rewrite) it: caption, 3–5 hashtags, cover line, cover frame. Runs on the interactive worker lane; billed as an editor action. 409 before the first render |
+| PUT | `/videos/:videoId/own-voice` | EDT+ | `{assetId}` of an uploaded MP3/WAV/M4A (via `POST /media/uploads`), or `null` for the AI voice. The next Voice step uses it (no speech call) |
+
+`GET /videos/:videoId` gains `ownVoice` and `styleLock {id, pilotVideoId, style, qualityTier, applies}`; QC reports gain `unchecked: string[]`.
+
 Starting a run (`POST /projects/:id/runs`, `/videos/:videoId/runs`) for a Pro or Ultra style sets the estimate aside; a short wallet gives `402 CREDITS_NEEDED` with `details: {needed, available, packs}`. A tier the plan lacks is lowered (run event names the plan needed).
 
 ## 3. WebSocket (Socket.IO)

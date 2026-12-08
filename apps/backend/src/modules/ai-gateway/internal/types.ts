@@ -10,6 +10,7 @@ export interface SimulateOptions {
   qcFault?: 'black' | 'silence';
   sceneQcFail?: number[];
   sceneQcFailTimes?: number;
+  sceneQcOffStyle?: number[];
   fakeMedia?: boolean;
 }
 

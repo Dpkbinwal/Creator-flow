@@ -149,6 +149,8 @@ model Workspace {
   creditLedger          CreditLedger[]
   creditHolds           CreditHold[]
   creditPurchases       CreditPurchase[]
+  styleLocks            StyleLock[]
+  postKits              PostKit[]
   apiKeys               ApiKey[]
   oauthGrants           OAuthGrant[]
   webhookEndpoints      WebhookEndpoint[]
@@ -295,6 +297,7 @@ model Project {
   styleReferences StyleReference[]
   styleScores     StyleScore[]
   stylePacks      StylePack[]
+  styleLock       StyleLock?
 
   @@index([workspaceId])
   @@index([clientId, status])
@@ -320,40 +323,41 @@ enum VideoStatus {
 
 /// One video inside a project. Every run, script, storyboard, voice track, media version, approval and post belongs to one.
 model Video {
-  id            String      @id @default(uuid(7)) @db.Uuid
-  workspaceId   String      @map("workspace_id") @db.Uuid
-  projectId     String      @map("project_id") @db.Uuid
-  clientId      String      @map("client_id") @db.Uuid
-  seq           Int // #1, #2 … inside the project
-  title         String? // null = "<project title>" (Video #1) or "<project title> #n"
-  topic         String? // null = the project's topic
-  ideaId        String?     @map("idea_id") @db.Uuid
-  targetSeconds Int?        @map("target_seconds") // null = the project's
-  videoMode     VideoMode?  @map("video_mode") // null = the project's
-  language      String? // null = the project's
-  voice         String?
-  voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
-  music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
-  captionStyle  String?     @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
-  style         String? // docs/34: a VIDEO_STYLE_IDS id; null = the project's default style (or none)
-  qualityTier   String?     @map("quality_tier") // docs/34: standard | pro | ultra; null = the project's
-  heroSeconds   Int?        @map("hero_seconds") // docs/34 §2: AI-motion seconds; null = the tier's default
-  sceneTrims    Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
-  platforms     Platform[] // empty = the project's
-  slotAt        DateTime?   @map("slot_at") @db.Timestamptz(3) // the schedule slot it fills (or the manual publish time)
-  status        VideoStatus @default(planned)
-  statusReason  String?     @map("status_reason")
-  origin        String      @default("manual") // manual | schedule
-  lateDecision  String?     @map("late_decision") // post_late | skip — answered by the client or the team when the slot was missed
-  lateDecidedBy String?     @map("late_decided_by") // user id, "client" or "default"
-  lateDecidedAt DateTime?   @map("late_decided_at") @db.Timestamptz(3)
-  budgetCap     Decimal?    @map("budget_cap") @db.Decimal(12, 6)
-  costActual    Decimal     @default(0) @map("cost_actual") @db.Decimal(12, 6)
-  createdBy     String?     @map("created_by") @db.Uuid
-  version       Int         @default(1)
-  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
-  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id              String      @id @default(uuid(7)) @db.Uuid
+  workspaceId     String      @map("workspace_id") @db.Uuid
+  projectId       String      @map("project_id") @db.Uuid
+  clientId        String      @map("client_id") @db.Uuid
+  seq             Int // #1, #2 … inside the project
+  title           String? // null = "<project title>" (Video #1) or "<project title> #n"
+  topic           String? // null = the project's topic
+  ideaId          String?     @map("idea_id") @db.Uuid
+  targetSeconds   Int?        @map("target_seconds") // null = the project's
+  videoMode       VideoMode?  @map("video_mode") // null = the project's
+  language        String? // null = the project's
+  voice           String?
+  voiceSpeed      Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
+  music           String? // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
+  captionStyle    String?     @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
+  style           String? // docs/34: a VIDEO_STYLE_IDS id; null = the project's default style (or none)
+  qualityTier     String?     @map("quality_tier") // docs/34: standard | pro | ultra; null = the project's
+  heroSeconds     Int?        @map("hero_seconds") // docs/34 §2: AI-motion seconds; null = the tier's default
+  ownVoiceAssetId String?     @map("own_voice_asset_id") @db.Uuid // docs/34 Phase 5: the creator's own recording replaces TTS
+  sceneTrims      Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
+  platforms       Platform[] // empty = the project's
+  slotAt          DateTime?   @map("slot_at") @db.Timestamptz(3) // the schedule slot it fills (or the manual publish time)
+  status          VideoStatus @default(planned)
+  statusReason    String?     @map("status_reason")
+  origin          String      @default("manual") // manual | schedule
+  lateDecision    String?     @map("late_decision") // post_late | skip — answered by the client or the team when the slot was missed
+  lateDecidedBy   String?     @map("late_decided_by") // user id, "client" or "default"
+  lateDecidedAt   DateTime?   @map("late_decided_at") @db.Timestamptz(3)
+  budgetCap       Decimal?    @map("budget_cap") @db.Decimal(12, 6)
+  costActual      Decimal     @default(0) @map("cost_actual") @db.Decimal(12, 6)
+  createdBy       String?     @map("created_by") @db.Uuid
+  version         Int         @default(1)
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  project         Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@unique([projectId, seq])
   @@unique([projectId, slotAt]) // one video per slot: the planner is idempotent
@@ -1128,6 +1132,7 @@ model MediaVersion {
   sourceKey    String?    @unique @map("source_key")
   createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
   qc           QcReport?
+  postKit      PostKit?
   approvals    Approval[]
 
   @@unique([videoId, format, version])
@@ -1142,6 +1147,8 @@ model QcReport {
   mediaVersionId String       @unique @map("media_version_id") @db.Uuid
   overall        String // pass | warn | fail
   checks         Json
+  /// docs/34 Phase 5: what this QC did not check (shown next to the result).
+  unchecked      Json         @default("[]")
   overriddenBy   String?      @map("overridden_by") @db.Uuid
   overrideReason String?      @map("override_reason")
   overriddenAt   DateTime?    @map("overridden_at") @db.Timestamptz(3)
@@ -2311,4 +2318,44 @@ model CreditPurchase {
 
   @@index([workspaceId, createdAt])
   @@map("credit_purchases")
+}
+
+/// docs/34 Phase 5: a pilot video's look, reused by the project's other videos (one lock per project).
+model StyleLock {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  workspaceId         String    @map("workspace_id") @db.Uuid
+  projectId           String    @unique @map("project_id") @db.Uuid
+  pilotVideoId        String    @map("pilot_video_id") @db.Uuid
+  pilotVersionId      String?   @map("pilot_version_id") @db.Uuid
+  style               String?
+  qualityTier         String?   @map("quality_tier")
+  recipeVersion       Int?      @map("recipe_version")
+  character           Json?
+  characterRefAssetId String?   @map("character_ref_asset_id") @db.Uuid
+  captionStyle        String?   @map("caption_style")
+  createdBy           String?   @map("created_by") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  workspace           Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  project             Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("style_locks")
+}
+
+/// docs/34 Phase 5: what to post with a rendered version (caption, 3-5 hashtags, a cover line and frame).
+model PostKit {
+  mediaVersionId String       @id @map("media_version_id") @db.Uuid
+  workspaceId    String       @map("workspace_id") @db.Uuid
+  videoId        String       @map("video_id") @db.Uuid
+  caption        String
+  hashtags       String[]     @default([])
+  coverLine      String       @map("cover_line")
+  coverAssetId   String?      @map("cover_asset_id") @db.Uuid
+  providerId     String       @map("provider_id")
+  simulated      Boolean      @default(false)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  mediaVersion   MediaVersion @relation(fields: [mediaVersionId], references: [id], onDelete: Cascade)
+  workspace      Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([videoId])
+  @@map("post_kits")
 }

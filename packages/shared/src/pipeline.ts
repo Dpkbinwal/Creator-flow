@@ -93,6 +93,7 @@ export const StartRunBody = z
         qcFault: z.enum(['black', 'silence']).optional(), // inject a QC failure into the final render
         sceneQcFail: z.array(z.number().int().min(1).max(50)).max(20).optional(), // the simulated scene judge fails these scenes (docs/29 V7/V8)
         sceneQcFailTimes: z.number().int().min(1).max(10).optional(), // …until each was regenerated this many times (default 1)
+        sceneQcOffStyle: z.array(z.number().int().min(1).max(50)).max(20).optional(), // the simulated judge calls these scenes off-style (docs/34 Phase 5)
         fakeMedia: z.boolean().optional(), // image/video/edit/qc use the instant gateway fakes, not real renders (orchestration tests)
       })
       .strict()

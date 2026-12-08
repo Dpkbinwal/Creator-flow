@@ -359,6 +359,27 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * docs/34 Phase 5 own voice: any uploaded recording (MP3, M4A, WAV) → 16-bit PCM mono 24 kHz WAV, the shape the voice
+   * step stores and the aligner and the final mix read. A recording over `maxMs` is refused (a short video is ≤ 3 min).
+   */
+  async toVoiceWav(audio: Buffer, opts: { maxMs: number }, signal: AbortSignal): Promise<{ wav: Buffer; durationMs: number }> {
+    return this.heavy(signal, 120_000, () => TransientError('Recording conversion timed out'), async (scope) => {
+      const tmp = await makeTempDir(this.opts.workDir);
+      try {
+        await fsp.writeFile(path.join(tmp.dir, 'in.bin'), audio);
+        await ffmpeg(['-y', '-loglevel', 'error', '-i', 'in.bin', '-vn', '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le', '-f', 'wav', 'out.wav'], { signal: scope.signal, cwd: tmp.dir });
+        const wav = await fsp.readFile(path.join(tmp.dir, 'out.wav'));
+        const info = parseWavHeader(wav);
+        if (!info || info.durationMs < 500) throw PermanentError('The recording has no usable audio.');
+        if (info.durationMs > opts.maxMs) throw PermanentError(`The recording is ${(info.durationMs / 1000).toFixed(0)} s long; the limit is ${(opts.maxMs / 1000).toFixed(0)} s.`);
+        return { wav, durationMs: info.durationMs };
+      } finally {
+        await tmp.cleanup();
+      }
+    });
+  }
+
   /** Premium stand-in: a cinematic move (dolly/truck/crane with keystone) + grade from the still. Same duration contract. */
   async simulatedVideoClip(png: Buffer, opts: { durationMs: number; width: number; height: number; fps: number; seed: string }, signal: AbortSignal): Promise<Buffer> {
     assertDims(opts.width, opts.height, opts.fps);

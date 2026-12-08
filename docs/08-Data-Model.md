@@ -167,7 +167,7 @@ erDiagram
 | `project_review_links` | id, workspace_id, project_id, token_hash, expires_at, revoked_at, last_used_at, client_email, message, created_by | **unique(token_hash)**, idx(project_id) | One link per project for the client; only the SHA-256 of the token is stored |
 | (per-video tables) | `video_id` on workflow_runs, scripts, storyboards, voice_tracks, motion_versions, media_versions, approvals, posts (required); media_assets, media_uploads (optional); content_ideas (= the video that used the idea) | Version keys per video: scripts (video_id, language, version), storyboards and voice_tracks (video_id, version), motion_versions (video_id, scene_no, version), media_versions (video_id, format, version); `one_active_run_per_video` (partial unique) | Trigger `cf_fill_video_id` attaches a row written with project_id only to the project's newest video (creating Video #1 if needed): a safety net for older writers, kept on purpose |
 
-### 3.11 Video styles and credits (docs/34, migrations 0080–0081)
+### 3.11 Video styles, credits and the quality loop (docs/34, migrations 0080–0082)
 
 | Table | Key columns | Constraints | Notes |
 |---|---|---|---|
@@ -176,6 +176,10 @@ erDiagram
 | `credit_ledger` | id, workspace_id, kind (`grant`/`expire`/`purchase`/`hold`/`release`/`spend`/`refund`/`adjust`), credits, plan_after, pack_after, held_after, run_id, pack_id, cost_usd, reason, idempotency_key | **unique(idempotency_key)**, idx(workspace_id, created_at), idx(run_id) | Append-only. A spend's key is its ai_usage key, so the ledger reconciles with ai_usage |
 | `credit_holds` | run_id (PK), workspace_id, credits, remaining, status (`open`/`closed`), closed_at | 0 ≤ remaining ≤ credits | One per paid-tier run; released when the run completes, fails or is stopped |
 | `credit_purchases` | id, workspace_id, pack_id, credits, invoice_id, amount, currency, payment_ref, expires_at | **unique(invoice_id)** | One per paid pack checkout (invoice kind `credits`); valid 12 months |
+| `qc_reports` (column, 0082) | unchecked (jsonb, default `[]`) | — | What that QC run did not check: always-unchecked items (facts, how the voice sounds, the hook, rights) plus checks that could not run |
+| `videos` (column, 0082) | own_voice_asset_id | — | The creator's own recording; the Voice step aligns it instead of synthesising speech |
+| `style_locks` (0082) | id, workspace_id, project_id, pilot_video_id, pilot_version_id, style, quality_tier, recipe_version, character (jsonb), character_ref_asset_id, caption_style, created_by | **unique(project_id)**; CHECK tier | One per project. Precedence for a video's style: its own → the lock → the project default. Runs copy the lock into `workflow_runs.options.styleLock`; the storyboard takes its character and reference image |
+| `post_kits` (0082) | media_version_id (PK), workspace_id, video_id, caption, hashtags text[], cover_line, cover_asset_id, provider_id, simulated | idx(video_id) | One per rendered version (rewritten on demand). The Publish form's defaults use the newest version's kit |
 
 ## 4. Data retention
 

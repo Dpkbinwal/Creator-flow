@@ -51,7 +51,7 @@ export class ProductionService {
     if (!r) return null;
     const names = await this.names([r.overriddenBy]);
     return {
-      id: r.id, overall: r.overall as QcReportView['overall'], checks: r.checks as unknown as QcCheck[], createdAt: r.createdAt.toISOString(),
+      id: r.id, overall: r.overall as QcReportView['overall'], checks: r.checks as unknown as QcCheck[], createdAt: r.createdAt.toISOString(), unchecked: Array.isArray(r.unchecked) ? (r.unchecked as string[]) : [],
       override: r.overriddenAt ? { by: names.get(r.overriddenBy!) ?? 'A teammate', reason: r.overrideReason!, at: r.overriddenAt.toISOString() } : null,
     };
   }

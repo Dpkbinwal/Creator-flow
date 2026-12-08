@@ -1,10 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, type Project, type Video } from '@prisma/client';
 import type { CaptionStyle, QualityTier, VideoStyleId, CreateVideoBody, MusicTrack, SceneTrim, UpdateVideoBody, VideoAttentionView, VideoBrief, VideoDetail, VideoStatus, VideoSummary, VideosView } from '@cf/shared';
+import { OWN_VOICE_MIME } from '@cf/shared';
 import { Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { plainTx } from '../../../platform/tenant';
-import { latestVideo, resolveVideo, settingsOf, videoTitle } from '../../../platform/videos';
+import { latestVideo, lockApplies, resolveVideo, settingsOf, videoTitle } from '../../../platform/videos';
 import { AuditService } from '../../audit/public';
 import { Policy, type AuthContext } from '../../auth/public';
 import { MediaService } from '../../media/public';
@@ -66,7 +67,11 @@ export class VideosService {
   private async detail(workspaceId: string, project: Project, v: Video): Promise<VideoDetail> {
     const db = this.prisma.tenant(workspaceId);
     const [summary] = await this.summaries(workspaceId, project, [v]);
-    const s = settingsOf(project, v);
+    // docs/34 Phase 5: the project's style lock sits between the video's own style and the project default.
+    const lock = await db.styleLock.findUnique({ where: { projectId: project.id } });
+    const withLock = { ...project, styleLock: lock };
+    const s = settingsOf(withLock, v);
+    const voiceAsset = v.ownVoiceAssetId ? await db.mediaAsset.findUnique({ where: { id: v.ownVoiceAssetId }, select: { id: true, durationMs: true } }) : null;
     const run = await db.workflowRun.findFirst({ where: { videoId: v.id }, orderBy: { startedAt: 'desc' }, select: { id: true, status: true, startedAt: true } });
     // docs/27 phase D: the approved Style Pack (read directly: a summary, not the style module's logic).
     const look = await db.stylePack.findFirst({ where: { projectId: project.id, status: 'active' }, orderBy: { version: 'desc' }, select: { version: true, pack: true } });
@@ -81,6 +86,8 @@ export class VideosService {
       videoStyle: { style: s.style, qualityTier: s.qualityTier, heroSeconds: s.heroSeconds, own: { style: (v.style as VideoStyleId | null) ?? null, qualityTier: (v.qualityTier as QualityTier | null) ?? null, heroSeconds: v.heroSeconds } },
       projectLook: look && lp?.graphics?.captionStyle && lp.music?.mood ? { version: look.version, captionStyle: lp.graphics.captionStyle, music: lp.music.mood } : null,
       sceneTrims: (v.sceneTrims as SceneTrim[] | null) ?? [],
+      ownVoice: voiceAsset ? { assetId: voiceAsset.id, url: this.media.fileUrl(voiceAsset.id), durationMs: voiceAsset.durationMs } : null,
+      styleLock: lock ? { id: lock.id, pilotVideoId: lock.pilotVideoId, style: (lock.style as VideoStyleId | null) ?? null, qualityTier: (lock.qualityTier as QualityTier | null) ?? null, applies: lockApplies(withLock, v) } : null,
       latestRun: run ? { id: run.id, status: run.status, startedAt: run.startedAt.toISOString() } : null,
     };
   }
@@ -185,6 +192,26 @@ export class VideosService {
     }
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'video.update', targetType: 'project', targetId: project.id, after: { videoId, ...input }, ip: a.ip });
     return this.detail(a.workspaceId, project, await db.video.findUniqueOrThrow({ where: { id: videoId } }));
+  }
+
+  /**
+   * docs/34 Phase 5: the creator's own recording replaces the synthetic voice-over (null = back to synthetic). The next
+   * run's Voice step aligns it to the script for caption timings, and makes no paid speech call.
+   */
+  async setOwnVoice(a: AuthContext, videoId: string, assetId: string | null): Promise<VideoDetail> {
+    Policy.assert(a, 'video.update');
+    const db = this.prisma.tenant(a.workspaceId);
+    const { project, video } = await resolveVideo(this.prisma, a.workspaceId, { videoId });
+    if (['published', 'cancelled', 'skipped'].includes(video.status)) throw Errors.conflict(`This video is ${video.status}; it can no longer be changed.`);
+    if (assetId) {
+      const asset = await db.mediaAsset.findUnique({ where: { id: assetId } });
+      if (!asset) throw Errors.notFound('Recording');
+      if (!(OWN_VOICE_MIME as readonly string[]).includes(asset.mime)) throw Errors.validation({ assetId: 'Upload an MP3, WAV or M4A recording.' });
+      if (asset.projectId && asset.projectId !== project.id) throw Errors.validation({ assetId: 'That recording belongs to another project.' });
+    }
+    const v = await db.video.update({ where: { id: videoId }, data: { ownVoiceAssetId: assetId, version: { increment: 1 } } });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'video.own_voice', targetType: 'project', targetId: project.id, before: { assetId: video.ownVoiceAssetId }, after: { videoId, assetId }, ip: a.ip });
+    return this.detail(a.workspaceId, project, v);
   }
 
   /** Cancel a video that has not gone out. Stop its run and cancel its scheduled posts first. */
