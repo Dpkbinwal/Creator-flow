@@ -53,6 +53,7 @@ for (const k of [
   'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET',
   'YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET', 'YOUTUBE_API_KEY', 'META_APP_ID', 'META_APP_SECRET', 'THREADS_APP_ID', 'THREADS_APP_SECRET',
   'SENTRY_DSN', 'ENCRYPTION_KEYS_OLD', 'BACKUP_ENCRYPTION_KEY', 'ENCRYPTION_KEY_ID',
+  'DATABASE_READ_URL', // docs/29 §4.3: a replica would read another database than the test one
 ]) delete process.env[k];
 
 // Hard stop: no test may reach the internet through fetch. Local fakes (127.0.0.1 / localhost) and injected

@@ -1,5 +1,5 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import { Queue, Worker } from 'bullmq';
+import { DelayedError, Queue, Worker } from 'bullmq';
 import type Redis from 'ioredis';
 import { randomBytes } from 'crypto';
 import { config, servesQueue } from './config';
@@ -9,6 +9,8 @@ import { bullRedis } from './queues';
 
 /** BullMQ queue that carries every singleton periodic job (docs/29 §4.2). */
 export const SYSTEM_QUEUE = 'system';
+/** How many times a tick is handed to another process before it counts as having no handler. */
+const HANDOFFS = 20;
 
 /**
  * One scheduler for every periodic job (docs/29 §4.2). `every(name, ms, fn)` replaces a per-process `setInterval`:
@@ -89,8 +91,20 @@ export class PeriodicJobs implements OnModuleDestroy {
     const conn = () => { const c = bullRedis(); this.conns.push(c); return c; };
     this.queue = new Queue(SYSTEM_QUEUE, { connection: conn(), prefix: config.QUEUE_PREFIX });
     this.queue.on('error', () => {});
-    this.worker = new Worker(SYSTEM_QUEUE, async (job) => {
+    this.worker = new Worker(SYSTEM_QUEUE, async (job, token) => {
       if ((job.opts.repeat?.count ?? 2) <= 1) return { ran: false, first: true };
+      // A process that does not know this job (a rolling deploy that adds one, or a process with fewer modules) hands
+      // the tick back so a process that does can run it, instead of swallowing it. After HANDOFFS tries nobody does.
+      if (!this.handlers.has(job.name) && token) {
+        const hops = Number((job.data as { hops?: number } | undefined)?.hops ?? 0);
+        if (hops < HANDOFFS) {
+          await job.updateData({ ...(job.data ?? {}), hops: hops + 1 });
+          await job.moveToDelayed(Date.now() + 100, token);
+          throw new DelayedError();
+        }
+        logger.warn({ job: job.name }, 'periodic job has no handler in any process that took it');
+        return { ran: false, orphan: true };
+      }
       return { ran: await this.run(job.name) };
     }, {
       connection: conn(), prefix: config.QUEUE_PREFIX, concurrency: config.SYSTEM_CONCURRENCY,

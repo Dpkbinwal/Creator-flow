@@ -11,6 +11,7 @@
 // Runs on worker processes every RETENTION_TICK_MS; tests call runOnce() directly.
 import { Inject, Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { config, renderWorkDir, runsWorker } from '../../../platform/config';
+import { dropMonthsBefore } from '../../../platform/partitions';
 import { PeriodicJobs } from '../../../platform/scheduler';
 import { purgeTemp } from '../../../platform/disk';
 import { logger } from '../../../platform/logger';
@@ -91,6 +92,8 @@ export class RetentionService implements OnApplicationBootstrap, OnModuleDestroy
     }
 
     // Audit rows past the retention period (the trigger refuses anything younger, whatever this code asks).
+    // docs/29 §4.3: once audit_logs is partitioned, whole expired months are dropped (no row-by-row delete).
+    await dropMonthsBefore(this.prisma, 'audit_logs', new Date(now.getTime() - config.RETENTION_AUDIT_DAYS * DAY));
     const auditRows = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL cf.audit_retention = 'on'`);
       return tx.$executeRawUnsafe(`DELETE FROM audit_logs WHERE at < $1`, new Date(now.getTime() - config.RETENTION_AUDIT_DAYS * DAY));

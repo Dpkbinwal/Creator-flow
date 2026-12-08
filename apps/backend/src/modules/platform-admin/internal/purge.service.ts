@@ -74,7 +74,8 @@ export class PurgeService implements OnApplicationBootstrap, OnModuleDestroy {
     const tables = (await this.prisma.$queryRaw<{ table_name: string }[]>`
       SELECT c.table_name FROM information_schema.columns c
       JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-      WHERE c.table_schema = 'public' AND c.column_name = 'workspace_id' AND t.table_type = 'BASE TABLE'`).map((r) => r.table_name).filter((t) => !KEEP.has(t));
+      WHERE c.table_schema = 'public' AND c.column_name = 'workspace_id' AND t.table_type = 'BASE TABLE'
+        AND NOT EXISTS (SELECT 1 FROM pg_class pc JOIN pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = 'public' AND pc.relname = c.table_name AND pc.relispartition)`).map((r) => r.table_name).filter((t) => !KEEP.has(t));
     const edges = await this.prisma.$queryRaw<{ child: string; parent: string }[]>`
       SELECT cl.relname AS child, pcl.relname AS parent FROM pg_constraint co
       JOIN pg_class cl ON cl.oid = co.conrelid JOIN pg_class pcl ON pcl.oid = co.confrelid JOIN pg_namespace n ON n.oid = cl.relnamespace

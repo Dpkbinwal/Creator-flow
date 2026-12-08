@@ -6,6 +6,7 @@ import { QueueService } from './queues';
 import { InteractiveJobs } from './interactive';
 import { RealtimePublisher } from './realtime';
 import { PeriodicJobs } from './scheduler';
+import { ReadReplica } from './read-replica';
 import { tenantExtension } from './tenant';
 
 @Injectable()
@@ -41,7 +42,8 @@ export class RedisService extends Redis implements OnModuleDestroy {
 /** Shared infrastructure (docs/07 §1 src/platform). Global so modules don't re-import it. */
 @Global()
 @Module({
-  providers: [PrismaService, RedisService, QueueService, RealtimePublisher, PeriodicJobs, InteractiveJobs],
-  exports: [PrismaService, RedisService, QueueService, RealtimePublisher, PeriodicJobs, InteractiveJobs],
+  providers: [PrismaService, RedisService, QueueService, RealtimePublisher, PeriodicJobs, InteractiveJobs,
+    { provide: ReadReplica, useFactory: (p: PrismaService) => new ReadReplica(p), inject: [PrismaService] }],
+  exports: [PrismaService, RedisService, QueueService, RealtimePublisher, PeriodicJobs, InteractiveJobs, ReadReplica],
 })
 export class PlatformModule {}

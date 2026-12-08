@@ -116,7 +116,9 @@ export class OffboardingService implements OnApplicationBootstrap, OnModuleDestr
     const cols = await this.prisma.$queryRaw<{ table_name: string; column_name: string }[]>`
       SELECT c.table_name, c.column_name FROM information_schema.columns c
       JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND t.table_type = 'BASE TABLE'
-      WHERE c.table_schema = current_schema()`;
+      WHERE c.table_schema = current_schema()
+        -- A partitioned table's monthly children show up as BASE TABLEs too: read through the parent only.
+        AND NOT EXISTS (SELECT 1 FROM pg_class pc JOIN pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = c.table_schema AND pc.relname = c.table_name AND pc.relispartition)`;
     const by = new Map<string, Set<string>>();
     for (const c of cols) (by.get(c.table_name) ?? by.set(c.table_name, new Set()).get(c.table_name)!).add(c.column_name);
     const entityTables = new Set(Object.values(ENTITY));

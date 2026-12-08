@@ -145,6 +145,10 @@ const schema = z.object({
   BACKUP_TICK_MS: z.coerce.number().int().positive().default(600_000),
   APPROVAL_REMINDER_TICK_MS: z.coerce.number().int().positive().default(3_600_000), // FR-APR-07 reminder check
   DB_POOL_SIZE: z.coerce.number().int().min(2).max(100).default(20), // Prisma connection pool
+  // docs/29 §4.3 growth stage: a read replica for analytics, dashboards and admin reports (unset = the primary).
+  DATABASE_READ_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().url().optional()),
+  DB_READ_POOL_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+  REPLICA_MAX_LAG_S: z.coerce.number().min(0).default(30), // further behind than this: report reads go to the primary
   ANALYTICS_TICK_MS: z.coerce.number().int().positive().default(600_000), // how often the daily-pull catch-up runs
   LEARNING_TICK_MS: z.coerce.number().int().positive().default(21_600_000), // docs/29 §9: freeze outcomes + rebuild playbooks (6 h)
   STYLE_TICK_MS: z.coerce.number().int().positive().default(3000), // docs/27: style-reference analysis claim loop

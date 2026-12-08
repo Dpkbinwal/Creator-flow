@@ -248,7 +248,7 @@ describe('audit log and secrets', () => {
     expect(f.every((x) => x.action.startsWith('backup'))).toBe(true);
     const csv = await get(admin, '/audit/export.csv?action=alert');
     expect(csv.headers['content-type']).toMatch(/text\/csv/);
-    expect(csv.text.split('\n')[0]).toBe('at,actor_kind,actor_id,action,target_type,target_id,ip,before,after');
+    expect(csv.text.split('\n')[0]).toBe('at,actor_kind,actor_id,action,target_type,target_id,ip,before,after,via');
     expect((await get(other, '/audit?action=backup')).body.items).toHaveLength(0);
   });
 

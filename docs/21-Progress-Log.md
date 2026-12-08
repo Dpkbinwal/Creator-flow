@@ -170,6 +170,42 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Application services, AI settings cache, partitions, read replica, extension contracts ✅
+- **Application services (docs/29 §5.2):** `VideosService`, `ClientsService` and `AiSettingsService` now hold the rules for videos, clients and brand kits, and AI keys, overrides, simulation, routes, budgets and usage. Each asserts the policy itself, so the same rules hold for HTTP, MCP, the assistant and jobs. The controllers only parse and reply.
+  - New policy actions: `client.create`, `client.update`, `brand_kit.edit`, `video.create`, `video.update` (editor), `ai.read` (editor), `ai.manage` and `budget.manage` (admin). All of them are closed to API keys, as the routes were before.
+- **AI settings cache (Capability Registry, second half):** a provider call used to read routes, overrides and keys from Postgres each time (about 15 queries).
+  - Each process now keeps a workspace's settings in memory.
+  - A change bumps a per-workspace Redis counter. The process that made the change sees it at once; other processes (workers) see it within 3 s; every entry is reloaded after 60 s anyway.
+  - Without Redis it simply reads Postgres. A failed load is never cached.
+- **Monthly partitions (Stage 7):** `step_events`, `audit_logs` and `analytics_snapshots` can be converted to monthly partitions with a swap in one transaction. The copy, keys, indexes, foreign keys and triggers are carried over, so the audit log stays append-only.
+  - Commands: `pnpm --filter @cf/backend partitions status|convert|revert|finalize|ensure|drop-before|drill`.
+  - A periodic job `ops.partitions` (every 6 h) keeps 3 future months ready.
+  - Pruning and audit retention drop whole expired months first, then trim by row (`(tableoid, ctid)`, so a delete never hits another partition's row).
+  - Offboarding exports and the workspace purge read through the parent table only.
+  - **Owner step:** converting production (`partitions convert <table>`, then `finalize` once checked) during a quiet hour.
+- **Analytics read replica:** set `DATABASE_READ_URL` (and optionally `DB_READ_POOL_SIZE`, `REPLICA_MAX_LAG_S`) and the analytics summary, CSV and 30-day views read from the replica.
+  - Unset: the primary, as before.
+  - A replica that is unreachable or more than 30 s behind falls back to the primary.
+  - Metrics: `cf_db_reads_total{target}` and `cf_db_replica_lag_seconds`.
+- **Extension contracts v1:** `packages/shared/src/contracts.ts` and docs/31. Covers the five extension points (provider, social, skill, tool, source), manifests, semver rules and a 180-day deprecation window. Built-in skills, MCP tools and social adapters are checked against them in tests.
+- **Ops:** KEDA autoscaling per lane on queue age (`ops/k8s/autoscaling.yaml`).
+- **Scheduler fix:** before this fix, a process that took a periodic job's tick but had no handler for it dropped the tick silently. This happens during a rolling deploy that adds a job, and it made `stage2-scheduler` flaky. Such a process now hands the tick back to the queue, up to 20 times, so a process that knows the job runs it.
+- **CH-15 (3 replicas, `pnpm --filter @cf/backend chaos:ch15`): PASS.**
+  - One scheduled backup.
+  - One alert per condition, and each delivered.
+  - Exactly one e-mail per alert and admin (6).
+  - Every singleton job ran once per tick across the 3 replicas.
+  - Report: `apps/backend/chaos/REPORT.md`.
+- **NFR-PERF-08 (2 APIs + 5 lane workers, 20 concurrent runs, `load:perf08`): PASS.**
+  - All 20 runs reached the approval gate in 127 s, with 0 failed steps and no double charges.
+  - API read p95 was 400 ms (limit 500 ms).
+  - The oldest queued job waited at most 9.9 s (ai-cloud lane; limit 120 s).
+  - Report: `apps/backend/load/PERF08.md`.
+- **Tests:** `stage4-services` 7/7, `stage7-partitions` 2/2 (includes the swap drill), `stage7-contracts` 5/5. Full backend suite: 100 suites, all passing.
+  - One run had to be split in two after the Jest process ran out of heap.
+  - `phase9` now expects the audit CSV's `via` column.
+  - The tenant ratchet baseline is lowered from 36 to 18 unscoped calls.
+
 ### 2026-12-08 — Scene asset library (V6) and Motion template registry (V10) ✅
 - **V6 scene library** (migration 0068 `scene_entities`, `scenes.entity_ids`):
   - On the client page, **Scene library** lists the client's characters, settings and props. Each has a name, aliases, a description, an optional reference picture from the Media Library, a seed and a licence note. One character can be the **main character**. Up to 40 per client; names are unique per kind.

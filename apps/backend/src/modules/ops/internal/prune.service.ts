@@ -6,6 +6,7 @@ import { INTEL_ITEM_DAYS, OPPORTUNITY_WINDOW_DAYS } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
+import { dropMonthsBefore, ensureFuture, PARTITIONED } from '../../../platform/partitions';
 import { PeriodicJobs } from '../../../platform/scheduler';
 
 const DAY = 86_400_000;
@@ -22,6 +23,22 @@ export class PruneService implements OnApplicationBootstrap {
   onApplicationBootstrap() {
     if (config.NODE_ENV === 'test') return; // tests call runOnce() directly
     this.periodic.every('ops.prune', config.PRUNE_TICK_MS, () => this.runOnce());
+    // docs/29 §4.3: keep next months' partitions ready on partitioned tables (no-op until a table is converted).
+    this.periodic.every('ops.partitions', 6 * 3_600_000, () => this.partitionMaintenance());
+  }
+
+  /** Tops up future monthly partitions of every partitioned table. Returns the partitions made. */
+  async partitionMaintenance(now = new Date()): Promise<string[]> {
+    const made: string[] = [];
+    for (const p of PARTITIONED) {
+      try {
+        made.push(...(await ensureFuture(this.prisma, p.table, now)));
+      } catch (e) {
+        logger.warn({ table: p.table, err: (e as Error).message }, 'could not add future partitions');
+      }
+    }
+    if (made.length) logger.info({ made }, 'future partitions added');
+    return made;
   }
 
   /** The rules, oldest-first cut-offs relative to `now`. Table and column names are constants (no user input). */
@@ -51,9 +68,16 @@ export class PruneService implements OnApplicationBootstrap {
     for (const r of this.rules(now)) {
       let total = 0;
       try {
+        // docs/29 §4.3: on a partitioned table whole expired months go by DROP first (instant); rows go one by one only
+        // inside the month that straddles the cut-off.
+        if (PARTITIONED.some((p) => p.table === r.table)) {
+          const dropped = await dropMonthsBefore(this.prisma, r.table, r.before);
+          if (dropped.length) logger.info({ table: r.table, dropped }, 'expired partitions dropped');
+        }
         for (let i = 0; i < MAX_BATCHES; i++) {
+          // (tableoid, ctid): a ctid alone is not unique across partitions, and would delete other months' rows.
           const n = await this.prisma.$executeRawUnsafe(
-            `DELETE FROM "${r.table}" WHERE ctid IN (SELECT ctid FROM "${r.table}" WHERE ${r.where} LIMIT ${BATCH})`, r.before);
+            `DELETE FROM "${r.table}" WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM "${r.table}" WHERE ${r.where} LIMIT ${BATCH})`, r.before);
           total += n;
           if (n < BATCH) break;
         }

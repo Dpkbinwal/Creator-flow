@@ -8,6 +8,7 @@ import { PeriodicJobs } from '../../../platform/scheduler';
 import { Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
+import { ReadReplica } from '../../../platform/read-replica';
 import { RealtimePublisher } from '../../../platform/realtime';
 import type { AuthContext } from '../../auth/public';
 import { AccountsService } from '../../publishing/public';
@@ -54,6 +55,7 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     private readonly prisma: PrismaService,
     private readonly accounts: AccountsService,
     private readonly realtime: RealtimePublisher,
+    private readonly replica: ReadReplica,
   ) {}
 
   onApplicationBootstrap() {
@@ -238,6 +240,7 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
   }
 
   private async computeSummary(a: AuthContext, q: AnalyticsQuery): Promise<AnalyticsSummary> {
+    const rdb = await this.replica.client(); // docs/29 §4.3: report reads may run on the read replica
     const n = q.range;
     const to = today();
     const from = addDays(to, -(n - 1));
@@ -246,17 +249,17 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     const cte = this.deltaCte(filter, to, prevFrom);
     type G = { day: Date; platform: string; project_id: string; v: bigint; l: bigint; c: bigint; s: bigint; wt: bigint };
     const [posts, groups, active, top, cover] = await Promise.all([
-      this.prisma.$queryRaw<{ id: string; project_id: string; client_id: string; platform: string }[]>`SELECT p.id, p.project_id, p.client_id, p.platform FROM posts p WHERE ${filter}`,
-      this.prisma.$queryRaw<G[]>`WITH ${cte}
+      rdb.$queryRaw<{ id: string; project_id: string; client_id: string; platform: string }[]>`SELECT p.id, p.project_id, p.client_id, p.platform FROM posts p WHERE ${filter}`,
+      rdb.$queryRaw<G[]>`WITH ${cte}
         SELECT d.day, p.platform, p.project_id, sum(d.v) v, sum(d.l) l, sum(d.c) c, sum(d.s) s, sum(d.wt) wt
         FROM d JOIN posts p ON p.id = d.post_id WHERE d.day >= ${prevFrom}::date GROUP BY d.day, p.platform, p.project_id`,
-      this.prisma.$queryRaw<{ cur: number; prev: number }[]>`WITH ${cte}
+      rdb.$queryRaw<{ cur: number; prev: number }[]>`WITH ${cte}
         SELECT count(DISTINCT post_id) FILTER (WHERE day >= ${from}::date)::int AS cur, count(DISTINCT post_id) FILTER (WHERE day < ${from}::date AND day >= ${prevFrom}::date)::int AS prev FROM d`,
-      this.prisma.$queryRaw<{ post_id: string; views: number; likes: number; comments: number; shares: number; watch_time_s: number }[]>`
+      rdb.$queryRaw<{ post_id: string; views: number; likes: number; comments: number; shares: number; watch_time_s: number }[]>`
         SELECT * FROM (SELECT DISTINCT ON (a.post_id) a.post_id, a.views, a.likes, a.comments, a.shares, a.watch_time_s
           FROM analytics_snapshots a JOIN posts p ON p.id = a.post_id WHERE ${filter} AND a.day <= ${to}::date ORDER BY a.post_id, a.day DESC) x
         ORDER BY views DESC LIMIT 10`,
-      this.prisma.$queryRaw<{ last: Date | null; with_data: number }[]>`
+      rdb.$queryRaw<{ last: Date | null; with_data: number }[]>`
         SELECT max(a.day) AS last, count(DISTINCT a.post_id)::int AS with_data FROM analytics_snapshots a JOIN posts p ON p.id = a.post_id WHERE ${filter}`,
     ]);
     const num = (x: bigint | number | null) => Number(x ?? 0);
@@ -268,9 +271,9 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     const projectIds = [...new Set(posts.map((p) => p.project_id))];
     const [cost, projects, clients, topPosts] = await Promise.all([
       this.costs(projectIds),
-      this.prisma.project.findMany({ where: { id: { in: projectIds } }, select: { id: true, title: true, clientId: true } }),
-      this.prisma.client.findMany({ where: { id: { in: [...new Set(posts.map((p) => p.client_id))] } }, select: { id: true, name: true } }),
-      this.prisma.post.findMany({ where: { id: { in: top.map((t) => t.post_id) } }, select: { id: true, projectId: true, clientId: true, platform: true, title: true, caption: true, permalink: true, publishedAt: true } }),
+      rdb.project.findMany({ where: { id: { in: projectIds } }, select: { id: true, title: true, clientId: true } }),
+      rdb.client.findMany({ where: { id: { in: [...new Set(posts.map((p) => p.client_id))] } }, select: { id: true, name: true } }),
+      rdb.post.findMany({ where: { id: { in: top.map((t) => t.post_id) } }, select: { id: true, projectId: true, clientId: true, platform: true, title: true, caption: true, permalink: true, publishedAt: true } }),
     ]);
     const totalCost = [...cost.values()].reduce((x, y) => x + y, 0);
     const kpi = (key: AnalyticsKpi['key'], label: string, value: number, previous: number | null): AnalyticsKpi => ({ key, label, value: round(value), previous: previous === null ? null : round(previous) });
@@ -349,8 +352,9 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
 
   /** Table view / export: one row per post per day (FR-ANL-02). */
   async csv(a: AuthContext, q: AnalyticsQuery) {
+    const rdb = await this.replica.client(); // docs/29 §4.3: report reads may run on the read replica
     const from = addDays(today(), -(q.range - 1));
-    const rows = await this.prisma.analyticsSnapshot.findMany({
+    const rows = await rdb.analyticsSnapshot.findMany({
       where: { workspaceId: a.workspaceId, day: { gte: dayDate(from) }, post: { ...(q.clientId ? { clientId: q.clientId } : {}), ...(q.projectId ? { projectId: q.projectId } : {}), ...(q.platform ? { platform: q.platform } : {}) } },
       include: { post: { select: { platform: true, title: true, permalink: true, externalPostId: true } } }, orderBy: [{ day: 'asc' }, { postId: 'asc' }],
     });
@@ -365,9 +369,10 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
   }
 
   private async computeViews30(workspaceId: string) {
+    const rdb = await this.replica.client(); // docs/29 §4.3: report reads may run on the read replica
     const to = today();
     const filter = Prisma.sql`p.workspace_id = ${workspaceId}::uuid AND p.status = 'published'`;
-    const r = await this.prisma.$queryRaw<{ last30: bigint | null; previous30: bigint | null }[]>`WITH ${this.deltaCte(filter, to, addDays(to, -59))}
+    const r = await rdb.$queryRaw<{ last30: bigint | null; previous30: bigint | null }[]>`WITH ${this.deltaCte(filter, to, addDays(to, -59))}
       SELECT sum(v) FILTER (WHERE day >= ${addDays(to, -29)}::date) AS last30, sum(v) FILTER (WHERE day >= ${addDays(to, -59)}::date AND day < ${addDays(to, -29)}::date) AS previous30 FROM d`;
     return { last30: Number(r[0]?.last30 ?? 0), previous30: Number(r[0]?.previous30 ?? 0) };
   }

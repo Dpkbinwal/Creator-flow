@@ -44,6 +44,7 @@ export const ACTIONS = {
   'library.read': r('see the scene library'),
   'motion_template.read': r('see Motion templates'),
   'billing.read': r('see billing', false),
+  'ai.read': r('see AI providers and routes', false),
   'help.read': r('search help', false),
   'mcp.connect': r('connect over MCP'),
   // ── writes ──
@@ -54,6 +55,13 @@ export const ACTIONS = {
   'playbook.edit': { minRole: 'editor', effect: 'write', keys: false, label: 'edit client playbooks' },
   'library.manage': { minRole: 'editor', effect: 'write', keys: false, label: 'manage the scene library' },
   'motion_template.manage': { minRole: 'editor', effect: 'write', keys: false, label: 'manage Motion templates' },
+  'client.create': { minRole: 'editor', effect: 'write', keys: false, label: 'add clients' },
+  'client.update': { minRole: 'editor', effect: 'write', keys: false, label: 'edit clients' },
+  'brand_kit.edit': { minRole: 'editor', effect: 'write', keys: false, label: 'edit brand kits' },
+  'video.create': { minRole: 'editor', effect: 'write', keys: false, label: 'add videos to a project' },
+  'video.update': { minRole: 'editor', effect: 'write', keys: false, label: 'edit or cancel videos' },
+  'ai.manage': { minRole: 'admin', effect: 'write', keys: false, label: 'manage AI keys, prices and routes' },
+  'budget.manage': { minRole: 'admin', effect: 'write', keys: false, label: 'see and set AI budgets and usage' },
   // ── spend (costs AI budget) ──
   'run.start': { minRole: 'editor', effect: 'spend', keys: true, label: 'start pipeline runs' },
   'run.control': { minRole: 'editor', effect: 'spend', keys: false, label: 'pause, resume, retry or regenerate steps' },

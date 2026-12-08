@@ -1,55 +1,28 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { Prisma } from '@prisma/client';
 import { BrandKitBody, CreateClientBody, DeleteClientDataBody, ListQuery, UpdateClientBody } from '@cf/shared';
-import { Errors } from '../../../platform/errors';
-import { page, parse, requireIfMatch, setEtag } from '../../../platform/http';
-import { PrismaService } from '../../../platform/platform.module';
-import { AuditService } from '../../audit/public';
+import { parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { Act, AuthContext, CurrentAuth, Roles } from '../../auth/public';
+import { ClientsService } from './clients.service';
 import { OffboardingService } from './offboarding.service';
-import { EntitlementsService } from '../../billing/public/entitlements';
 
-const LOGO_MIMES = ['image/png', 'image/jpeg', 'image/webp'];
-
-/** Clients and brand kits (docs/09 §2.2). EDT+; every query is scoped to the caller's workspace. */
+/** Clients and brand kits (docs/09 §2.2). HTTP only: the rules live in ClientsService (docs/29 §5.2). */
 @Controller('clients')
 export class ClientsController {
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly audit: AuditService,
-    private readonly entitlements: EntitlementsService,
+    private readonly clients: ClientsService,
     private readonly offboard: OffboardingService,
   ) {}
 
-  private async find(workspaceId: string, id: string) {
-    const c = await this.prisma.client.findFirst({ where: { id, workspaceId } });
-    if (!c) throw Errors.notFound('Client'); // also for other workspaces' clients
-    return c;
-  }
-
   @Act('client.read')
   @Get()
-  async list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
-    const { cursor, limit } = parse(ListQuery, q);
-    const rows = await this.prisma.client.findMany({
-      where: { workspaceId: a.workspaceId, ...(cursor ? { id: { lt: cursor } } : {}) },
-      orderBy: { id: 'desc' },
-      take: limit + 1,
-      include: { _count: { select: { projects: true } } },
-    });
-    return page(rows, limit);
+  list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
+    return this.clients.list(a, parse(ListQuery, q));
   }
 
   @Post()
   async create(@CurrentAuth() a: AuthContext, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
-    const input = parse(CreateClientBody, body);
-    const c = await this.prisma.$transaction(async (tx) => {
-      await this.entitlements.assert(a.workspaceId, 'client', {}, tx); // Phase C: 402 at 100%; serialised (docs/29 B6)
-      const created = await tx.client.create({ data: { ...input, workspaceId: a.workspaceId } });
-      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.create', targetType: 'client', targetId: created.id, after: created, ip: a.ip }, tx);
-      return created;
-    });
+    const c = await this.clients.create(a, parse(CreateClientBody, body));
     res.status(201);
     setEtag(res, c.version);
     return c;
@@ -58,7 +31,7 @@ export class ClientsController {
   @Act('client.read')
   @Get(':id')
   async get(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
-    const c = await this.find(a.workspaceId, id);
+    const c = await this.clients.get(a, id);
     setEtag(res, c.version);
     return c;
   }
@@ -71,30 +44,15 @@ export class ClientsController {
     @Headers('if-match') ifMatch: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const { archived, lockedNiche, ...input } = parse(UpdateClientBody, body);
-    const version = requireIfMatch(ifMatch);
-    const before = await this.find(a.workspaceId, id);
-    const data = {
-      ...input,
-      ...(archived === undefined ? {} : { archivedAt: archived ? new Date() : null }),
-      // FR-NIC-02: lock (an object) or unlock (null) the client's niche.
-      ...(lockedNiche === undefined ? {} : { lockedNiche: lockedNiche === null ? Prisma.DbNull : lockedNiche }),
-    };
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const r = await tx.client.updateMany({ where: { id, workspaceId: a.workspaceId, version }, data: { ...data, version: { increment: 1 } } });
-      if (r.count === 0) throw Errors.precondition('This client was changed by someone else. Reload and try again.', { currentVersion: before.version });
-      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.update', targetType: 'client', targetId: id, before, after: { ...data, ...(lockedNiche === undefined ? {} : { lockedNiche }) }, ip: a.ip }, tx);
-      return tx.client.findUniqueOrThrow({ where: { id } });
-    });
-    setEtag(res, updated.version);
-    return updated;
+    const input = parse(UpdateClientBody, body);
+    const c = await this.clients.update(a, id, requireIfMatch(ifMatch), input);
+    setEtag(res, c.version);
+    return c;
   }
 
   @Get(':id/brand-kit')
   async getBrandKit(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
-    await this.find(a.workspaceId, id);
-    const kit = await this.prisma.brandKit.findUnique({ where: { clientId: id } });
-    if (!kit) throw Errors.notFound('Brand kit');
+    const kit = await this.clients.brandKit(a, id);
     setEtag(res, kit.version);
     return kit;
   }
@@ -108,28 +66,7 @@ export class ClientsController {
     @Headers('if-match') ifMatch: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const input = parse(BrandKitBody, body);
-    await this.find(a.workspaceId, id);
-    if (input.logoAssetId) {
-      // FR-WS-02: the logo must be an image in this workspace (another workspace's asset looks like a missing one).
-      const logo = await this.prisma.mediaAsset.findFirst({ where: { id: input.logoAssetId, workspaceId: a.workspaceId }, select: { mime: true } });
-      if (!logo) throw Errors.validation([{ path: 'logoAssetId', message: 'Pick a logo from this workspace’s Media Library.' }]);
-      if (!LOGO_MIMES.includes(logo.mime)) throw Errors.validation([{ path: 'logoAssetId', message: 'The logo must be a PNG, JPEG or WebP image.' }]);
-    }
-    const kit = await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.brandKit.findUnique({ where: { clientId: id } });
-      let result;
-      if (!existing) {
-        result = await tx.brandKit.create({ data: { ...input, clientId: id, workspaceId: a.workspaceId } });
-      } else {
-        const version = requireIfMatch(ifMatch);
-        const r = await tx.brandKit.updateMany({ where: { clientId: id, version }, data: { ...input, version: { increment: 1 } } });
-        if (r.count === 0) throw Errors.precondition('The brand kit was changed by someone else. Reload and try again.', { currentVersion: existing.version });
-        result = await tx.brandKit.findUniqueOrThrow({ where: { clientId: id } });
-      }
-      await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: existing ? 'brand_kit.update' : 'brand_kit.create', targetType: 'client', targetId: id, before: existing, after: input, ip: a.ip }, tx);
-      return result;
-    });
+    const kit = await this.clients.putBrandKit(a, id, parse(BrandKitBody, body), () => requireIfMatch(ifMatch));
     setEtag(res, kit.version);
     return kit;
   }
@@ -140,7 +77,7 @@ export class ClientsController {
   @Get(':id/offboarding')
   @Roles('admin')
   async offboarding(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
-    await this.find(a.workspaceId, id);
+    await this.clients.find(a.workspaceId, id);
     return { offboarding: await this.offboard.latest(a, id) };
   }
 

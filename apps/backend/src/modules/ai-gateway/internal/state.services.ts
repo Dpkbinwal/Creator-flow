@@ -5,6 +5,7 @@ import { CAPABILITIES, maskKey, PRESET_ROUTES, providerDef, type AiRouteView, ty
 import { aiSimulation, config } from '../../../platform/config';
 import { decryptSecret, encryptSecret } from '../../../platform/crypto';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
+import { SettingsCache } from './settings-cache';
 
 const k = (...parts: string[]) => [config.QUEUE_PREFIX, 'ai', ...parts].join(':');
 export const today = () => new Date(new Date().toISOString().slice(0, 10));
@@ -29,20 +30,27 @@ export interface KeyState { configured: boolean; masked: string | null; simulate
 
 @Injectable()
 export class KeysService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly cache: SettingsCache) {}
 
   /** A dummy key is any "sim-…" key; in simulation mode a provider without a key gets an automatic one. */
   static isDummy = (key: string) => key.startsWith('sim-');
 
+  /** docs/29 §5.3: every key of the workspace, decrypted once and cached (SettingsCache) instead of per call. */
+  private rows(workspaceId: string) {
+    return this.cache.get(workspaceId, 'keys', async () => {
+      const rows = await this.prisma.providerKey.findMany({ where: { workspaceId } });
+      return new Map(rows.map((r) => [r.providerId, { masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secretEnc: r.secretEnc }]));
+    });
+  }
+
   async all(workspaceId: string): Promise<Map<string, KeyState>> {
-    const rows = await this.prisma.providerKey.findMany({ where: { workspaceId } });
     const m = new Map<string, KeyState>();
-    for (const r of rows) m.set(r.providerId, { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: null });
+    for (const [id, r] of await this.rows(workspaceId)) m.set(id, { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: null });
     return m;
   }
 
   async state(workspaceId: string, providerId: string): Promise<KeyState> {
-    const r = await this.prisma.providerKey.findUnique({ where: { workspaceId_providerId: { workspaceId, providerId } } });
+    const r = (await this.rows(workspaceId)).get(providerId);
     if (r) return { configured: true, masked: r.masked, simulated: r.simulated, updatedAt: r.updatedAt, secret: decryptSecret(r.secretEnc) };
     return aiSimulation
       ? { configured: true, masked: 'sim-…auto', simulated: true, updatedAt: null, secret: `sim-auto-${providerId}` }
@@ -53,11 +61,13 @@ export class KeysService {
     const masked = maskKey(key);
     const data = { secretEnc: encryptSecret(key), masked, simulated: KeysService.isDummy(key), updatedBy: userId };
     await this.prisma.providerKey.upsert({ where: { workspaceId_providerId: { workspaceId, providerId } }, create: { workspaceId, providerId, ...data }, update: data });
+    await this.cache.invalidate(workspaceId);
     return { masked };
   }
 
   async remove(workspaceId: string, providerId: string) {
     const r = await this.prisma.providerKey.deleteMany({ where: { workspaceId, providerId } });
+    await this.cache.invalidate(workspaceId);
     return r.count > 0;
   }
 }
@@ -66,10 +76,19 @@ export class KeysService {
 
 @Injectable()
 export class RoutesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly cache: SettingsCache) {}
 
-  /** Effective route per capability: the custom row if any, else the workspace preset's default. */
-  async all(workspaceId: string): Promise<{ preset: Preset; routes: AiRouteView[] }> {
+  /** Effective route per capability: the custom row if any, else the workspace preset's default. Cached (SettingsCache). */
+  all(workspaceId: string): Promise<{ preset: Preset; routes: AiRouteView[] }> {
+    return this.cache.get(workspaceId, 'routes', () => this.load(workspaceId));
+  }
+
+  /** After the preset or a route changed. */
+  invalidate(workspaceId: string) {
+    return this.cache.invalidate(workspaceId);
+  }
+
+  private async load(workspaceId: string): Promise<{ preset: Preset; routes: AiRouteView[] }> {
     const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { defaultRunMode: true } });
     const preset = ws.defaultRunMode as Preset;
     const custom = new Map((await this.prisma.aiRoute.findMany({ where: { workspaceId } })).map((r) => [r.capability, r]));
@@ -255,11 +274,13 @@ export interface ProviderOverrideState { price: Price | null; rpd: number | null
 /** The catalog is code (packages/shared ai.ts); a workspace may set its own price and daily limit per provider. */
 @Injectable()
 export class OverridesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly cache: SettingsCache) {}
 
-  async all(ws: string): Promise<Map<string, ProviderOverrideState>> {
-    const rows = await this.prisma.providerOverride.findMany({ where: { workspaceId: ws } });
-    return new Map(rows.map((r) => [r.providerId, { price: (r.price as Price | null) ?? null, rpd: r.rpd, hasRpd: r.hasRpd, updatedAt: r.updatedAt }]));
+  all(ws: string): Promise<Map<string, ProviderOverrideState>> {
+    return this.cache.get(ws, 'overrides', async () => {
+      const rows = await this.prisma.providerOverride.findMany({ where: { workspaceId: ws } });
+      return new Map(rows.map((r) => [r.providerId, { price: (r.price as Price | null) ?? null, rpd: r.rpd, hasRpd: r.hasRpd, updatedAt: r.updatedAt }]));
+    });
   }
 
   /** The catalog entry with the workspace's overrides applied (a copy; the catalog is never mutated). */
@@ -273,8 +294,7 @@ export class OverridesService {
   async effective(ws: string, id: string): Promise<ProviderDef | undefined> {
     const def = providerDef(id);
     if (!def) return undefined;
-    const r = await this.prisma.providerOverride.findUnique({ where: { workspaceId_providerId: { workspaceId: ws, providerId: id } } });
-    return r ? OverridesService.apply(def, { price: (r.price as Price | null) ?? null, rpd: r.rpd, hasRpd: r.hasRpd, updatedAt: r.updatedAt }) : def;
+    return OverridesService.apply(def, (await this.all(ws)).get(id));
   }
 
   async set(ws: string, id: string, body: { price?: Price; rpd?: number | null }, userId: string) {
@@ -283,11 +303,15 @@ export class OverridesService {
       ...(body.rpd !== undefined ? { rpd: body.rpd, hasRpd: true } : {}),
       updatedBy: userId,
     };
-    return this.prisma.providerOverride.upsert({ where: { workspaceId_providerId: { workspaceId: ws, providerId: id } }, create: { workspaceId: ws, providerId: id, ...data }, update: data });
+    const r = await this.prisma.providerOverride.upsert({ where: { workspaceId_providerId: { workspaceId: ws, providerId: id } }, create: { workspaceId: ws, providerId: id, ...data }, update: data });
+    await this.cache.invalidate(ws);
+    return r;
   }
 
   async remove(ws: string, id: string): Promise<boolean> {
-    return (await this.prisma.providerOverride.deleteMany({ where: { workspaceId: ws, providerId: id } })).count > 0;
+    const n = (await this.prisma.providerOverride.deleteMany({ where: { workspaceId: ws, providerId: id } })).count;
+    await this.cache.invalidate(ws);
+    return n > 0;
   }
 }
 

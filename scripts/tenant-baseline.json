@@ -1,4 +1,4 @@
 {
   "note": "docs/29 §4.3: tenant-model Prisma calls in controllers without workspaceId and not via prisma.tenant(). Known ones are scoped through a parent row the request already checked. This number may only go down.",
-  "max": 36
+  "max": 18
 }

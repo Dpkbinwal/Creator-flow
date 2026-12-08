@@ -93,3 +93,21 @@ Passes 2 and 3 led to the current settings: every fault now hits scenes that are
 - **CH-05 / CH-05b:** the reconciler recreated every lost job (`job was missing; re-queued`) within 4–10 s, far inside the 2-minute budget. BullMQ logs `Missing key for job … moveToFinished` for jobs that were in flight during FLUSHALL. That is harmless: the result had already been committed to Postgres.
 - **CH-06:** jobs that hit the restart failed with infrastructure errors. BullMQ retried them (custom backoff), and the relay and reconciler passes logged warnings and continued. No crash, no duplicate output or charge.
 - **Not covered here:** CH-03 (worker paused for 3 min) and the other catalogue entries (CH-07+).
+
+## CH-15 — 3 replicas, no duplicate side effects (2026-12-08T07:35Z)
+
+75 s race, ticks: alerts.scan 3 s, alerts.deliver 2 s, backups.scheduled 6 s, ops.prune 10 s, schedule.tick 4 s, retention.tick 10 s. Result: **PASS**
+
+| Check | Result | Detail |
+|---|---|---|
+| one scheduled backup | PASS | 1 scheduled backup row(s): succeeded |
+| one alert per condition | PASS | 3 alerts, 3 distinct keys |
+| each alert delivered | PASS | 3/3 delivered |
+| one e-mail per alert and admin | PASS | 6 e-mails (expected 6); repeated: none |
+| alerts.scan once per tick | PASS | ran 25 times across replicas (12/5/8); at most 30 ticks in 86 s |
+| alerts.deliver once per tick | PASS | ran 38 times across replicas (14/13/11); at most 45 ticks in 86 s |
+| backups.scheduled once per tick | PASS | ran 12 times across replicas (4/5/3); at most 16 ticks in 86 s |
+| ops.prune once per tick | PASS | ran 7 times across replicas (1/2/4); at most 10 ticks in 86 s |
+| schedule.tick once per tick | PASS | ran 19 times across replicas (9/4/6); at most 23 ticks in 86 s |
+| retention.tick once per tick | PASS | ran 7 times across replicas (3/3/1); at most 10 ticks in 86 s |
+| replicas stayed up | PASS | #1: 0 missed health checks; #2: 0 missed health checks; #3: 0 missed health checks |
