@@ -10,7 +10,7 @@ import { IntelService, quoteMatches } from '../../intel/public';
 import { LearningService } from '../../learning/public';
 import { MediaService } from '../../media/public';
 import { graphicScenes, lookRef, storyboardLookLines, storyboardStyle, StyleLookService } from '../../style/public';
-import { digest, SKILL_PINS, skillByVersion } from './skills';
+import { digest, SKILL_PINS, skillByVersion, skillNamed, type ContextProvider } from './skills';
 import { factCheckPrompt, fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, splitSentences, storyboardPrompt, type Prompt, type TrendSignal } from './prompts';
 import { trendSignalsFor } from './trends';
 
@@ -27,6 +27,9 @@ interface Ctx {
   req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number; skills?: Record<string, string> };
   /** docs/29 §5.4: digest of the step's main skill input (its first structured call), recorded with the output. */
   inputDigest?: string;
+  /** docs/29 §5.4 context providers: loads made for this step (once each) and the providers they came from. */
+  loaded: Map<string, Promise<unknown>>;
+  used: Set<ContextProvider>;
   /** The run's video with its effective settings (video override, else project default) — docs/23. */
   project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string };
   client: { name: string; lockedNiche: { title: string; audience: string } | null }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
@@ -57,7 +60,7 @@ export class ContentProcessor {
     const pin = ctx.runOptions.skills?.[req.node] ?? SKILL_PINS[req.node] ?? null;
     if (pin && !skillByVersion(pin)) throw PermanentError(`This run was started with skill ${pin}, which this version of CreatorFlow no longer has. Start a new run.`);
     const res = await this.dispatch(ctx, signal);
-    return pin ? { ...res, data: { ...res.data, skill: pin, inputDigest: ctx.inputDigest ?? null } } : res;
+    return pin ? { ...res, data: { ...res.data, skill: pin, inputDigest: ctx.inputDigest ?? null, context: [...ctx.used].sort() } } : res;
   }
 
   private dispatch(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
@@ -93,7 +96,27 @@ export class ContentProcessor {
       client,
       brand: { tone: kit?.tone ?? null, bannedWords: kit?.bannedWords ?? [], defaultVoice: kit?.defaultVoice ?? null },
       guidance: step.guidance,
+      loaded: new Map(),
+      used: new Set(),
     };
+  }
+
+  /**
+   * docs/29 §5.4 context providers. A skill reads only the context it declares in its sidecar (`contextProviders`):
+   * the engine enforces this, not the prompt. Each load runs once per step (keyed), and the providers used are recorded
+   * on the step output. Steps without a skill (voice) pass null. Brand kit and brief are loaded with the step itself.
+   */
+  private provide<T>(ctx: Ctx, skill: string | null, provider: ContextProvider, key: string, load: () => Promise<T>): Promise<T> {
+    if (skill) {
+      const def = skillNamed(skill);
+      if (!def) throw new Error(`Unknown skill ${skill}`);
+      if (!def.contextProviders.includes(provider)) throw new Error(`Skill ${skill} reads ${provider} context without declaring it (docs/29 §5.4).`);
+    }
+    ctx.used.add(provider);
+    const id = `${provider}:${key}`;
+    let hit = ctx.loaded.get(id) as Promise<T> | undefined;
+    if (!hit) { hit = load(); ctx.loaded.set(id, hit); }
+    return hit;
   }
 
   /** One structured model call, validated; an invalid answer gets exactly one repair attempt, then BadOutputError. */
@@ -131,7 +154,7 @@ export class ContentProcessor {
     };
   }
 
-  private nicheChoice = async (ctx: Ctx) => {
+  private nicheChoice = (ctx: Ctx, skill: string) => this.provide(ctx, skill, 'prior_outputs', 'niche', async () => {
     // This run's pick at the niche gate; else the client's locked niche (FR-NIC-02); else nothing.
     const step = await this.prisma.workflowStep.findFirst({ where: { runId: ctx.req.runId, node: 'niche', status: 'succeeded' }, select: { selection: true, outputId: true } });
     const out = step?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: step.outputId } }) : null;
@@ -139,7 +162,7 @@ export class ContentProcessor {
     const items = (out?.data as { niches?: { title: string; audience: string }[] } | null)?.niches;
     if (items && idx !== undefined && items[idx]) return items[idx];
     return ctx.client.lockedNiche;
-  };
+  });
 
   // ───────────────────────── steps ─────────────────────────
 
@@ -160,13 +183,14 @@ export class ContentProcessor {
   }
 
   private async research(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
-    const picked = await this.nicheChoice(ctx);
+    const picked = await this.nicheChoice(ctx, 'idea-researcher');
     const niche = picked?.title ?? ctx.runOptions.topic ?? ctx.project.topic ?? ctx.project.title;
     // docs/23: ideas stay on the project brief and do not repeat hooks the project already has.
-    const used = await this.prisma.contentIdea.findMany({ where: { projectId: ctx.project.id }, orderBy: { createdAt: 'desc' }, take: 200, select: { hook: true } });
+    const used = await this.provide(ctx, 'idea-researcher', 'prior_outputs', 'hooks', () => this.prisma.contentIdea.findMany({ where: { projectId: ctx.project.id }, orderBy: { createdAt: 'desc' }, take: 200, select: { hook: true } }));
     const seen = new Set(used.map((u) => normHook(u.hook)));
     // docs/29 §8.3: the client's own stored passages come first, then live trend signals; the model never sees raw web text.
-    const corpus = await this.intel.retrieve(ctx.project.clientId, [niche, ctx.project.topic, ctx.project.brief?.slice(0, 400)].filter(Boolean).join(' '), 5).catch(() => []);
+    const query = [niche, ctx.project.topic, ctx.project.brief?.slice(0, 400)].filter(Boolean).join(' ');
+    const corpus = await this.provide(ctx, 'idea-researcher', 'sources', query, () => this.intel.retrieve(ctx.project.clientId, query, 5).catch(() => []));
     const signals: TrendSignal[] = [
       ...corpus.map((c) => ({ kind: 'source' as const, title: c.title.slice(0, 160), snippet: c.text.replace(/\s+/g, ' ').slice(0, 300), url: c.url })),
       ...(await trendSignalsFor(niche, ctx.project.language, signal)),
@@ -201,13 +225,13 @@ export class ContentProcessor {
     const targetMs = (ctx.runOptions.targetSeconds ?? ctx.project.targetSeconds) * 1000;
     // Input: a topic given for this run wins; else the idea this video uses (from the project's idea backlog); else
     // the video/project topic; else its title.
-    const idea = ctx.runOptions.topic ? null : await this.prisma.contentIdea.findFirst({ where: { projectId: ctx.project.id, videoId: ctx.project.videoId, chosen: true }, orderBy: [{ setVersion: 'desc' }, { chosenAt: 'desc' }] });
+    const idea = ctx.runOptions.topic ? null : await this.provide(ctx, 'script-writer', 'prior_outputs', 'idea', () => this.prisma.contentIdea.findFirst({ where: { projectId: ctx.project.id, videoId: ctx.project.videoId, chosen: true }, orderBy: [{ setVersion: 'desc' }, { chosenAt: 'desc' }] }));
     const topic = ctx.runOptions.topic ?? idea?.hook ?? ctx.project.topic ?? ctx.project.title;
     const { value, calls } = await this.structured(ctx, scriptPrompt, {
       topic, angle: idea?.angle ?? null, niche: idea?.niche ?? null, targetMs, language, tone: ctx.brand.tone, bannedWords: ctx.brand.bannedWords, guidance: ctx.guidance, seed: ctx.sourceKey,
       brief: ctx.project.brief,
       // docs/29 §9.3: the client's playbook steers the hook; seeded by the step so a retry keeps the same pick.
-      playbook: await this.learning.contextFor(ctx.project.clientId, ctx.sourceKey).catch(() => null),
+      playbook: await this.provide(ctx, 'script-writer', 'playbook', ctx.sourceKey, () => this.learning.contextFor(ctx.project.clientId, ctx.sourceKey).catch(() => null)),
     }, signal);
     const narration = value.scenes.map((s) => s.text).join(' ');
     const estDurationMs = estimateSpeechMs(narration, language);
@@ -255,9 +279,10 @@ export class ContentProcessor {
    * no surviving quote becomes "unsupported". Null when the client has no sources (nothing to check against).
    */
   private async factCheck(ctx: Ctx, value: { title: string; scenes: { text: string }[] }, language: string, signal: AbortSignal) {
-    if (!(await this.intel.hasCorpus(ctx.project.clientId))) return null;
+    if (!(await this.provide(ctx, 'fact-checker', 'sources', '?', () => this.intel.hasCorpus(ctx.project.clientId)))) return null;
     const narration = value.scenes.map((s) => s.text).join(' ');
-    const passages = await this.intel.retrieve(ctx.project.clientId, `${value.title} ${narration}`, 8);
+    const query = `${value.title} ${narration}`;
+    const passages = await this.provide(ctx, 'fact-checker', 'sources', query, () => this.intel.retrieve(ctx.project.clientId, query, 8));
     if (!passages.length) return null;
     const sentences = splitSentences(narration).slice(0, 60).map((text, k) => ({ n: k + 1, text }));
     const evidence = passages.map((p, k) => ({ ref: k + 1, title: p.title, url: p.url, text: p.text.slice(0, 1500) }));
@@ -278,18 +303,18 @@ export class ContentProcessor {
     return { rows, calls, summary: { claims: rows.length, supported: count('supported'), contradicted: count('contradicted'), unsupported: count('unsupported'), droppedQuotes, passages: passages.length } };
   }
 
-  private async latestScript(ctx: Ctx) {
-    const s = await this.prisma.script.findFirst({ where: { videoId: ctx.project.videoId, language: ctx.project.language }, orderBy: { version: 'desc' } });
+  private async latestScript(ctx: Ctx, skill: string | null) {
+    const s = await this.provide(ctx, skill, 'prior_outputs', 'script', () => this.prisma.script.findFirst({ where: { videoId: ctx.project.videoId, language: ctx.project.language }, orderBy: { version: 'desc' } }));
     if (!s) throw BadOutputError('There is no script for this video yet. Run or write the script first.');
     return s;
   }
 
   private async storyboard(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
-    const script = await this.latestScript(ctx);
+    const script = await this.latestScript(ctx, 'storyboard-artist');
     const scenes = (script.scenes as { sceneNo: number; text: string; caption: string }[]).map((s) => ({ ...s, estMs: estimateSpeechMs(s.text, script.language) }));
     const totalMs = script.estDurationMs;
     // docs/27 phase D: the project's approved look steers the storyboard (visual language, original character, mix).
-    const look = await this.looks.active(ctx.project.id);
+    const look = await this.provide(ctx, 'storyboard-artist', 'style_look', '', () => this.looks.active(ctx.project.id));
     const { value, calls } = await this.structured(ctx, storyboardPrompt, {
       title: script.title, niche: null, tone: ctx.brand.tone, scenes, totalMs, seed: ctx.sourceKey, guidance: ctx.guidance,
       look: look ? { lines: storyboardLookLines(look.pack), style: storyboardStyle(look.pack) } : null,
@@ -326,7 +351,7 @@ export class ContentProcessor {
   }
 
   private async voice(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
-    const script = await this.latestScript(ctx);
+    const script = await this.latestScript(ctx, null);
     const language: ScriptLanguage = isScriptLanguage(script.language) ? script.language : 'en';
     const text = (script.scenes as { text: string }[]).map((s) => s.text).join(' ');
     const configured = ctx.project.voice ?? ctx.brand.defaultVoice;

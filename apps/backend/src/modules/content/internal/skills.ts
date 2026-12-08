@@ -121,6 +121,7 @@ export const SKILLS: SkillDef[] = [
 /** The main skill of each pipeline step (name@major pins stored on the run at start). */
 export const SKILL_PINS: Partial<Record<NodeId, string>> = Object.fromEntries(SKILLS.filter((s) => s.node).map((s) => [s.node, s.version]));
 export const skillByVersion = (version: string) => SKILLS.find((s) => s.version === version) ?? null;
+export const skillNamed = (name: string) => SKILLS.find((s) => s.name === name) ?? null;
 
 /** Stable JSON (sorted keys), so digests do not depend on key order. */
 export function stable(v: unknown): string {

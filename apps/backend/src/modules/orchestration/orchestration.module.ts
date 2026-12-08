@@ -14,12 +14,13 @@ import { RunsController } from './internal/runs.controller';
 import { RunsService } from './internal/runs.service';
 import { ScheduleController } from './internal/schedule.controller';
 import { ScheduleService } from './internal/schedule.service';
+import { StepHandlerRegistry } from './internal/step-handlers';
 import { OrchestrationWorker } from './internal/worker.service';
 
 @Module({
   imports: [EntitlementsModule, AuditModule, AuthModule, AiGatewayModule, ContentModule, ProductionModule, ApprovalModule, PublishingModule, AnalyticsModule],
   controllers: [RunsController, ScheduleController],
-  providers: [EngineService, RunsService, OrchestrationWorker, RealtimeGateway, ScheduleService],
+  providers: [EngineService, RunsService, OrchestrationWorker, RealtimeGateway, ScheduleService, StepHandlerRegistry],
   exports: [ScheduleService],
 })
 export class OrchestrationModule {}

@@ -170,6 +170,34 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-08 — Stage 4 batch 24: StepHandlerRegistry and context providers (docs/29 §5.4) ✅
+- **StepHandlerRegistry** (`orchestration/internal/step-handlers.ts`):
+  - One table from pipeline node to the processor that runs it, built once at startup. A node claimed twice, or an unknown node, fails at boot.
+  - It replaces the `handles()` ternary chain in both worker paths (steps and scene tasks).
+  - Fake-media runs keep content steps and use the gateway stand-in for media, approval, publishing and analytics, exactly as before. `start` has no processor and uses the stand-in.
+  - `describe()` lists every node with its owner module and skill (`script@N`).
+  - The worker no longer injects the five processors.
+- **Context providers** (content processor):
+  - What a step reads beyond its own row now goes through `provide(ctx, skill, provider, key, load)`:
+    - prior outputs: the niche pick, the project's used hooks, the chosen idea, the latest script;
+    - the client's sources (research retrieval, and the fact check's corpus probe and retrieval);
+    - the playbook;
+    - the style look.
+  - The engine refuses a provider the skill did not declare in its sidecar (`contextProviders`), so permissions sit in the engine, not the prompt.
+  - Each load runs once per step.
+  - The providers a step used are recorded on its output (`data.context`). For example, research uses `prior_outputs`+`sources`; script uses `playbook`+`prior_outputs`+`sources` (the last via its fact-checker skill); story uses `prior_outputs`+`style_look`.
+  - The voice step has no skill and passes null.
+  - Brand kit and brief still load with the step itself.
+- **No behaviour change:** the outputs, hashes and dispatch order are unchanged; the artifact mapper (data-driven `persist`) is not done yet.
+- **Tests:**
+  - `test/stage4-dispatch.spec.ts` 5/5:
+    - node ownership and skills;
+    - the fake-media fallback;
+    - provider names;
+    - an undeclared provider is refused, and a repeated load runs once;
+    - a research → script → story run records each step's providers.
+  - Regressions all pass: stage4-skills, stage5-factcheck, stage5-sources, phase3–7, stage2-lanes, stage4-mcp-tasks (114/114).
+
 ### 2026-12-08 — Stage 5 batch 23: YouTube channels and uploaded documents as sources (docs/29 §8) ✅
 - **YouTube sources (kind `youtube`):**
   - A channel address (`/channel/UC…`, `/@handle`, `/c/…`, `/user/…`, or the `feeds/videos.xml?channel_id=` feed) is resolved to the channel's Atom feed. A handle page is read once for its channel id (canonical link or `externalId`).

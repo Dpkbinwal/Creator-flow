@@ -11,13 +11,9 @@ import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
 import { bullRedis, channel, QueueService, type QueueName } from '../../../platform/queues';
 import { AiBudget, AiGateway, GateRequired, isProvidersExhausted } from '../../ai-gateway/public';
-import { ContentProcessor } from '../../content/public';
-import { ProductionProcessor } from '../../production/public';
-import { ApprovalProcessor } from '../../approval/public';
-import { PublishProcessor } from '../../publishing/public';
-import { AnalyticsProcessor } from '../../analytics/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
 import { EngineService } from './engine.service';
+import { StepHandlerRegistry } from './step-handlers';
 
 interface Envelope { runId: string; stepId: string; taskId: string | null; workspaceId: string; data: Record<string, unknown> }
 
@@ -65,11 +61,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     private readonly queues: QueueService,
     private readonly gateway: AiGateway,
     private readonly budget: AiBudget,
-    private readonly content: ContentProcessor,
-    private readonly production: ProductionProcessor,
-    private readonly approval: ApprovalProcessor,
-    private readonly publish: PublishProcessor,
-    private readonly analytics: AnalyticsProcessor,
+    private readonly handlers: StepHandlerRegistry,
     private readonly entitlements: EntitlementsService,
     private readonly redis: RedisService,
   ) {}
@@ -198,15 +190,8 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
       const inputHash = sha256(`${step.runId}|${step.node}|r${step.regen}${pin ? `|${pin}` : ''}`);
       const existing = await this.prisma.stepOutput.findUnique({ where: { inputHash } });
       const req = { node: step.node as NodeId, runId: step.runId, stepId: step.id, attempt: step.attempt, regen: step.regen, simulate: (step.run.options as RunOptions).simulate, context: await this.context(step.runId) };
-      // Content steps (niche … voice) have real processors; the rest still use the gateway's stand-in.
-      const result = existing
-        ? null
-        : this.content.handles(step.node) ? await this.content.process(req, w.signal)
-        : this.production.handles(step.node) && !req.simulate?.fakeMedia ? await this.production.process(req, w.signal)
-        : this.approval.handles(step.node) && !req.simulate?.fakeMedia ? await this.approval.process(req)
-        : this.publish.handles(step.node) && !req.simulate?.fakeMedia ? await this.publish.process(req)
-        : this.analytics.handles(step.node) && !req.simulate?.fakeMedia ? await this.analytics.process(req)
-        : await this.gateway.execute(req, w.signal);
+      // docs/29 §5.4: the registry maps the node to its processor (or the gateway stand-in).
+      const result = existing ? null : await this.handlers.get(req.node, req.simulate).run(req, w.signal);
       await this.engine.completeStep(step, job.id!, inputHash, result);
       return { done: true };
     } catch (e) {
@@ -277,7 +262,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
       const inputHash = sha256(`${task.runId}|${task.step.node}|s${task.sceneNo}|r${task.step.regen}.${task.regen}`);
       const req = { node: task.step.node as NodeId, runId: task.runId, stepId: task.stepId, taskId: task.id, sceneNo: task.sceneNo, attempt: task.attempt, regen: task.regen, simulate: (task.step.run.options as RunOptions).simulate };
       // Scene images and clips have real processors (Phase 5); anything else per scene uses the gateway stand-in.
-      const result = this.production.handles(req.node) && !req.simulate?.fakeMedia ? await this.production.process(req, w.signal) : await this.gateway.execute(req, w.signal);
+      const result = await this.handlers.get(req.node, req.simulate).run(req, w.signal);
       await this.engine.completeTask(task, job.id!, inputHash, result);
       return { done: true };
     } catch (e) {
