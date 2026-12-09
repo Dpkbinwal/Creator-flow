@@ -65,7 +65,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | VS-3 | Credits | ✅ | 2026-12-09 | Wallet, append-only ledger, run holds, packs (migration 0081); plan grants and tier gating; `GET /styles`, `/credits/*`; 402 `CREDITS_NEEDED`; pack checkout on the existing billing (simulated / Razorpay link, `credits` invoice). Ledger = ai_usage in tests. Tests 7/7 + 10 regression suites green |
 | VS-4 | Style UX | ✅ | 2026-12-09 | Style gallery (12 animated previews), tier switch with plan locks, AI-motion slider, live credit estimate; project default (Style page) and per-video style (video page); Credits panel in Billing; top-up dialog on 402. Browser check `e2e/video-styles.mjs` 8/8 |
 | VS-5 | Quality loop | ✅ | 2026-12-09 | Safe zones (shared), scene judge `scene-qc@3` (style adherence + UI overlap), QC "not checked" list, pilot → style lock → series, post kit per render, own-voice upload (migration 0082). Tests 7/7 + 13 regression suites (103 tests) green |
-| VS-6 | Mobile | 📝 plan | 2026-12-09 | [35-Mobile-App-Plan.md](35-Mobile-App-Plan.md): Expo app on the existing API, 5 small backend additions (bearer tokens, push devices, push sender, deep links, lite studio view), phases M0–M4 (~5–6 weeks). Store-billing decision D-M1 for the owner |
+| VS-6 | Mobile | 🟡 M0 ✅, M1–M4 to do | 2026-12-10 | [35-Mobile-App-Plan.md](35-Mobile-App-Plan.md). **M0:** app sign-in tokens (B1, migration 0083), lite Studio view (B5), `apps/mobile` Expo app with sign-in and home. Tests 8/8 + app unit tests 5/5. Store-billing decision D-M1 for the owner |
 
 ---
 
@@ -180,6 +180,14 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-10 — Mobile app, M0: sign-in tokens, lite Studio view, Expo app ✅ (docs/35)
+- **Sign-in tokens for apps (B1, migration 0083):** `POST /auth/token`, `POST /auth/token/refresh`, `DELETE /auth/token`. A mobile session is a `sessions` row with `client = 'mobile'`: a 60-minute access token (`cfm_…`) and a 60-day refresh token (`cfr_…`) that rotates on every use. Re-using an old refresh token ends the session. Settings `MOBILE_ACCESS_TTL_MIN`, `MOBILE_REFRESH_TTL_DAYS`.
+- **Kept apart from the web:** a cookie never opens a mobile session and a bearer token never opens a web one. Bearer calls need no CSRF token (there is no cookie to forge). The Admin Panel refuses bearer tokens; an account with no workspace cannot sign in to the app. Sign-out, removal from the workspace and deactivation end mobile sessions as they do web ones. The WebSocket takes the token in the handshake.
+- **Lite Studio view (B5):** `GET /videos/:id/studio?lite=1` leaves out Motion scene previews, older versions and extras.
+- **`apps/mobile`:** Expo SDK 58 + Expo Router + React Query, in the pnpm workspace, reusing `@cf/shared` types. Tokens in the device's secure store; the API client refreshes once, just before expiry or on a 401, and signs out if the refresh is refused. Screens: sign in, and home (workspace, credits available, videos that need you, sign out). Colours copied from the web's light and dark themes.
+- **Tests:** `test/mobile-auth.spec.ts` 8/8 (sign-in, web/mobile separation, refresh rotation and reuse, expiry, sign-out and removal, workspace switch, WebSocket, lite view); app client unit tests 5/5 (`node --test`); 13 regression suites (137 tests) green: `phase2` TC-ORC-03 (scene retry, unrelated to auth) failed once while the machine was busy installing and passed on re-run. Backend, web and app typechecks clean; the app bundles for Android offline (`expo export`, 1,182 modules). The lockfile now also records Next's optional React Compiler peer (brought in by Expo); Next itself is unchanged.
+- **Not done here:** running the app on a simulator or phone (no simulator on this machine). To try it: `cd apps/mobile`, set `EXPO_PUBLIC_API_URL` (Android emulator: `http://10.0.2.2:4100`), `npx expo start`. Next: M1 (new video, style gallery and estimate, start run, run progress).
 
 ### 2026-12-09 — AI Video Styles, Phase 6: mobile plan 📝 (docs/35)
 - New [35-Mobile-App-Plan.md](35-Mobile-App-Plan.md): an Expo (React Native) app in `apps/mobile` that reuses `@cf/shared`. Scope: make, follow, record your own voice, review, post. Admin, billing setup and the canvas stay on the web.

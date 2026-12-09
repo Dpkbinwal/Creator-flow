@@ -103,6 +103,11 @@ model Session {
   readOnly            Boolean    @default(false) @map("read_only")
   impersonationReason String?    @map("impersonation_reason")
   platformVerifiedAt  DateTime?  @map("platform_verified_at") @db.Timestamptz(3) // TOTP checked on this session (Admin Panel)
+  client              String     @default("web") // docs/35 B1: web (cookie) | mobile (bearer access token)
+  refreshTokenHash    String?    @unique @map("refresh_token_hash") // mobile: sha256 of the current refresh token
+  prevRefreshHash     String?    @unique @map("prev_refresh_hash") // mobile: the refresh token before; reuse revokes the session
+  refreshExpiresAt    DateTime?  @map("refresh_expires_at") @db.Timestamptz(3)
+  deviceName          String?    @map("device_name")
   user                User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   workspace           Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 

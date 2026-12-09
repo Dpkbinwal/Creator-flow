@@ -18,6 +18,7 @@
 - **Auth:**
   - Team users authenticate with a session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`).
   - Every mutating request needs a CSRF token header (`X-CSRF-Token`).
+  - **Mobile app** (docs/35 B1): `Authorization: Bearer cfm_…` from `POST /auth/token`. No cookie, so no CSRF header. A 401 carries `WWW-Authenticate: Bearer error="invalid_token"`: refresh, then retry once. The Admin Panel (`/platform/*`) refuses bearer tokens.
 - **Review portal:** uses `Authorization: Review <token>`, a signed, scoped token sent from the review link.
 - **Idempotency:** mutating POSTs accept an `Idempotency-Key` header. Repeating a request with the same key returns the original response for 24 h.
 - **Concurrency:** resources with a `version` return an `ETag`. Updates must send `If-Match`, and a mismatch returns `412 PRECONDITION_FAILED`.
@@ -68,6 +69,9 @@
 | POST | `/auth/password/forgot` | public | `{email}` → always `{ok:true}`; sends a 1 h reset link if the account exists |
 | POST | `/auth/password/reset` | public | `{token, password}` → new password; signs out every device |
 | POST | `/auth/logout` | any, no workspace | End the session (also allowed in the support view) |
+| POST | `/auth/token` | public | Mobile sign-in: `{email, password, deviceName?}` → `{tokens: {accessToken (cfm_, 60 min), refreshToken (cfr_, 60 days), expiresAt, refreshExpiresAt}, profile}`. 403 when the account has no workspace (the app has no Admin Panel). Same rate limit, lockout and audit as `/auth/login` |
+| POST | `/auth/token/refresh` | public | `{refreshToken}` → new `{tokens, profile}`; both tokens rotate. Re-using an old refresh token ends the session; 401 means sign in again |
+| DELETE | `/auth/token` | any, no workspace, bearer only | Mobile sign-out (204) |
 | GET | `/me` | any, no workspace | Profile, current workspace and role, `workspaces[]`, `platformRole`, `emailVerified`, `impersonation`, CSRF token |
 | PATCH | `/me` | any, no workspace | Update name, locale, `themePref` |
 | POST | `/auth/switch-workspace` | any, no workspace | `{workspaceId}` → session moves; the CSRF token rotates (403 in the support view) |
@@ -246,7 +250,7 @@ Posts (§2.7) also carry `aiDisclosure` (default `true`), the platform's AI-cont
 | GET · POST | `/projects/:id/videos` | EDT+ | List (with counts per status) · create a video (all fields optional; empty = the project's) |
 | GET · PATCH | `/videos/:videoId` | EDT+ | Detail with effective settings and which ones it overrides · edit (If-Match; `null` = back to the project's) |
 | POST | `/videos/:videoId/cancel` | EDT+ | Cancel a video with no active run and no live posts |
-| GET · POST | `/videos/:videoId/…` (ideas, ideas/:ideaId/choose, scripts, scripts/:v, scripts/:v/restore, storyboard, voice, voice/preview, studio, versions, video-mode, runs) | EDT+ | Per-video versions of the content, production and run routes; the `/projects/:id/…` ones act on the newest video |
+| GET · POST | `/videos/:videoId/…` (ideas, ideas/:ideaId/choose, scripts, scripts/:v, scripts/:v/restore, storyboard, voice, voice/preview, studio, versions, video-mode, runs) | EDT+ | Per-video versions of the content, production and run routes; the `/projects/:id/…` ones act on the newest video. `GET …/studio?lite=1` (docs/35 B5) answers the same shape for phones: no Motion scene previews, only the newest version, no extras |
 | GET | `/projects/:id/idea-backlog` | EDT+ | Every idea of the project and the video that used it |
 | GET · PUT | `/projects/:id/schedule` | EDT+ | The posting schedule with capacity (blockers / warnings) · save (If-Match honoured; turning it on with blockers → 409 `details.blockers`) |
 | POST | `/projects/:id/schedule/pause` · `/projects/:id/schedule/resume` | EDT+ | Pause · turn on again |
@@ -287,7 +291,7 @@ Starting a run (`POST /projects/:id/runs`, `/videos/:videoId/runs`) for a Pro or
 
 ## 3. WebSocket (Socket.IO)
 
-**Connection:** `wss://<host>/ws` with the session cookie. The client then joins rooms; joining is authorised per workspace.
+**Connection:** `wss://<host>/ws` with the session cookie, or (mobile) `auth: { token: "cfm_…" }` in the Socket.IO handshake. The client then joins rooms; joining is authorised per workspace.
 
 | Client → server | Payload |
 |---|---|

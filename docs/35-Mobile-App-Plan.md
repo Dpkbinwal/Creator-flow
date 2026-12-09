@@ -1,6 +1,6 @@
 # 35 — Mobile App Plan (docs/34 Phase 6)
 
-**Status:** plan only, nothing built. **Date:** 2026-12-09. **Owner decisions needed:** §8.
+**Status:** M0 built 2026-12-10 (B1, B5, `apps/mobile` scaffold with sign-in and home); M1–M4 not started. **Date:** 2026-12-09. **Owner decisions needed:** §8.
 
 ## 1. Context
 
@@ -69,7 +69,7 @@ Everything else (styles, estimates, runs, gates, own voice, post kit, style lock
 
 | Phase | Scope | Exit |
 |---|---|---|
-| **M0 Ready (3 d)** | B1 + B5; `apps/mobile` scaffold, theme, `api()` with token refresh, CI typecheck | Sign in on a simulator against the isolated stack |
+| **M0 Ready (3 d)** ✅ | B1 + B5; `apps/mobile` scaffold, theme, `api()` with token refresh, CI typecheck | Sign in on a simulator against the isolated stack (the API side is covered by tests; the simulator run is for the owner's machine, see docs/21) |
 | **M1 Make (1.5 wk)** | Home, new video, style gallery + estimate, start run, run progress over the socket | A video started on the phone finishes (simulated providers) |
 | **M2 Voice + review (1 wk)** | Teleprompter recorder, upload, own voice; player, QC summary, approve / request changes | Own-voice video approved from the phone |
 | **M3 Post + push (1 wk)** | Post kit, schedule / publish, B2–B4 push and deep links | A push opens the waiting run; a post is scheduled from the phone |

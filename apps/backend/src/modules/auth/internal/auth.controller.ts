@@ -1,9 +1,11 @@
-import { Body, Controller, Get, HttpCode, Patch, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Patch, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
   CreateWorkspaceBody,
   ForgotPasswordBody,
   LoginBody,
+  MobileLoginBody,
+  MobileRefreshBody,
   ResetPasswordBody,
   SignupBody,
   SwitchWorkspaceBody,
@@ -11,6 +13,7 @@ import {
   UpdateMeBody,
 } from '@cf/shared';
 import { cookieSecure } from '../../../platform/config';
+import { Errors } from '../../../platform/errors';
 import { parse } from '../../../platform/http';
 import { AuthService } from './auth.service';
 import { AllowNoWorkspace, AuthContext, clientIp, CurrentAuth, Public, ReadOnlyAllowed } from './context';
@@ -34,6 +37,33 @@ export class AuthController {
     const { token, profile } = await this.auth.login(email, password, clientIp(req), req.header('user-agent') ?? null);
     res.cookie(SESSION_COOKIE, token, { ...cookieOpts, maxAge: SessionsService.TTL_MS });
     return profile;
+  }
+
+  /** docs/35 B1: the mobile app signs in and gets bearer tokens (access + refresh), not a cookie. */
+  @Public()
+  @Post('auth/token')
+  @HttpCode(200)
+  mobileLogin(@Body() body: unknown, @Req() req: Request) {
+    const { email, password, deviceName } = parse(MobileLoginBody, body);
+    return this.auth.mobileLogin(email, password, deviceName ?? null, clientIp(req), req.header('user-agent') ?? null);
+  }
+
+  /** docs/35 B1: a new access + refresh token pair; the refresh token sent is used up (re-use signs the device out). */
+  @Public()
+  @Post('auth/token/refresh')
+  @HttpCode(200)
+  mobileRefresh(@Body() body: unknown, @Req() req: Request) {
+    return this.auth.mobileRefresh(parse(MobileRefreshBody, body).refreshToken, clientIp(req));
+  }
+
+  /** docs/35 B1: the mobile app signs out (its session ends; other devices stay signed in). */
+  @AllowNoWorkspace()
+  @ReadOnlyAllowed()
+  @Delete('auth/token')
+  @HttpCode(204)
+  async mobileLogout(@CurrentAuth() a: AuthContext, @Req() req: Request) {
+    if (req.cookies?.[SESSION_COOKIE]) throw Errors.validation([{ path: [], message: 'Use POST /auth/logout in the browser.' }]);
+    await this.sessions.revoke(a.sessionId);
   }
 
   /** Self-service sign-up: new owner + new workspace (trial starts on first billing read). Signs the person in. */

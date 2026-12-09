@@ -60,6 +60,33 @@ export class AuthService {
   }
 
   async login(email: string, password: string, ip: string | null, userAgent: string | null) {
+    const { user, wsId } = await this.checkCredentials(email, password, ip);
+    const { token, csrfToken } = await this.sessions.create(user.id, wsId, ip, userAgent); // new session = rotation
+    await this.audit.record({ workspaceId: wsId, actorKind: 'user', actorId: user.id, action: 'auth.login', targetType: 'user', targetId: user.id, ip });
+    return { token, profile: await this.profileFor(user.id, wsId, csrfToken) };
+  }
+
+  /**
+   * docs/35 B1: the mobile app signs in with the same checks (rate limit, lockout, audit) and gets bearer tokens
+   * instead of a cookie. Platform-only accounts (no workspace) cannot: the Admin Panel stays on the web.
+   */
+  async mobileLogin(email: string, password: string, deviceName: string | null, ip: string | null, userAgent: string | null) {
+    const { user, wsId } = await this.checkCredentials(email, password, ip);
+    if (!wsId) throw Errors.forbidden('This account has no workspace. The Admin Panel is only on the web.');
+    const tokens = await this.sessions.createMobile(user.id, wsId, ip, userAgent, deviceName);
+    await this.audit.record({ workspaceId: wsId, actorKind: 'user', actorId: user.id, action: 'auth.login', targetType: 'user', targetId: user.id, after: { client: 'mobile', device: deviceName }, ip });
+    return { tokens, profile: await this.profileFor(user.id, wsId, '') };
+  }
+
+  /** docs/35 B1: rotate a mobile refresh token. 401 for an unknown, expired, revoked or re-used token. */
+  async mobileRefresh(refreshToken: string, ip: string | null) {
+    await this.rateLimit(ip);
+    const r = await this.sessions.refreshMobile(refreshToken, ip);
+    if (!r) throw Errors.unauthenticated('Sign in again.');
+    return { tokens: r.tokens, profile: await this.profileFor(r.userId, r.workspaceId, '') };
+  }
+
+  private async checkCredentials(email: string, password: string, ip: string | null) {
     await this.rateLimit(ip);
     const user = await this.prisma.user.findUnique({
       where: { email },
@@ -97,9 +124,7 @@ export class AuthService {
     }
 
     await this.prisma.user.update({ where: { id: user.id }, data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: new Date() } });
-    const { token, csrfToken } = await this.sessions.create(user.id, wsId, ip, userAgent); // new session = rotation
-    await this.audit.record({ workspaceId: wsId, actorKind: 'user', actorId: user.id, action: 'auth.login', targetType: 'user', targetId: user.id, ip });
-    return { token, profile: await this.profileFor(user.id, wsId, csrfToken) };
+    return { user, wsId };
   }
 
   /** GET /me: the caller, their current workspace, every workspace they can switch to, and their platform role. */

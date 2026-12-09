@@ -35,6 +35,9 @@ const schema = z.object({
   ),
   COOKIE_SECURE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
   SESSION_TTL_DAYS: z.coerce.number().positive().default(7),
+  // docs/35 B1: the mobile app's access token (bearer) is short-lived; its refresh token rotates on every use.
+  MOBILE_ACCESS_TTL_MIN: z.coerce.number().positive().default(60),
+  MOBILE_REFRESH_TTL_DAYS: z.coerce.number().positive().default(60),
   LOGIN_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(20),
   LOCKOUT_THRESHOLD: z.coerce.number().int().positive().default(5),
   LOCKOUT_MINUTES: z.coerce.number().positive().default(15),
