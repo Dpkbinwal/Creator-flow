@@ -170,6 +170,16 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-12 — One command to start and stop the local stack ✅
+- `dev.cmd` at the repo root runs `scripts/dev.ps1` (Windows PowerShell 5.1, with the execution policy bypassed). Commands: `start | stop | restart | status | logs [web]`. The npm route works too: `npm start`, `npm stop`, `npm run restart`, `npm run status`.
+- **start:**
+  - Starts Docker Desktop if needed, then the existing containers with `docker compose start` (never recreated; `up -d` only when no container exists yet).
+  - Launches the backend and the web app together in the background and waits until both answer.
+  - Output goes to `.dev/*.log` (ignored by git). A cold start takes about 2 minutes on the reference desktop.
+- **stop:** stops each app's whole process tree, including a copy started by hand that holds port 3000 or 4000 (only node processes), then runs `docker compose stop`. `-KeepInfra` leaves Docker running for other checkouts that share the database.
+- README: new "Start and stop" section.
+- Tested: status, cold start (132 s, both apps up), `stop -KeepInfra` (ports freed, no processes left), `npm run status`. `docker compose stop` itself was not run, so the parallel video-styles session's database stays up.
+
 ### 2026-12-08 — Stage exit review ✅
 - Checked docs/29 §11 against what is built. **Stage 2 and Stage 7 exit criteria are met**; docs/29 status updated.
 - Stage 5 exit pieces are covered in simulation by stage5-sources, stage5-factcheck and stage5-learning.

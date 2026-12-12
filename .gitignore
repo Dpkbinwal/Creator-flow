@@ -23,3 +23,6 @@ apps/backend/chaos/logs/
 
 # Local model cache (Kokoro, Whisper) and voice smoke output
 .cache/
+
+# Local run state from dev.cmd (logs, process ids)
+.dev/

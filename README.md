@@ -16,11 +16,33 @@ pnpm --filter @cf/shared build
 pnpm --filter @cf/backend db:generate
 pnpm --filter @cf/backend db:deploy  # apply migrations
 pnpm --filter @cf/backend seed       # first workspace + admin (from SEED_* in .env)
-pnpm dev:backend                     # API on http://localhost:4000  (health: /health)
-pnpm dev:web                         # app on http://localhost:3000  (proxies /api/v1 → :4000)
 ```
 
-Sign in with `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` from `.env`.
+Then start everything with one command (next section). Sign in with `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` from `.env`.
+
+## Start and stop (one command, Windows)
+
+Run from the repo root (`creatorflow-app`), in PowerShell, cmd or VS Code's terminal:
+
+```powershell
+.\dev.cmd start      # Docker services + backend (:4000) + web (:3000), waits until both answer
+.\dev.cmd stop       # stops the backend, the web app and the Docker services
+.\dev.cmd status     # what is running
+```
+
+| Command | What it does |
+|---|---|
+| `.\dev.cmd start` | Starts Docker Desktop if needed, then the existing containers (`docker compose start`; only created on the very first run). Then it launches the backend and the web app together in the background and waits until both answer. The first start can take a few minutes, because the backend compiles its TypeScript. |
+| `.\dev.cmd stop` | Stops the backend and the web app, including a copy you started by hand with `npm run dev`, then stops the Docker containers. The containers and their data are kept. |
+| `.\dev.cmd stop -KeepInfra` | Stops only the backend and the web app. Docker keeps running. Use this if another checkout (for example `creatorflow-video`) shares the database. |
+| `.\dev.cmd restart` | Stops the apps, then starts everything. |
+| `.\dev.cmd logs` / `.\dev.cmd logs web` | Follows the backend or web output (Ctrl + C to leave). |
+
+- Open the app at **http://localhost:3000**. The API is at http://localhost:4000 (health check: `/health`).
+- The output goes to `.dev\backend.log` and `.dev\web.log`. The `.dev` folder is ignored by git.
+- The same commands work through npm from the repo root: `npm start`, `npm stop`, `npm run restart`, `npm run status`. From Git Bash use `./dev.cmd start`.
+- The script lives in `scripts/dev.ps1`. `dev.cmd` only runs it with the execution policy bypassed, so no PowerShell setting has to change.
+- To run one part by hand in its own terminal, use `npm run dev` in `apps/backend` or `apps/web`. Stop it with Ctrl + C.
 
 | Service | Host port | Notes |
 |---|---|---|
