@@ -8,23 +8,39 @@
     .\dev.cmd status     what is running
     .\dev.cmd logs       follow the backend log (logs web: the web log)
 
+  Production build (the compiled apps instead of the development servers):
+    .\dev.cmd prod       stop the apps, build everything, start the built backend and web app
+    .\dev.cmd build      only build (shared package, backend to dist/, web to apps/web/.next-prod)
+    .\dev.cmd start -Prod -NoBuild   start the last build without building again
+    .\dev.cmd restart -Prod          rebuild and restart in production mode
+  The web build goes to .next-prod, so it never clashes with `next dev` (which uses .next). The backend runs from
+  dist/ with the same .env as development (NODE_ENV stays as .env sets it, so simulation keeps working locally).
+
   The apps run in the background; their output goes to .dev/backend.log and .dev/web.log.
   Docker containers are started with `docker compose start` (the existing containers, never recreated); only when
   none exist yet (first run on a new machine) are they created with `docker compose up -d`.
 #>
 param(
-  [Parameter(Position = 0)][ValidateSet('start', 'stop', 'restart', 'status', 'logs')][string]$Command = 'status',
+  [Parameter(Position = 0)][ValidateSet('start', 'stop', 'restart', 'status', 'logs', 'build', 'prod')][string]$Command = 'status',
   [Parameter(Position = 1)][string]$Which = 'backend',
-  [switch]$KeepInfra
+  [switch]$KeepInfra,
+  [switch]$Prod,
+  [switch]$NoBuild
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $DevDir = Join-Path $Root '.dev'
+$WebDist = '.next-prod'
 $Apps = @(
-  @{ Name = 'backend'; Dir = (Join-Path $Root 'apps\backend'); Port = 4000; Url = 'http://localhost:4000/health'; Open = 'http://localhost:4000' },
-  @{ Name = 'web'; Dir = (Join-Path $Root 'apps\web'); Port = 3000; Url = 'http://localhost:3000/'; Open = 'http://localhost:3000' }
+  @{ Name = 'backend'; Dir = (Join-Path $Root 'apps\backend'); Port = 4000; Url = 'http://localhost:4000/health'; Open = 'http://localhost:4000'
+     Dev = 'npm run dev'; Prod = 'node dist/main.js' },
+  @{ Name = 'web'; Dir = (Join-Path $Root 'apps\web'); Port = 3000; Url = 'http://localhost:3000/'; Open = 'http://localhost:3000'
+     Dev = 'npm run dev'; Prod = "set `"NEXT_DIST_DIR=$WebDist`" && npm run start" }
 )
+if ($Command -eq 'prod') { $Prod = $true }
+$Mode = 'dev'
+if ($Prod) { $Mode = 'prod' }
 
 function Write-Step($msg) { Write-Host "-> $msg" -ForegroundColor Cyan }
 function Write-Ok($msg) { Write-Host "   $msg" -ForegroundColor Green }
@@ -101,6 +117,40 @@ function Stop-Infra {
   try { & docker compose stop | Out-Null; Write-Ok 'Stopped (containers and data kept).' } finally { Pop-Location }
 }
 
+# ---------- Build (production) ----------
+
+function Invoke-BuildStep([string]$Name, [string]$Dir, [string]$CmdLine) {
+  $log = Join-Path $DevDir "build-$Name.log"
+  Write-Host "   building $Name..." -NoNewline
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Push-Location $Dir
+  try { & cmd.exe /c "$CmdLine > `"$log`" 2>&1" } finally { Pop-Location }
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host ' failed' -ForegroundColor Red
+    Get-Content $log -Tail 25 | ForEach-Object { Write-Host "     $_" }
+    throw "Build of $Name failed. Full output: $log"
+  }
+  Write-Host (" done ({0} s)" -f [int]$sw.Elapsed.TotalSeconds) -ForegroundColor Green
+}
+
+function Invoke-Build {
+  Write-Step 'Production build'
+  New-Item -ItemType Directory -Force $DevDir | Out-Null
+  Invoke-BuildStep 'shared' (Join-Path $Root 'packages\shared') 'npm run build'
+  Invoke-BuildStep 'backend' (Join-Path $Root 'apps\backend') 'npm run build'
+  Invoke-BuildStep 'web' (Join-Path $Root 'apps\web') "set `"NEXT_DIST_DIR=$WebDist`" && npm run build"
+}
+
+function Test-Built {
+  return (Test-Path (Join-Path $Root 'apps\backend\dist\main.js')) -and (Test-Path (Join-Path $Root "apps\web\$WebDist\BUILD_ID"))
+}
+
+function Get-AppMode($app) {
+  $f = Join-Path $DevDir "$($app.Name).mode"
+  if (Test-Path $f) { return (Get-Content $f -Raw).Trim() }
+  return 'dev' # started by hand with npm run dev
+}
+
 # ---------- Apps ----------
 
 # Launches every app that is not running yet, all at once, then waits for each to answer (the backend compiles its
@@ -109,14 +159,22 @@ function Start-Apps {
   New-Item -ItemType Directory -Force $DevDir | Out-Null
   $launched = @()
   foreach ($app in $Apps) {
-    if (Get-Listener $app.Port) { Write-Step "$($app.Name) on :$($app.Port)"; Write-Ok "already running -> $($app.Open)"; continue }
+    if (Get-Listener $app.Port) {
+      $running = Get-AppMode $app
+      if ($running -eq $Mode) { Write-Step "$($app.Name) on :$($app.Port)"; Write-Ok "already running ($Mode) -> $($app.Open)"; continue }
+      Write-Warn2 "$($app.Name) is running in $running mode; switching to $Mode."
+      Stop-App $app
+    }
     $log = Join-Path $DevDir "$($app.Name).log"
-    $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "npm run dev > `"$log`" 2>&1" -WorkingDirectory $app.Dir -WindowStyle Hidden -PassThru
+    $cmdLine = $app.Dev
+    if ($Mode -eq 'prod') { $cmdLine = $app.Prod }
+    $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "$cmdLine > `"$log`" 2>&1" -WorkingDirectory $app.Dir -WindowStyle Hidden -PassThru
     Set-Content -Path (Join-Path $DevDir "$($app.Name).pid") -Value $p.Id -Encoding ascii
+    Set-Content -Path (Join-Path $DevDir "$($app.Name).mode") -Value $Mode -Encoding ascii
     $launched += @{ App = $app; Proc = $p; Log = $log }
   }
   if ($launched.Count -eq 0) { return }
-  Write-Step ("starting {0} (first start can take a few minutes)..." -f (($launched | ForEach-Object { $_.App.Name }) -join ' and '))
+  Write-Step ("starting {0} in {1} mode (a development start can take a few minutes)..." -f (($launched | ForEach-Object { $_.App.Name }) -join ' and '), $Mode)
   $deadline = (Get-Date).AddSeconds(360)
   $pending = [System.Collections.ArrayList]@($launched)
   while ($pending.Count -gt 0 -and (Get-Date) -lt $deadline) {
@@ -138,6 +196,7 @@ function Stop-App($app) {
     if (Get-Process -Id $id -ErrorAction SilentlyContinue) { Stop-Tree $id; $stopped = $true }
     Remove-Item $pidFile -Force
   }
+  Remove-Item (Join-Path $DevDir "$($app.Name).mode") -Force -ErrorAction SilentlyContinue
   # Also stop a copy started by hand (e.g. `npm run dev` in another terminal) that holds the port.
   $listener = Get-Listener $app.Port
   if ($listener) {
@@ -155,7 +214,7 @@ function Show-Status {
   Write-Step 'Status'
   foreach ($app in $Apps) {
     $listener = Get-Listener $app.Port
-    if ($listener -and (Test-Url $app.Url)) { Write-Ok ("{0,-8} running   {1}  (pid {2})" -f $app.Name, $app.Open, $listener) }
+    if ($listener -and (Test-Url $app.Url)) { Write-Ok ("{0,-8} running   {1}  ({2} mode, pid {3})" -f $app.Name, $app.Open, (Get-AppMode $app), $listener) }
     elseif ($listener) { Write-Warn2 ("{0,-8} starting  port {1} open, not answering yet" -f $app.Name, $app.Port) }
     else { Write-Host ("   {0,-8} stopped" -f $app.Name) }
   }
@@ -166,11 +225,18 @@ function Show-Status {
 }
 
 switch ($Command) {
-  'start' {
+  { $_ -in 'start', 'prod' } {
+    if ($Mode -eq 'prod') {
+      if ($Command -eq 'prod') { foreach ($app in $Apps) { Stop-App $app } } # rebuild: the web build replaces .next-prod
+      if (-not $NoBuild) {
+        if ($Command -ne 'prod' -and (Get-AppMode $Apps[1]) -eq 'prod' -and (Get-Listener $Apps[1].Port)) { Stop-App $Apps[1] }
+        Invoke-Build
+      } elseif (-not (Test-Built)) { Write-Warn2 'No build found; building first.'; Invoke-Build }
+    }
     Start-Infra
     Start-Apps
     Write-Host ''
-    Write-Host 'CreatorFlow is running: web http://localhost:3000, API http://localhost:4000' -ForegroundColor Green
+    Write-Host "CreatorFlow is running ($Mode): web http://localhost:3000, API http://localhost:4000" -ForegroundColor Green
     Write-Host 'Logs: .dev\backend.log, .dev\web.log   Stop: .\dev.cmd stop'
   }
   'stop' {
@@ -179,9 +245,11 @@ switch ($Command) {
   }
   'restart' {
     foreach ($app in $Apps) { Stop-App $app }
+    if ($Mode -eq 'prod' -and (-not $NoBuild -or -not (Test-Built))) { Invoke-Build }
     Start-Infra
     Start-Apps
   }
+  'build' { Invoke-Build; Write-Ok 'Built. Start it with: .\dev.cmd start -Prod -NoBuild' }
   'status' { Show-Status }
   'logs' {
     $log = Join-Path $DevDir "$Which.log"

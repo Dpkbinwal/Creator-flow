@@ -170,6 +170,14 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-13 — Production build mode in dev.cmd ✅
+- `.\dev.cmd prod` stops the apps, builds the shared package, the backend (`dist/`) and the web app (`apps/web/.next-prod`, so it never clashes with `next dev`), then starts `node dist/main.js` and `next start` on 4000 and 3000.
+  - `build` only builds; `start -Prod -NoBuild` starts the last build; `restart -Prod` rebuilds and restarts.
+  - A failed build starts nothing and shows the last lines of the error. Build logs go to `.dev/build-*.log`.
+- Each app's mode is recorded. `start` and `start -Prod` switch a running app to the other mode, and `status` shows the mode.
+- The built backend keeps the `.env` NODE_ENV, so simulation keeps working locally. Real deployments use docker-compose.prod.yml.
+- Tested: `prod` (shared 29 s, backend 235 s, web 670 s on the reference desktop; both apps up), then `start` switching both back to development.
+
 ### 2026-12-12 — One command to start and stop the local stack ✅
 - `dev.cmd` at the repo root runs `scripts/dev.ps1` (Windows PowerShell 5.1, with the execution policy bypassed). Commands: `start | stop | restart | status | logs [web]`. The npm route works too: `npm start`, `npm stop`, `npm run restart`, `npm run status`.
 - **start:**

@@ -38,6 +38,30 @@ Run from the repo root (`creatorflow-app`), in PowerShell, cmd or VS Code's term
 | `.\dev.cmd restart` | Stops the apps, then starts everything. |
 | `.\dev.cmd logs` / `.\dev.cmd logs web` | Follows the backend or web output (Ctrl + C to leave). |
 
+### Production build instead of the development servers
+
+```powershell
+.\dev.cmd prod                    # stop the apps, build everything, start the built versions
+.\dev.cmd start -Prod -NoBuild    # start the last build again, without rebuilding
+.\dev.cmd build                   # only build
+```
+
+| Command | What it does |
+|---|---|
+| `.\dev.cmd prod` | Stops the apps, then builds the shared package, the backend (`apps/backend/dist`) and the web app (`apps/web/.next-prod`). Then it starts `node dist/main.js` and `next start` on the same ports, 3000 and 4000. If a build fails, nothing is started and the last lines of the error are shown. |
+| `.\dev.cmd start -Prod` | Same as `prod`, but an app already running the production build is left as it is. |
+| `.\dev.cmd start -Prod -NoBuild` | Starts the last build. It builds first only if there is no build yet. |
+| `.\dev.cmd restart -Prod` | Rebuilds and restarts in production mode. |
+| `.\dev.cmd start` | Back to the development servers. A running production app is switched over automatically. |
+
+- `.\dev.cmd status` shows which mode each app runs in. `.\dev.cmd stop` stops either mode.
+- Build output goes to `.dev\build-shared.log`, `.dev\build-backend.log` and `.dev\build-web.log`.
+- The production web build lives in `.next-prod`, so it never clashes with `next dev` (which uses `.next`).
+- The built backend uses the same `.env` as development and does not force `NODE_ENV=production`, so simulated AI, publishing and payments keep working locally. A real production deployment uses `docker-compose.prod.yml`.
+- The production web app doesn't reload on code changes. Run `.\dev.cmd prod` again after you change code.
+
+### Notes
+
 - Open the app at **http://localhost:3000**. The API is at http://localhost:4000 (health check: `/health`).
 - The output goes to `.dev\backend.log` and `.dev\web.log`. The `.dev` folder is ignored by git.
 - The same commands work through npm from the repo root: `npm start`, `npm stop`, `npm run restart`, `npm run status`. From Git Bash use `./dev.cmd start`.
