@@ -1,7 +1,7 @@
 'use client';
 // Data layer for the project content area (Phase 4: niche, research, script, storyboard, voice).
 // Every page reads the same cached queries, so the tab dots, the pages and the Automation Studio agree.
-import { isScriptLanguage, resolveEnabledNodes, VIDEO_MODES, type ScriptLanguage, type TemplateKey, type VideoMode } from '@cf/shared';
+import { isScriptLanguage, REGEN_DOWNSTREAM, resolveEnabledNodes, VIDEO_MODES, type NodeId, type ScriptLanguage, type TemplateKey, type VideoMode } from '@cf/shared';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
@@ -146,7 +146,7 @@ export function useRunFor(projectId: string, node: ContentNode, viewRunId?: stri
 }
 
 /** Whether the run's regenerate command is available for a step right now, and if not, why. */
-export function regenerateState(run: Run | undefined, node: ContentNode | 'image' | 'edit' | 'qc'): { ok: boolean; reason?: string } {
+export function regenerateState(run: Run | undefined, node: ContentNode | 'image' | 'video' | 'edit' | 'qc'): { ok: boolean; reason?: string } {
   if (!run) return { ok: false, reason: 'No run has produced this step yet. Start a run first.' };
   const s = run.steps.find((x) => x.node === node);
   if (!s || s.status === 'disabled') return { ok: false, reason: 'The run that made this does not include the step.' };
@@ -155,6 +155,13 @@ export function regenerateState(run: Run | undefined, node: ContentNode | 'image
   if (busy) return { ok: false, reason: busy.node === node ? `${s.label} is running now.` : `${busy.label} is running. Try again when it finishes.` };
   if (s.status === 'succeeded' || (s.status === 'waiting_gate' && node === 'niche')) return { ok: true };
   return { ok: false, reason: `${s.label} is not finished in this run (${s.status.replace('_', ' ')}).` };
+}
+
+/** docs/35 G1: the run's later steps that regenerating `node` reruns (labels), and whether the client's review is reopened. */
+export function rerunsAfter(run: Run | undefined, node: string): { labels: string[]; approval: boolean } {
+  const later = REGEN_DOWNSTREAM[node as NodeId] ?? [];
+  const steps = (run?.steps ?? []).filter((s) => later.includes(s.node as NodeId) && !['disabled', 'skipped'].includes(s.status));
+  return { labels: steps.map((s) => s.label), approval: steps.some((s) => s.node === 'approval') };
 }
 
 /** POST /runs/:id/steps/:node/commands { command: 'regenerate', guidance }. */
@@ -174,7 +181,7 @@ export function useRegenerate(projectId: string, run: Run | undefined, node: Con
 
 // ───────── visuals (Phase 5) ─────────
 export type VisualNode = 'image' | 'video' | 'edit' | 'qc';
-export interface StepCommand { runId: string; node: VisualNode; command: 'retry' | 'regenerate'; sceneNo?: number; guidance?: string; /** docs/27: images + their clips */ withClips?: boolean }
+export interface StepCommand { runId: string; node: VisualNode; command: 'retry' | 'regenerate'; sceneNo?: number; /** docs/35 G2: several scenes at once */ sceneNos?: number[]; guidance?: string; /** docs/27: images + their clips */ withClips?: boolean }
 
 /** POST /runs/:id/steps/:node/commands for one scene (or the whole step): retry a failed scene, regenerate one, re-render, re-check. */
 export function useStepCommand(projectId: string) {
@@ -184,7 +191,7 @@ export function useStepCommand(projectId: string) {
     mutationFn: async (c: StepCommand) =>
       (await api<Run>(`/runs/${c.runId}/steps/${c.node}/commands`, {
         method: 'POST',
-        body: { command: c.command, ...(c.sceneNo ? { sceneNo: c.sceneNo } : {}), ...(c.guidance?.trim() ? { guidance: c.guidance.trim() } : {}), ...(c.withClips ? { withClips: true } : {}) },
+        body: { command: c.command, ...(c.sceneNo ? { sceneNo: c.sceneNo } : {}), ...(c.sceneNos?.length ? { sceneNos: c.sceneNos } : {}), ...(c.guidance?.trim() ? { guidance: c.guidance.trim() } : {}), ...(c.withClips ? { withClips: true } : {}) },
       })).data,
     onSuccess: (r) => {
       qc.setQueryData(['run', r.id], r);

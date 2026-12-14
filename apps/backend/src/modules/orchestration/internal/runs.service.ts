@@ -1,7 +1,8 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { nodeDef, NODES, resolveEnabledNodes, StartRunBody, TEMPLATES, type NodeId } from '@cf/shared';
+import { nodeDef, NODES, REGEN_DOWNSTREAM, resolveEnabledNodes, StartRunBody, TEMPLATES, type NodeId } from '@cf/shared';
+import { aiSimulation } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
@@ -15,6 +16,7 @@ import { SKILL_PINS } from '../../content/public';
 import { ACTIVE_STEP, EngineService } from './engine.service';
 
 const conflict = (code: 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION', message: string) => new AppError(409, code, message);
+
 
 @Injectable()
 export class RunsService implements OnModuleInit {
@@ -100,6 +102,10 @@ export class RunsService implements OnModuleInit {
     const nicheLocked = !!lock?.title && enabled.has('niche');
     if (nicheLocked) enabled.delete('niche');
 
+    // docs/35 G8: fault injection and fake media are for rehearsals and tests. With live AI they are dropped, so a
+    // switch left on can never break a real client run.
+    const simulate = aiSimulation ? input.simulate : undefined;
+
     try {
       const run = await this.prisma.$transaction(async (tx) => {
         // Phase C: 402 PLAN_LIMIT at 100%. Checked in this transaction under a per-workspace lock (docs/29 B6), so
@@ -108,7 +114,7 @@ export class RunsService implements OnModuleInit {
         const r = await tx.workflowRun.create({
           data: {
             workspaceId: a.workspaceId, projectId, videoId: video.id, templateKey: input.templateKey, runMode: ws.defaultRunMode,
-            videoMode: settings.videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(input.simulate ? { simulate: input.simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
+            videoMode: settings.videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(simulate ? { simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
           },
         });
         await tx.workflowStep.createMany({
@@ -175,10 +181,14 @@ export class RunsService implements OnModuleInit {
 
   // ───────────────────────── step commands (Retry / Skip / Regenerate) ─────────────────────────
 
-  async stepCommand(a: AuthContext, runId: string, node: string, command: 'retry' | 'skip' | 'regenerate', sceneNo?: number, guidance?: string, withClips?: boolean) {
-    await this.findRun(a, runId);
+  async stepCommand(a: AuthContext, runId: string, node: string, command: 'retry' | 'skip' | 'regenerate', scenes?: number | number[], guidance?: string, withClips?: boolean) {
+    // docs/35 G2: one scene, or several (Regenerate N changed scenes).
+    const sceneList = scenes === undefined ? undefined : Array.isArray(scenes) ? [...new Set(scenes)] : [scenes];
+    const sceneNo = sceneList?.length === 1 ? sceneList[0] : undefined;
+    const run = await this.findRun(a, runId);
     const def = nodeDef(node);
     if (!def) throw Errors.notFound('Step');
+    let withdrawn: Awaited<ReturnType<ApprovalService['withdrawForVideo']>> = [];
     await this.prisma.runCommand.create({ data: { runId, workspaceId: a.workspaceId, command, targetNode: node, sceneNo: sceneNo ?? null, actorId: a.userId, handledAt: new Date() } });
 
     await this.engine.tx(runId, a.workspaceId, async (tx, emit) => {
@@ -230,7 +240,8 @@ export class RunsService implements OnModuleInit {
         if (steps.some((s) => s.id !== step.id && ACTIVE_STEP.includes(s.status))) throw conflict('INVALID_TRANSITION', 'Wait for the current step to finish before regenerating.');
         await reopen();
         if (def.fanOut) {
-          const targets = await tx.stepTask.findMany({ where: { stepId: step.id, ...(sceneNo ? { sceneNo } : {}) } });
+          const targets = await tx.stepTask.findMany({ where: { stepId: step.id, ...(sceneList ? { sceneNo: { in: sceneList } } : {}) } });
+          if (sceneList && targets.length !== sceneList.length) throw Errors.notFound('Scene');
           for (const t of targets) await tx.stepTask.update({ where: { id: t.id }, data: { status: 'pending', regen: { increment: 1 }, output: Prisma.DbNull } });
           await tx.workflowStep.update({ where: { id: step.id }, data: { status: 'running', finishedAt: null, guidance: guidance ?? null, version: { increment: 1 } } });
           for (const t of targets) await this.engine.enqueueTask(tx, emit, t, ['pending']);
@@ -252,9 +263,29 @@ export class RunsService implements OnModuleInit {
             });
           }
         } else {
+          const later = command === 'regenerate' ? REGEN_DOWNSTREAM[node as NodeId] : undefined;
+          if (later && steps.some((s) => s.node === 'publish' && s.status === 'succeeded')) {
+            throw conflict('INVALID_TRANSITION', `This video was already handed to publishing, so ${label} cannot be regenerated here. Start a new run for a new version.`);
+          }
           // New input hash → new output version; previous versions are kept (TC-ORC-04).
           await tx.workflowStep.update({ where: { id: step.id }, data: { regen: { increment: 1 }, selection: Prisma.DbNull, gateReason: null, guidance: guidance ?? null } });
           await this.engine.enqueueStep(tx, emit, step, ['succeeded', 'waiting_gate']);
+          if (later) {
+            // docs/35 G1: every later step built on this one reruns after it. Scene tasks are dropped so the image and
+            // clip steps rebuild them from the new storyboard's scene count (fanOut), with fresh task ids and seeds.
+            const stale = steps.filter((s) => later.includes(s.node as NodeId) && ['succeeded', 'failed', 'waiting_gate', 'pending'].includes(s.status));
+            const fan = stale.filter((s) => nodeDef(s.node)?.fanOut).map((s) => s.id);
+            if (fan.length) await tx.stepTask.deleteMany({ where: { stepId: { in: fan } } });
+            const reset = stale.filter((s) => s.status !== 'pending').map((s) => s.id);
+            if (reset.length) {
+              await tx.workflowStep.updateMany({
+                where: { id: { in: reset } },
+                data: { status: 'pending', gateReason: null, errorClass: null, errorMessage: null, finishedAt: null, regen: { increment: 1 }, version: { increment: 1 } },
+              });
+            }
+            // The client must not approve a video built from what was just replaced.
+            if (later.includes('approval')) withdrawn = await this.approvals.withdrawForVideo(tx, run.videoId);
+          }
           // A new render must be checked again: QC goes back to pending (with a new input) behind the re-render.
           if (node === 'edit') {
             await tx.workflowStep.updateMany({
@@ -263,10 +294,11 @@ export class RunsService implements OnModuleInit {
             });
           }
         }
-        await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, stepId: step.id, type: 'command.regenerate', message: `Regenerating ${label}${sceneNo ? `, scene ${sceneNo}` : ''}`, payload: guidance ? { guidance } : undefined });
+        await this.engine.event(tx, emit, { runId, workspaceId: a.workspaceId, stepId: step.id, type: 'command.regenerate', message: `Regenerating ${label}${sceneList?.length ? `, scene${sceneList.length > 1 ? 's' : ''} ${sceneList.join(', ')}` : ''}`, payload: guidance ? { guidance } : undefined });
       }
     });
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: `step.${command}`, targetType: 'run', targetId: runId, after: { node, sceneNo }, ip: a.ip });
+    if (withdrawn.length) this.approvals.announceWithdrawn(withdrawn);
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: `step.${command}`, targetType: 'run', targetId: runId, after: { node, sceneNo, ...(sceneList && sceneList.length > 1 ? { sceneNos: sceneList } : {}), ...(withdrawn.length ? { withdrawnApprovals: withdrawn.map((x) => x.id) } : {}) }, ip: a.ip });
     return this.get(a, runId);
   }
 

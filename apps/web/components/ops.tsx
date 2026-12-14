@@ -247,7 +247,7 @@ export function NotificationBell({ isAdmin }: { isAdmin: boolean }) {
               <div className="flex flex-col items-center px-6 py-10 text-center">
                 <span className="grid h-9 w-9 place-items-center rounded-full bg-ok-soft text-ok"><Icon name="check" className="h-5 w-5" /></span>
                 <p className="mt-2.5 font-medium">No open alerts</p>
-                <p className="mt-0.5 text-sm text-fg-2">Failed runs, publishing problems, budgets, backups and disk space show up here.</p>
+                <p className="mt-0.5 text-sm text-fg-2">Failed runs, publishing problems, budgets and provider outages show up here.</p>
               </div>
             ) : (
               <ul className="divide-y divide-line">

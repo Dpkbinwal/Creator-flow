@@ -8,6 +8,7 @@ import { AiGateway } from '../../ai-gateway/public';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
 import { MediaService } from '../../media/public';
+import { runStoryboard, sceneSig } from './storyboard-lineage';
 
 const stage = (status: string | undefined, stepStatus?: string): SceneStage =>
   status === 'succeeded' ? 'done' : status === 'failed' ? (stepStatus === 'waiting_gate' ? 'waiting' : 'failed') : status === 'running' || status === 'failed_retryable' ? 'running' : 'pending';
@@ -65,16 +66,13 @@ export class ProductionService {
     const run = runs.find((r) => r.steps.some((s) => s.node === 'video' && s.status !== 'disabled')) ?? runs[0] ?? null;
     const imageStep = run?.steps.find((s) => s.node === 'image');
     const videoStep = run?.steps.find((s) => s.node === 'video');
-    const storyStep = run?.steps.find((s) => s.node === 'story');
-    const storyOut = storyStep?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: storyStep.outputId } }) : null;
-    const sbId = (storyOut?.data as { storyboardId?: string } | null)?.storyboardId;
-    const sb = (sbId && (await this.prisma.storyboard.findUnique({ where: { id: sbId }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } })))
-      || (await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } }));
+    // docs/35 G2: the run's storyboard with every scene edit saved since: what Regenerate scene and the render use.
+    const sb = await runStoryboard(this.prisma, run?.id ?? null, videoId);
 
     const taskOf = (tasks: StepTask[] | undefined, n: number) => tasks?.find((t) => t.sceneNo === n);
     const costs = run ? await this.prisma.aiUsage.groupBy({ by: ['taskId'], where: { runId: run.id, taskId: { not: null } }, _sum: { cost: true } }) : [];
     const costOf = new Map(costs.map((c) => [c.taskId, Number(c._sum.cost ?? 0)]));
-    const latestSb = sb ? await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { select: { sceneNo: true, videoModeOverride: true } } } }) : null;
+    const latestSb = sb ? await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { select: { sceneNo: true, videoModeOverride: true, assetId: true, entityIds: true } } } }) : null;
     const motions = await this.prisma.motionVersion.findMany({ where: { videoId }, orderBy: { version: 'desc' } });
 
     const scenes: VideoSceneView[] = [];
@@ -87,6 +85,9 @@ export class ProductionService {
       // An override saved after this run's storyboard lives in a newer storyboard version.
       const later = latestSb && latestSb.id !== sb!.id ? latestSb.scenes.find((x) => x.sceneNo === s.sceneNo) : undefined;
       const override = later ? later.videoModeOverride : s.videoModeOverride;
+      // Out of date: the picture or clip was made from an earlier state of this scene (made before docs/35 G2 = unknown).
+      const sig = sceneSig(later ? { ...s, videoModeOverride: later.videoModeOverride, assetId: later.assetId, entityIds: later.entityIds } : s);
+      const madeFrom = [(it?.output as { sceneSig?: string } | null)?.sceneSig, (vt?.output as { sceneSig?: string } | null)?.sceneSig].filter(Boolean);
       scenes.push({
         sceneNo: s.sceneNo, durationMs: s.durationMs, caption: s.caption, narration: s.narration, prompt: s.prompt,
         mode: effectiveMode(override, settings.videoMode as VideoMode), modeOverridden: !!override,
@@ -101,6 +102,7 @@ export class ProductionService {
           costUsd: Math.round(((costOf.get(it?.id ?? '') ?? 0) + (costOf.get(vt?.id ?? '') ?? 0)) * 1e6) / 1e6,
           mode: vo?.clipAssetId ? vo.mode ?? null : null,
         },
+        outdated: madeFrom.some((x) => x !== sig),
         motion: m ? {
           versionId: m.id, version: m.version, status: m.status as 'valid' | 'repaired' | 'failed', problems: m.problems, writerProviderId: m.writerProviderId,
           htmlUrl: `${this.media.fileUrl(m.htmlAssetId)}?download=1`,

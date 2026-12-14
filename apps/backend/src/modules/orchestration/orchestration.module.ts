@@ -1,6 +1,7 @@
 import { ApprovalModule } from '../approval/public';
 import { PublishingModule } from '../publishing/public';
 import { AnalyticsModule } from '../analytics/public';
+import { OpsModule } from '../ops/public';
 import { Module } from '@nestjs/common';
 import { AiGatewayModule } from '../ai-gateway/public';
 import { AuditModule } from '../audit/public';
@@ -18,7 +19,7 @@ import { StepHandlerRegistry } from './internal/step-handlers';
 import { OrchestrationWorker } from './internal/worker.service';
 
 @Module({
-  imports: [EntitlementsModule, AuditModule, AuthModule, AiGatewayModule, ContentModule, ProductionModule, ApprovalModule, PublishingModule, AnalyticsModule],
+  imports: [EntitlementsModule, AuditModule, AuthModule, AiGatewayModule, ContentModule, ProductionModule, ApprovalModule, PublishingModule, AnalyticsModule, OpsModule],
   controllers: [RunsController, ScheduleController],
   providers: [EngineService, RunsService, OrchestrationWorker, RealtimeGateway, ScheduleService, StepHandlerRegistry],
   exports: [ScheduleService, RunsService],

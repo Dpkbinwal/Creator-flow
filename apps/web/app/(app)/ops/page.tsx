@@ -38,12 +38,14 @@ export default function OpsPage() {
   }
 
   const s = summary.data;
+  // docs/35 G4: the installation-wide parts (health, queues, engines, disk, backups) only come back for platform staff.
+  const sys = s && isSystem(s) ? s : null;
   const state = summary.isLoading ? 'loading' : s ? 'ready' : 'error';
   return (
     <div data-testid="ops" data-state={state} className="flex min-w-0 flex-col gap-5">
       <PageHeader
         title="Ops"
-        subtitle="Health, queues, backups and alerts for this installation. Each alert names its runbook section."
+        subtitle={me.platformRole !== 'none' ? 'Health, queues, backups and alerts for this installation. Each alert names its runbook section.' : 'Runs, publishing, AI providers and alerts for your workspace. Each alert says what to do next.'}
         actions={
           <>
             <Link href="/audit" className="inline-flex h-9 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-3.5 text-base font-medium hover:bg-surface-2">
@@ -71,26 +73,35 @@ export default function OpsPage() {
         <>
           <HealthStrip s={s} refreshing={summary.isFetching} onRefresh={() => summary.refetch()} />
 
-          {s.disk.rendersPaused && (
+          {sys?.disk.rendersPaused && (
             <div role="alert" data-testid="renders-paused" className="flex gap-2.5 rounded-card border border-bad/30 bg-bad-soft px-3.5 py-2.5 text-sm text-fg">
               <Icon name="alert" className="mt-0.5 h-4 w-4 shrink-0 text-bad" />
-              <span><b className="font-medium">Renders are paused:</b> free disk space is {s.disk.freePct.toFixed(1)}%. Free space (runbook §6.7 Disk space low); renders resume on their own.</span>
+              <span><b className="font-medium">Renders are paused:</b> free disk space is {sys.disk.freePct.toFixed(1)}%. Free space (runbook §6.7 Disk space low); renders resume on their own.</span>
             </div>
           )}
 
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-2">
-            <QueuesCard s={s} />
-            <PipelineCard s={s} />
-          </div>
+          {sys ? (
+            <>
+              <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-2">
+                <QueuesCard s={sys} />
+                <PipelineCard s={s} />
+              </div>
 
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-3">
-            <ProvidersCard s={s} />
-            <EnginesCard s={s} />
-            <DiskCard s={s} />
-          </div>
+              <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-3">
+                <ProvidersCard s={s} />
+                <EnginesCard s={sys} />
+                <DiskCard s={sys} />
+              </div>
 
-          {/* Backups cover the whole installation: platform admins only (ADR-010); they also live in the Admin Panel. */}
-          {me && me.platformRole !== 'none' && <BackupsCard s={s} />}
+              {/* Backups cover the whole installation: platform staff only (ADR-010); they also live in the Admin Panel. */}
+              <BackupsCard s={sys} />
+            </>
+          ) : (
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-2">
+              <PipelineCard s={s} />
+              <ProvidersCard s={s} />
+            </div>
+          )}
 
           <div className="grid grid-cols-[minmax(0,1fr)] gap-5 xl:grid-cols-2">
             <RecentAlertsCard s={s} />
@@ -139,6 +150,10 @@ const Td = ({ children, right, className, title }: { children: React.ReactNode; 
 
 // ───────────────────────── health ─────────────────────────
 
+/** The summary as platform staff get it: with the installation-wide parts. */
+type SystemSummary = OpsSummary & Required<Pick<OpsSummary, 'health' | 'queues' | 'engines' | 'disk' | 'backups'>>;
+const isSystem = (s: OpsSummary): s is SystemSummary => !!(s.health && s.queues && s.engines && s.disk && s.backups);
+
 function HealthStrip({ s, refreshing, onRefresh }: { s: OpsSummary; refreshing: boolean; onRefresh: () => void }) {
   const dep = (label: string, v: 'up' | 'down') => (
     <div className="min-w-0 rounded-ctl border border-line bg-surface px-3 py-2.5" data-dep={label.toLowerCase()} data-status={v}>
@@ -155,12 +170,25 @@ function HealthStrip({ s, refreshing, onRefresh }: { s: OpsSummary; refreshing: 
   return (
     <section aria-label="Health" data-testid="ops-health" className="flex flex-col gap-2.5">
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-        {dep('Database', s.health.db)}
-        {dep('Redis', s.health.redis)}
-        {dep('Storage', s.health.storage)}
-        {fact('Version', s.version)}
-        {fact('Uptime', fmtSeconds(s.uptimeS))}
-        {fact('Process role', s.role)}
+        {s.health ? (
+          <>
+            {dep('Database', s.health.db)}
+            {dep('Redis', s.health.redis)}
+            {dep('Storage', s.health.storage)}
+            {fact('Version', s.version)}
+            {fact('Uptime', fmtSeconds(s.uptimeS))}
+            {fact('Process role', s.role)}
+          </>
+        ) : (
+          <>
+            {fact('Runs now', String(s.runs.active))}
+            {fact('Waiting for a person', String(s.runs.waitingGate))}
+            {fact('Posts queued', String(s.publish.queued))}
+            {fact('Open alerts', String(s.alerts.open))}
+            {fact('Version', s.version)}
+            {fact('Service', 'Run by CreatorFlow', 'Servers, queues, storage and backups are watched by the CreatorFlow team.')}
+          </>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-fg-3">
         <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1.5" data-testid="channel-modes">
@@ -188,7 +216,7 @@ function HealthStrip({ s, refreshing, onRefresh }: { s: OpsSummary; refreshing: 
 
 // ───────────────────────── queues and pipeline ─────────────────────────
 
-function QueuesCard({ s }: { s: OpsSummary }) {
+function QueuesCard({ s }: { s: SystemSummary }) {
   const backlog = s.queues.filter((q) => (q.oldestWaitingS ?? 0) > BACKLOG_S).length;
   return (
     <Card data-testid="ops-queues" className="min-w-0">
@@ -279,7 +307,7 @@ function ProvidersCard({ s }: { s: OpsSummary }) {
 
 const ENGINE = { ok: { label: 'OK', tone: 'ok' as const }, down: { label: 'Down', tone: 'bad' as const }, off: { label: 'Off', tone: 'neutral' as const } };
 
-function EnginesCard({ s }: { s: OpsSummary }) {
+function EnginesCard({ s }: { s: SystemSummary }) {
   return (
     <Card data-testid="ops-engines" className="min-w-0">
       <CardHead icon="cpu" title="Engines" />
@@ -301,7 +329,7 @@ function EnginesCard({ s }: { s: OpsSummary }) {
   );
 }
 
-function DiskCard({ s }: { s: OpsSummary }) {
+function DiskCard({ s }: { s: SystemSummary }) {
   const d = s.disk;
   const used = Math.max(0, Math.min(100, 100 - d.freePct));
   const tone = d.freePct < 10 ? 'bad' : d.freePct < 20 ? 'warn' : 'ok';
@@ -368,7 +396,7 @@ function useLongJob<T>(mutate: (o: { onError: (e: unknown) => void; onSuccess: (
   return { start, detached: detachedAt !== null, watch: detachedAt !== null || running };
 }
 
-function BackupsCard({ s }: { s: OpsSummary }) {
+function BackupsCard({ s }: { s: SystemSummary }) {
   const runB = useRunBackup();
   const runD = useRunDrill();
   const [watchB, setWatchB] = useState(false);

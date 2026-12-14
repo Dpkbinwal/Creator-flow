@@ -91,9 +91,10 @@ export class RunsController {
   @Act('run.control')
   @Post('runs/:id/steps/:node/commands')
   stepCommand(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Param('node') node: string, @Body() body: unknown) {
-    const { command, sceneNo, guidance, withClips } = parse(StepCommandBody, body);
+    const { command, sceneNo, sceneNos, guidance, withClips } = parse(StepCommandBody, body);
+    if (sceneNos && command !== 'regenerate') throw Errors.validation({ sceneNos: 'only for regenerating scenes' });
     if (withClips && (node !== 'image' || command !== 'regenerate')) throw Errors.validation({ withClips: 'only for regenerating images' });
-    return this.runs.stepCommand(a, id, node, command, sceneNo, guidance, withClips);
+    return this.runs.stepCommand(a, id, node, command, sceneNos ?? sceneNo, guidance, withClips);
   }
 
   @Act('niche.choose')

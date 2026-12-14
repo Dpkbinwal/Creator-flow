@@ -21,7 +21,8 @@ const ago = (s: number) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.r
 export function HelpCard({ isAdmin }: { isAdmin: boolean }) {
   const ops = useOpsSummary({ enabled: isAdmin });
   const s = ops.data;
-  const down = s ? (['db', 'redis', 'storage'] as const).filter((k) => s.health[k] !== 'up') : [];
+  const health = s?.health;
+  const down = health ? (['db', 'redis', 'storage'] as const).filter((k) => health[k] !== 'up') : [];
   return (
     <div className="space-y-4">
       <Card className="p-4 sm:p-5">
@@ -61,14 +62,18 @@ export function HelpCard({ isAdmin }: { isAdmin: boolean }) {
           <p className="mt-1 text-sm text-bad">The status could not be loaded. Try again in a moment.</p>
         ) : (
           <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
-            <div><dt className="text-xs text-fg-3">Services</dt><dd>{down.length ? <Badge tone="bad">{down.join(', ')} down</Badge> : <Badge tone="ok">All up</Badge>}</dd></div>
+            {health && <div><dt className="text-xs text-fg-3">Services</dt><dd>{down.length ? <Badge tone="bad">{down.join(', ')} down</Badge> : <Badge tone="ok">All up</Badge>}</dd></div>}
             <div><dt className="text-xs text-fg-3">Open alerts</dt><dd>{s.alerts.open ? <Badge tone={s.alerts.bySeverity.critical ? 'bad' : 'warn'}>{s.alerts.open}</Badge> : <Badge tone="ok">None</Badge>}</dd></div>
             <div><dt className="text-xs text-fg-3">Runs now / failed (24 h)</dt><dd className="font-mono">{s.runs.active} / {s.runs.failed24h}</dd></div>
             <div><dt className="text-xs text-fg-3">Waiting for a person</dt><dd className="font-mono">{s.runs.waitingGate}</dd></div>
             <div><dt className="text-xs text-fg-3">Version</dt><dd className="font-mono">{s.version}</dd></div>
-            <div><dt className="text-xs text-fg-3">Up for</dt><dd>{ago(s.uptimeS)}</dd></div>
-            <div><dt className="text-xs text-fg-3">Last backup</dt><dd>{s.backups.lastSuccessAt ? new Date(s.backups.lastSuccessAt).toLocaleString() : <span className="text-warn">None yet</span>}</dd></div>
-            <div><dt className="text-xs text-fg-3">Disk free</dt><dd className={s.disk.rendersPaused ? 'text-bad' : undefined}>{s.disk.freePct}%{s.disk.rendersPaused ? ' (renders paused)' : ''}</dd></div>
+            {s.backups && s.disk && (
+              <>
+                <div><dt className="text-xs text-fg-3">Up for</dt><dd>{ago(s.uptimeS)}</dd></div>
+                <div><dt className="text-xs text-fg-3">Last backup</dt><dd>{s.backups.lastSuccessAt ? new Date(s.backups.lastSuccessAt).toLocaleString() : <span className="text-warn">None yet</span>}</dd></div>
+                <div><dt className="text-xs text-fg-3">Disk free</dt><dd className={s.disk.rendersPaused ? 'text-bad' : undefined}>{s.disk.freePct}%{s.disk.rendersPaused ? ' (renders paused)' : ''}</dd></div>
+              </>
+            )}
           </dl>
         )}
       </Card>

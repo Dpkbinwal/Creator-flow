@@ -50,7 +50,7 @@ function Alerts() {
     <div data-testid="alerts-page" data-status={status} data-state={alerts.isLoading ? 'loading' : alerts.data ? 'ready' : 'error'} className="flex min-w-0 flex-col gap-5">
       <PageHeader
         title="Alerts"
-        subtitle={isAdmin ? 'Operational alerts for this workspace and the whole installation. Each one names the runbook section to follow.' : 'Operational alerts for this workspace. Each one names the runbook section to follow.'}
+        subtitle={me && me.platformRole !== 'none' ? 'Operational alerts for this workspace and the whole installation. Each one names the runbook section to follow.' : 'Operational alerts for your workspace. Each one says what to do next.'}
         actions={isAdmin ? (
           <Link href="/ops" className="inline-flex h-9 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-3.5 text-base font-medium hover:bg-surface-2">
             <Icon name="pulse" className="h-4 w-4" />Ops
@@ -96,7 +96,7 @@ function Alerts() {
             <span className="grid h-10 w-10 place-items-center rounded-full bg-ok-soft text-ok"><Icon name="check" className="h-5 w-5" /></span>
             <p className="mt-3 text-md font-medium">{status === 'open' ? 'No open alerts' : status === 'resolved' ? 'No resolved alerts yet' : 'No alerts yet'}</p>
             <p className="mt-1 max-w-md text-sm text-fg-2">
-              Failed runs, budgets, provider outages, queue backlogs, publishing problems, low disk space and failed backups raise an alert here, in the bell and on the configured channels.
+              {me && me.platformRole !== 'none' ? 'Failed runs, budgets, provider outages, queue backlogs, publishing problems, low disk space and failed backups raise an alert here, in the bell and on the configured channels.' : 'Failed runs, budgets, provider outages and publishing problems raise an alert here, in the bell and on the configured channels.'}
             </p>
           </Card>
         ) : (

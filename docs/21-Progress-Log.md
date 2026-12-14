@@ -170,6 +170,19 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-14 — Flow gaps plan (docs/35) + batch 1 ✅
+- Gap analysis of the whole flow: 43 gaps, each checked against the code by a separate verifier (29 confirmed as reported, 14 real with a detail corrected, none disproved). Written up in `docs/35-Flow-Gaps-Plan.md` with a fix and effort per gap and four batches.
+- Batch 1 (G1–G8) fixed:
+  - G1: regenerating niche / research / script / story / voice reruns every later step built on it, rebuilds the scene tasks from the new storyboard, and closes the open client review. The confirm lists the steps that rerun.
+  - G2: production, QC and the Video Studio use the newest storyboard edits; scenes edited after their media was made show "Out of date" with "Regenerate N changed scenes".
+  - G3: an idea picked with "Make a video" survives research; Start run shows "Writing from idea".
+  - G4: `/ops/summary` keeps health, queues, disk, engines and backups for platform staff.
+  - G5: connecting and disconnecting social accounts is admin-only (`account.connect`, `account.disconnect`).
+  - G6: the dashboard shows a load error instead of "All clear".
+  - G7: alerts for a late video, an auto-skipped video and an auto-paused schedule.
+  - G8: rehearsal fault switches only exist (and only apply) in AI simulation.
+- Tests: new `test/flow-gaps-batch1.spec.ts` (8 pass); affected suites pass (11 suites, 105 tests); backend and web typecheck clean.
+
 ### 2026-12-13 — Production build mode in dev.cmd ✅
 - `.\dev.cmd prod` stops the apps, builds the shared package, the backend (`dist/`) and the web app (`apps/web/.next-prod`, so it never clashes with `next dev`), then starts `node dist/main.js` and `next start` on 4000 and 3000.
   - `build` only builds; `start -Prod -NoBuild` starts the last build; `restart -Prod` rebuilds and restarts.

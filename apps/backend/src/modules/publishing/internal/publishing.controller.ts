@@ -41,7 +41,7 @@ export class ConnectLinkController {
   }
 }
 
-/** Social accounts + OAuth (docs/09 §2.7). Any workspace member. */
+/** Social accounts + OAuth (docs/09 §2.7). Members can list and check; only admins connect, disconnect and manage connect links. */
 @Controller('social-accounts')
 export class AccountsController {
   constructor(private readonly accounts: AccountsService, private readonly sessions: SessionsService) {}
@@ -59,6 +59,7 @@ export class AccountsController {
   }
 
   /** Starts OAuth: a browser navigation that redirects to the platform's consent page. */
+  @Act('account.connect')
   @Get('connect/:platform')
   @RequireVerifiedEmail()
   async connect(@CurrentAuth() a: AuthContext, @Param('platform') p: string, @Query('clientId', ParseUUIDPipe) clientId: string, @Query('returnTo') returnTo: string | undefined, @Res() res: Response) {
@@ -81,22 +82,27 @@ export class AccountsController {
     if (!s || !s.workspaceId) return res.redirect(302, `/login?next=${encodeURIComponent('/social')}`);
     // Same rules the session guard applies to a signed-in route: no read-only support sessions, no suspended workspace.
     if (s.readOnly || (s.workspaceStatus !== 'active' && !s.impersonatorUserId)) return res.redirect(302, '/social?error=forbidden&message=' + encodeURIComponent('Accounts cannot be connected from this session.'));
+    // The member who started the sign-in must still be allowed to connect (an admin demoted mid-flow is refused).
+    if (s.role !== 'owner' && s.role !== 'admin') return res.redirect(302, '/social?error=forbidden&message=' + encodeURIComponent('Only workspace admins can connect accounts.'));
     const a = { userId: s.userId, workspaceId: s.workspaceId, role: s.role ?? 'editor', platformRole: s.platformRole, emailVerified: s.emailVerified, impersonatorUserId: s.impersonatorUserId, readOnly: s.readOnly, sessionId: s.sessionId, csrfToken: s.csrfToken, ip } as AuthContext;
     res.redirect(302, await this.accounts.callback(a, platform, q));
   }
 
   /** Client connect link (one per client): the current one, a new one (replaces the old), or revoke. */
+  @Act('account.connect')
   @Get('connect-links')
   link(@CurrentAuth() a: AuthContext, @Query('clientId', ParseUUIDPipe) clientId: string) {
     return this.accounts.currentLink(a, clientId).then((link) => ({ link }));
   }
 
+  @Act('account.connect')
   @Post('connect-links')
   @RequireVerifiedEmail()
   createLink(@CurrentAuth() a: AuthContext, @Body() body: { clientId?: string }) {
     return this.accounts.createLink(a, parse(LinkBody, body).clientId);
   }
 
+  @Act('account.connect')
   @Delete('connect-links')
   @HttpCode(204)
   async revokeLink(@CurrentAuth() a: AuthContext, @Query('clientId', ParseUUIDPipe) clientId: string) {
@@ -111,6 +117,7 @@ export class AccountsController {
     res.type('html').set('Cache-Control', 'no-store').send(await this.accounts.consentPage(platformOf(p), state ?? ''));
   }
 
+  @Act('account.disconnect')
   @Delete(':id')
   disconnect(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.accounts.disconnect(a, id);

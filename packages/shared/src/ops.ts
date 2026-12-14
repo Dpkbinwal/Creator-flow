@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 export const ALERT_KINDS = [
   'run_failed', 'budget_80', 'budget_100', 'provider_circuit_open', 'queue_backlog', 'account_needs_reconnect',
-  'publish_failed', 'disk_low', 'backup_failed', 'approval_due', 'payment_failed', 'refund_failed', 'plan_limit', 'test',
+  'publish_failed', 'disk_low', 'backup_failed', 'approval_due', 'payment_failed', 'refund_failed', 'plan_limit', 'video_late', 'video_skipped', 'schedule_paused', 'test',
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 export const ALERT_SEVERITIES = ['info', 'medium', 'high', 'critical'] as const;
@@ -24,6 +24,10 @@ export const ALERT_RULES: Record<AlertKind, { label: string; severity: AlertSeve
   payment_failed: { label: 'Payment failed', severity: 'high', runbook: '§6.10 Billing: payment failed' },
   refund_failed: { label: 'Refund failed', severity: 'high', runbook: '§6.10 Billing: refund failed' },
   plan_limit: { label: 'Plan videos used', severity: 'info', runbook: '§6.10 Billing: plan limit' },
+  // docs/35 G7: the posting-schedule planner tells people what it did on its own.
+  video_late: { label: 'Video late', severity: 'medium', runbook: 'FR-SCH: answer post late or skip' },
+  video_skipped: { label: 'Video skipped', severity: 'medium', runbook: 'FR-SCH: late videos' },
+  schedule_paused: { label: 'Schedule paused', severity: 'high', runbook: 'FR-SCH: turn the schedule on again' },
   test: { label: 'Test alert', severity: 'info', runbook: '§8 Go-live: alert channel tested' },
 };
 
@@ -75,16 +79,17 @@ export interface RestoreDrillView {
   checks: { table: string; live: number; restored: number; ok: boolean }[]; error: string | null;
 }
 
+/** docs/35 G4: health, queues, engines, disk and backups describe the whole installation, so only platform staff get them. */
 export interface OpsSummary {
   generatedAt: string; version: string; uptimeS: number; role: string;
-  health: { db: 'up' | 'down'; redis: 'up' | 'down'; storage: 'up' | 'down' };
-  queues: { name: string; waiting: number; active: number; delayed: number; failed: number; oldestWaitingS: number | null }[];
+  health?: { db: 'up' | 'down'; redis: 'up' | 'down'; storage: 'up' | 'down' };
+  queues?: { name: string; waiting: number; active: number; delayed: number; failed: number; oldestWaitingS: number | null }[];
   publish: { queued: number; held: number; failed24h: number; published24h: number; oldestQueuedS: number | null };
   runs: { active: number; failed24h: number; completed24h: number; waitingGate: number };
   providers: { id: string; name: string; state: 'closed' | 'open' | 'half_open'; openSinceS: number | null }[];
-  engines: { name: string; status: 'ok' | 'down' | 'off'; detail: string }[];
-  disk: { path: string; freeBytes: number; totalBytes: number; freePct: number; rendersPaused: boolean };
-  backups: { last: BackupView | null; lastSuccessAt: string | null; lastDrill: RestoreDrillView | null; nextAt: string | null; target: string };
+  engines?: { name: string; status: 'ok' | 'down' | 'off'; detail: string }[];
+  disk?: { path: string; freeBytes: number; totalBytes: number; freePct: number; rendersPaused: boolean };
+  backups?: { last: BackupView | null; lastSuccessAt: string | null; lastDrill: RestoreDrillView | null; nextAt: string | null; target: string };
   alerts: { open: number; bySeverity: Record<AlertSeverity, number> };
   channels: { email: 'smtp' | 'simulated' | 'off'; telegram: 'bot' | 'simulated' | 'off' };
 }

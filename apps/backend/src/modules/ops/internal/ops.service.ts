@@ -52,12 +52,13 @@ export class OpsService {
   private async compute(a: AuthContext): Promise<OpsSummary> {
     const since = new Date(Date.now() - DAY);
     const ws = a.workspaceId;
-    const [health, queues, disk, lastBackup, lastOk, lastDrill, open, counts] = await Promise.all([
-      this.health(), this.alerts.queueStats().catch(() => []), diskInfo(),
-      this.prisma.backup.findFirst({ orderBy: { startedAt: 'desc' } }), this.prisma.backup.findFirst({ where: { status: 'succeeded' }, orderBy: { startedAt: 'desc' } }),
-      this.prisma.restoreDrill.findFirst({ orderBy: { startedAt: 'desc' } }),
+    // docs/35 G4 (FR-OPS-01): a workspace admin never sees system-wide data. Health, queues (every tenant's jobs),
+    // disk, engines and backups describe the installation, so they are computed and sent to platform staff only.
+    const staff = a.platformRole !== 'none';
+    const [open, counts] = await Promise.all([
       this.prisma.alert.count({ where: { ...(a.platformRole !== 'none' ? { OR: [{ workspaceId: ws }, { workspaceId: null }] } : { workspaceId: ws }), resolvedAt: null } }), this.alerts.counts(a),
     ]);
+    const system = staff ? await this.system() : {};
     const [queued, held, failed24h, published24h, oldestQueued, runsActive, runsFailed, runsDone, waitingGate] = await Promise.all([
       this.prisma.post.count({ where: { workspaceId: ws, status: { in: ['queued', 'uploading', 'processing'] } } }),
       this.prisma.post.count({ where: { workspaceId: ws, status: { in: ['held', 'needs_decision'] } } }),
@@ -70,15 +71,29 @@ export class OpsService {
       this.prisma.workflowRun.count({ where: { workspaceId: ws, status: 'waiting' } }),
     ]);
     const circuits = (await this.circuits.listOpen()).filter((c) => c.workspaceId === ws);
-    const ffmpeg = (() => { try { const p = require('ffmpeg-static') as string; return p && existsSync(p) ? p : null; } catch { return null; } })();
-    const chromium = (() => { try { const pw = require('playwright') as { chromium: { executablePath(): string } }; const p = pw.chromium.executablePath(); return existsSync(p) ? p : null; } catch { return null; } })();
     const modes = this.messages.modes();
     return {
       generatedAt: new Date().toISOString(), version: process.env.npm_package_version ?? '0.1.0', uptimeS: Math.round((Date.now() - started) / 1000), role: config.ROLE,
-      health, queues,
+      ...system,
       publish: { queued, held, failed24h, published24h, oldestQueuedS: oldestQueued ? Math.round((Date.now() - oldestQueued.updatedAt.getTime()) / 1000) : null },
       runs: { active: runsActive, failed24h: runsFailed, completed24h: runsDone, waitingGate },
       providers: circuits.map((c) => ({ id: c.providerId, name: providerDef(c.providerId)?.label ?? c.providerId, state: c.state, openSinceS: c.openForMs === null ? null : Math.round(c.openForMs / 1000) })),
+      alerts: { open, bySeverity: counts },
+      channels: { email: modes.email, telegram: modes.telegram },
+    };
+  }
+
+  /** Installation-wide parts of the summary (platform staff only). */
+  private async system(): Promise<Pick<OpsSummary, 'health' | 'queues' | 'engines' | 'disk' | 'backups'>> {
+    const [health, queues, disk, lastBackup, lastOk, lastDrill] = await Promise.all([
+      this.health(), this.alerts.queueStats().catch(() => []), diskInfo(),
+      this.prisma.backup.findFirst({ orderBy: { startedAt: 'desc' } }), this.prisma.backup.findFirst({ where: { status: 'succeeded' }, orderBy: { startedAt: 'desc' } }),
+      this.prisma.restoreDrill.findFirst({ orderBy: { startedAt: 'desc' } }),
+    ]);
+    const ffmpeg = (() => { try { const p = require('ffmpeg-static') as string; return p && existsSync(p) ? p : null; } catch { return null; } })();
+    const chromium = (() => { try { const pw = require('playwright') as { chromium: { executablePath(): string } }; const p = pw.chromium.executablePath(); return existsSync(p) ? p : null; } catch { return null; } })();
+    return {
+      health, queues,
       engines: [
         { name: 'FFmpeg (render, assembly, QC)', status: ffmpeg ? 'ok' : 'down', detail: ffmpeg ? 'ffmpeg-static' : 'ffmpeg-static binary not found' },
         { name: 'Chromium (Motion HTML)', status: chromium ? 'ok' : 'down', detail: chromium ? 'Playwright Chromium installed' : 'run: npx playwright install chromium' },
@@ -86,8 +101,6 @@ export class OpsService {
       ],
       disk,
       backups: { last: lastBackup ? this.backups.backupView(lastBackup) : null, lastSuccessAt: lastOk?.finishedAt?.toISOString() ?? null, lastDrill: lastDrill ? this.backups.drillView(lastDrill) : null, nextAt: this.backups.nextAt(), target: this.backups.target() },
-      alerts: { open, bySeverity: counts },
-      channels: { email: modes.email, telegram: modes.telegram },
     };
   }
 

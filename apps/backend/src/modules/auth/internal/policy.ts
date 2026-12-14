@@ -62,6 +62,9 @@ export const ACTIONS = {
   'video.update': { minRole: 'editor', effect: 'write', keys: false, label: 'edit or cancel videos' },
   'ai.manage': { minRole: 'admin', effect: 'write', keys: false, label: 'manage AI keys, prices and routes' },
   'budget.manage': { minRole: 'admin', effect: 'write', keys: false, label: 'see and set AI budgets and usage' },
+  // docs/11 RBAC: connecting and disconnecting a client's social accounts is an admin power (docs/35 G5).
+  'account.connect': { minRole: 'admin', effect: 'write', keys: false, label: 'connect client social accounts and manage connect links' },
+  'account.disconnect': { minRole: 'admin', effect: 'write', keys: false, label: 'disconnect client social accounts' },
   // ── spend (costs AI budget) ──
   'run.start': { minRole: 'editor', effect: 'spend', keys: true, label: 'start pipeline runs' },
   'run.control': { minRole: 'editor', effect: 'spend', keys: false, label: 'pause, resume, retry or regenerate steps' },

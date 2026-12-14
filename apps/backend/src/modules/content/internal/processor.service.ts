@@ -208,14 +208,19 @@ export class ContentProcessor {
     const ranked = [...(fresh.length ? fresh : value.ideas)].sort((a, b) => b.score - a.score);
     return this.result({ ideas: ranked, niche, promptVersion: researchPrompt.version, groundedOn: corpus.length, droppedCitations: checked.dropped }, calls, async (tx) => {
       if (await tx.contentIdea.findFirst({ where: { sourceKey: ctx.sourceKey }, select: { id: true } })) return;
-      // The set goes to the project's idea backlog; the top idea is claimed by this run's video (docs/23).
+      // The set goes to the project's idea backlog; the top idea is claimed by this run's video (docs/23) unless the
+      // video already has an idea a person picked (Make a video) or the schedule claimed for it: that one is kept and
+      // the new set only fills the backlog (docs/35 G3).
       const v = (await tx.contentIdea.aggregate({ where: { projectId: ctx.project.id }, _max: { setVersion: true } }))._max.setVersion ?? 0;
-      await tx.contentIdea.updateMany({ where: { projectId: ctx.project.id, videoId: ctx.project.videoId }, data: { chosen: false, chosenBy: null, chosenAt: null, videoId: null } });
+      const video = await tx.video.findUnique({ where: { id: ctx.project.videoId }, select: { ideaId: true } });
+      const kept = await tx.contentIdea.findFirst({ where: { projectId: ctx.project.id, videoId: ctx.project.videoId, chosen: true, OR: [{ chosenBy: 'user' }, ...(video?.ideaId ? [{ id: video.ideaId }] : [])] }, select: { id: true } });
+      if (!kept) await tx.contentIdea.updateMany({ where: { projectId: ctx.project.id, videoId: ctx.project.videoId }, data: { chosen: false, chosenBy: null, chosenAt: null, videoId: null } });
+      const claim = (k: number) => !kept && k === 0;
       await tx.contentIdea.createMany({
         data: ranked.map((idea, k) => ({
           workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, runId: ctx.req.runId, setVersion: v + 1, rank: k + 1, niche,
           hook: idea.hook, angle: idea.angle, format: idea.format, whyNow: idea.whyNow, score: idea.score, source: json(idea.source),
-          chosen: k === 0, chosenBy: k === 0 ? 'auto' : null, chosenAt: k === 0 ? new Date() : null, videoId: k === 0 ? ctx.project.videoId : null, sourceKey: ctx.sourceKey,
+          chosen: claim(k), chosenBy: claim(k) ? 'auto' : null, chosenAt: claim(k) ? new Date() : null, videoId: claim(k) ? ctx.project.videoId : null, sourceKey: ctx.sourceKey,
         })),
         skipDuplicates: true,
       });
@@ -225,8 +230,8 @@ export class ContentProcessor {
   private async script(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const language: ScriptLanguage = isScriptLanguage(ctx.project.language) ? ctx.project.language : 'en';
     const targetMs = (ctx.runOptions.targetSeconds ?? ctx.project.targetSeconds) * 1000;
-    // Input: a topic given for this run wins; else the idea this video uses (from the project's idea backlog); else
-    // the video/project topic; else its title.
+    // Input: a topic typed for this run wins; else the idea this video uses (picked by a person, claimed by the schedule
+    // or the top one research found; docs/35 G3); else the video/project topic; else its title.
     const idea = ctx.runOptions.topic ? null : await this.provide(ctx, 'script-writer', 'prior_outputs', 'idea', () => this.prisma.contentIdea.findFirst({ where: { projectId: ctx.project.id, videoId: ctx.project.videoId, chosen: true }, orderBy: [{ setVersion: 'desc' }, { chosenAt: 'desc' }] }));
     const topic = ctx.runOptions.topic ?? idea?.hook ?? ctx.project.topic ?? ctx.project.title;
     const { value, calls } = await this.structured(ctx, scriptPrompt, {

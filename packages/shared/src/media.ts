@@ -21,6 +21,8 @@ export interface VideoSceneView {
   image: { stage: SceneStage; url: string | null; thumbUrl: string | null; providerId: string | null; error: string | null; attempt: number };
   clip: { stage: SceneStage; url: string | null; thumbUrl: string | null; providerId: string | null; error: string | null; attempt: number; costUsd: number; mode: VideoMode | null /* the mode this clip was actually made with */ };
   motion: MotionInfo | null;
+  /** docs/35 G2: the scene changed in the storyboard after its picture or clip was made; regenerate it to use the edit. */
+  outdated?: boolean;
 }
 /** `scenes`: the scene numbers a per-scene check blames (docs/29 §7 V7). */
 export interface QcCheck { id: string; label: string; result: 'pass' | 'warn' | 'fail'; detail: string; scenes?: number[] }

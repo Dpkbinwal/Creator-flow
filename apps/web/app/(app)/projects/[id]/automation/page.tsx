@@ -13,7 +13,7 @@ import { RunStatusBadge } from '../../../../../components/run';
 import { Breadcrumbs, Button, Card, ErrorBanner, Field, Input, PLATFORM_LABEL, Skeleton, Textarea } from '../../../../../components/ui';
 import { ModePicker, unavailableByMode } from '../../../../../components/video';
 import { api, type Project, type RunSummary, type Template, type VideoMode } from '../../../../../lib/api';
-import { fmtUsd, useModeEstimates, useSetVideoMode } from '../../../../../lib/content';
+import { fmtUsd, useIdeas, useModeEstimates, useSetVideoMode, useSimulation } from '../../../../../lib/content';
 import { useScope } from '../../../../../lib/video-scope';
 import { useVideoDetail } from '../../../../../lib/videos';
 import { SCRIPT_LANGUAGES } from '@cf/shared';
@@ -52,6 +52,13 @@ export default function StartRun() {
   const setMode = useSetVideoMode(id);
   const [picked, setPicked] = useState<VideoMode | null>(null); // shown at once; the save follows
   const [topic, setTopic] = useState('');
+  const [topicEdited, setTopicEdited] = useState(false);
+  // docs/35 G3: the idea this video uses (picked with Make a video, or claimed by the schedule). The run writes from it;
+  // the prefilled project topic is not sent, so it cannot win over the idea. A topic typed here still does.
+  const ideas = useIdeas(id);
+  // docs/35 G8: rehearsal switches only exist in simulation; the server ignores them with live AI.
+  const simulation = useSimulation();
+  const idea = ideas.data?.items.find((i) => i.chosen) ?? null;
   const [seconds, setSeconds] = useState('60');
   const [touched, setTouched] = useState(false);
   const p = project.data?.data;
@@ -78,8 +85,9 @@ export default function StartRun() {
   const estimate = est.data[mode];
 
   // Without a research step there is no idea to write from, so the topic is required (FR-ORC-02 'Bring your own topic').
-  const topicRequired = nodes.length > 0 && !nodes.includes('research') && (nodes.includes('script') || templateKey === 'topic');
-  const topicError = topic.trim().length > 300 ? 'At most 300 characters.' : topic.trim() && topic.trim().length < 3 ? 'At least 3 characters.' : topicRequired && !topic.trim() ? 'A topic is required: this run has no research step.' : undefined;
+  const topicRequired = !idea && nodes.length > 0 && !nodes.includes('research') && (nodes.includes('script') || templateKey === 'topic');
+  const runTopic = idea && !topicEdited ? '' : topic.trim(); // what this run would send
+  const topicError = runTopic.length > 300 ? 'At most 300 characters.' : runTopic && runTopic.length < 3 ? 'At least 3 characters.' : topicRequired && !runTopic ? 'A topic is required: this run has no research step.' : undefined;
   const secs = Number(seconds);
   const secondsError = !Number.isInteger(secs) || secs < 15 || secs > 180 ? 'A whole number from 15 to 180.' : undefined;
 
@@ -90,7 +98,7 @@ export default function StartRun() {
         body: {
           templateKey,
           ...(templateKey === 'custom' ? { nodes: custom } : {}),
-          ...(topic.trim() ? { topic: topic.trim() } : {}),
+          ...(runTopic ? { topic: runTopic } : {}),
           targetSeconds: secs,
           ...((failScene && nodes.includes('video')) || (qcFault && nodes.includes('qc'))
             ? { simulate: {
@@ -116,7 +124,7 @@ export default function StartRun() {
   if (project.error) return <ErrorBanner error={project.error} />;
   const gates = [nodes.includes('niche') && 'You pick a niche', nodes.includes('approval') && 'Client approves'].filter(Boolean) as string[];
   const langLabel = p ? SCRIPT_LANGUAGES.find((l) => l.id === p.language)?.label ?? p.language : '';
-  const scenarios = nodes.includes('video') || nodes.includes('qc');
+  const scenarios = simulation && (nodes.includes('video') || nodes.includes('qc'));
   let n = 0; // section numbers follow what is shown
 
   return (
@@ -231,10 +239,16 @@ export default function StartRun() {
             </Section>
 
             {/* Brief */}
-            <Section n={++n} title="Brief" hint={topicRequired ? 'This run has no research step, so it writes from your topic.' : 'Research finds the idea; a topic is only used when the run has no research step.'}>
+            <Section n={++n} title="Brief" hint={idea ? 'This video already has its idea, so the run writes from it. Research still adds new ideas to the backlog.' : topicRequired ? 'This run has no research step, so it writes from your topic.' : 'Research finds the idea; a topic is only used when the run has no research step.'}>
+              {idea && (
+                <div data-testid="run-idea" className="mb-4 flex gap-2.5 rounded-ctl border border-accent/30 bg-accent-soft px-3.5 py-2.5 text-sm">
+                  <Icon name="spark" className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                  <span className="min-w-0"><b className="font-medium">Writing from idea:</b> {idea.hook}{idea.angle ? <span className="block text-fg-2">{idea.angle}</span> : null}<span className="block text-xs text-fg-3">{idea.chosenBy === 'user' ? 'You picked this idea.' : 'Picked for this video.'} Type a topic below only to write about something else instead.</span></span>
+                </div>
+              )}
               <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_260px]">
-                <Field label={topicRequired ? 'Topic (required)' : 'Topic (optional)'} error={touched ? topicError : undefined} hint={`${topic.trim().length}/300 · What the video is about.`}>
-                  <Textarea rows={3} value={topic} maxLength={300} onChange={(e) => setTopic(e.target.value)} onBlur={() => setTouched(true)} placeholder="e.g. 5 AI tools that save café owners 10 hours a week" aria-invalid={(touched && !!topicError) || undefined} />
+                <Field label={topicRequired ? 'Topic (required)' : idea ? 'Different topic (optional)' : 'Topic (optional)'} error={touched ? topicError : undefined} hint={`${runTopic.length}/300 · What the video is about.`}>
+                  <Textarea rows={3} value={idea && !topicEdited ? '' : topic} maxLength={300} onChange={(e) => { setTopicEdited(true); setTopic(e.target.value); }} onBlur={() => setTouched(true)} placeholder="e.g. 5 AI tools that save café owners 10 hours a week" aria-invalid={(touched && !!topicError) || undefined} />
                 </Field>
                 <div>
                   <Field label="Target length (seconds)" error={secondsError} hint="15–180 s. The script is timed to this, ±10%.">
@@ -335,7 +349,7 @@ export default function StartRun() {
                 <Button type="button" onClick={submit} className="h-11 w-full text-base" disabled={start.isPending || !nodes.length}>
                   {start.isPending ? 'Starting…' : <><Icon name="play" className="h-4 w-4" />Start automation</>}
                 </Button>
-                <p className="text-xs text-fg-3">Text steps run on the simulation provider for now: outputs are realistic and schema-checked, and costs are estimates. See <Link href="/ai" className="underline underline-offset-2 hover:text-fg">AI models</Link> for what is real.</p>
+                {simulation && <p className="text-xs text-fg-3">Text steps run on the simulation provider for now: outputs are realistic and schema-checked, and costs are estimates. See <Link href="/ai" className="underline underline-offset-2 hover:text-fg">AI models</Link> for what is real.</p>}
               </div>
             </Card>
           </aside>

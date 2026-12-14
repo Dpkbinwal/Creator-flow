@@ -13,7 +13,8 @@ import { Icon } from '../../../components/icons';
 import { AccountStatusBadge, cx, LimitMeter, PlatformMark } from '../../../components/publishing';
 import { fmtAgo } from '../../../components/review-ui';
 import { Badge, Button, Card, Empty, ErrorBanner, Field, PageHeader, Select, Spinner } from '../../../components/ui';
-import { api, PLATFORM_RULES, SOCIAL_PLATFORMS, type Client, type Page, type SocialAccountView, type SocialPlatform } from '../../../lib/api';
+import { api, atLeast, PLATFORM_RULES, SOCIAL_PLATFORMS, type Client, type Page, type SocialAccountView, type SocialPlatform } from '../../../lib/api';
+import { useMe } from '../../../lib/session';
 import { connectUrl, fmtTz, platformName, useAccounts, useCheckConnection, useDisconnect, usePublishingLive } from '../../../lib/publishing';
 
 const UNSET_KEYS: Record<SocialPlatform, string> = { youtube: 'YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET', instagram: 'META_APP_ID / META_APP_SECRET', facebook: 'META_APP_ID / META_APP_SECRET', threads: 'THREADS_APP_ID / THREADS_APP_SECRET' };
@@ -51,6 +52,9 @@ function Social() {
   const live = usePublishingLive();
   const [flash, setFlash] = useState<Flash | null>(null);
   const [disconnecting, setDisconnecting] = useState<SocialAccountView | null>(null);
+  // docs/11 RBAC (docs/35 G5): editors see accounts and can check them; only admins connect, disconnect and share links.
+  const { data: me } = useMe();
+  const canManage = atLeast(me?.role, 'admin');
   const modeOf = useModes();
   const simulatedPlatforms = SOCIAL_PLATFORMS.filter((p) => modeOf(p) === 'simulated');
   const livePlatforms = SOCIAL_PLATFORMS.filter((p) => modeOf(p) === 'live');
@@ -107,7 +111,7 @@ function Social() {
               </Field>
             </div>
             {client && <p className="pb-2 text-sm text-fg-3">Times in {client.timezone}</p>}
-            {client && <div className="ml-auto pb-0.5"><ClientConnectLinkButton clientId={client.id} clientName={client.name} /></div>}
+            {client && canManage && <div className="ml-auto pb-0.5"><ClientConnectLinkButton clientId={client.id} clientName={client.name} /></div>}
           </div>
 
           {simulatedPlatforms.length > 0 && (
@@ -130,7 +134,7 @@ function Social() {
                 <p><b className="font-medium text-fg">Publishing to {platformName(a.platform)} ({a.handle ?? a.displayName}) is paused until you reconnect.</b></p>
                 <p className="mt-0.5 text-sm text-fg-2">{a.statusReason ?? 'The platform no longer accepts the saved sign-in.'} Posts for this account wait; other accounts keep publishing.</p>
               </div>
-              <a href={connectUrl(a.platform, a.clientId, returnTo)} className={linkCls('primary')}><Icon name="link" className="h-3.5 w-3.5" />Reconnect {platformName(a.platform)}</a>
+              {canManage ? <a href={connectUrl(a.platform, a.clientId, returnTo)} className={linkCls('primary')}><Icon name="link" className="h-3.5 w-3.5" />Reconnect {platformName(a.platform)}</a> : <span className="text-sm text-fg-2">Ask a workspace admin to reconnect it.</span>}
             </div>
           ))}
 
@@ -145,9 +149,9 @@ function Social() {
                   const mine = items.filter((a) => a.platform === p);
                   const on = mine.filter((a) => a.status !== 'disconnected');
                   return on.length ? on.map((a) => (
-                    <AccountRow key={a.id} a={a} tz={client?.timezone ?? 'UTC'} returnTo={returnTo} onDisconnect={() => setDisconnecting(a)} />
+                    <AccountRow key={a.id} a={a} tz={client?.timezone ?? 'UTC'} returnTo={returnTo} canManage={canManage} onDisconnect={() => setDisconnecting(a)} />
                   )) : (
-                    <NotConnectedRow key={p} platform={p} clientId={clientId!} returnTo={returnTo} last={mine[0] ?? null} mode={modeOf(p)} />
+                    <NotConnectedRow key={p} platform={p} clientId={clientId!} returnTo={returnTo} last={mine[0] ?? null} mode={modeOf(p)} canManage={canManage} />
                   );
                 })}
               </ul>
@@ -157,7 +161,7 @@ function Social() {
           <div role="note" className="flex gap-2.5 rounded-card border border-line bg-surface-2 px-4 py-3 text-sm text-fg-2">
             <Icon name="lock" className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              Accounts connect through each platform&apos;s official sign-in (OAuth). Access tokens are encrypted on the server and never sent to the browser.
+              Accounts connect through each platform&apos;s official sign-in (OAuth). Access tokens are encrypted on the server and never sent to the browser.{canManage ? '' : ' Only workspace admins can connect or disconnect accounts.'}
               {client ? ` These accounts belong to ${client.name}; pick another client above to see theirs.` : ''}
             </span>
           </div>
@@ -169,7 +173,7 @@ function Social() {
   );
 }
 
-function AccountRow({ a, tz, returnTo, onDisconnect }: { a: SocialAccountView; tz: string; returnTo: string; onDisconnect: () => void }) {
+function AccountRow({ a, tz, returnTo, canManage, onDisconnect }: { a: SocialAccountView; tz: string; returnTo: string; canManage: boolean; onDisconnect: () => void }) {
   const check = useCheckConnection();
   const [checked, setChecked] = useState<string | null>(null);
   const name = platformName(a.platform);
@@ -195,7 +199,7 @@ function AccountRow({ a, tz, returnTo, onDisconnect }: { a: SocialAccountView; t
       </div>
       <LimitMeter limit={a.limit} tz={tz} />
       <div className="flex flex-wrap items-center gap-2">
-        {reconnect && <a href={connectUrl(a.platform, a.clientId, returnTo)} className={linkCls(a.status === 'needs_reconnect' ? 'primary' : 'secondary')}><Icon name="link" className="h-3.5 w-3.5" />Reconnect</a>}
+        {reconnect && canManage && <a href={connectUrl(a.platform, a.clientId, returnTo)} className={linkCls(a.status === 'needs_reconnect' ? 'primary' : 'secondary')}><Icon name="link" className="h-3.5 w-3.5" />Reconnect</a>}
         <Button
           variant="secondary"
           className="!h-8 !px-2.5 !text-sm"
@@ -205,7 +209,7 @@ function AccountRow({ a, tz, returnTo, onDisconnect }: { a: SocialAccountView; t
         >
           <Icon name="pulse" className="h-3.5 w-3.5" />{check.isPending ? 'Checking…' : 'Check connection'}
         </Button>
-        <Button variant="ghost" className="!h-8 !px-2.5 !text-sm" onClick={onDisconnect} aria-label={`Disconnect ${name}`}>Disconnect</Button>
+        {canManage && <Button variant="ghost" className="!h-8 !px-2.5 !text-sm" onClick={onDisconnect} aria-label={`Disconnect ${name}`}>Disconnect</Button>}
       </div>
       {(checked || check.error) && (
         <p role="status" className={cx('w-full text-sm', check.error ? 'text-bad' : checked === 'Connection works.' ? 'text-ok' : 'text-bad')}>
@@ -216,7 +220,7 @@ function AccountRow({ a, tz, returnTo, onDisconnect }: { a: SocialAccountView; t
   );
 }
 
-function NotConnectedRow({ platform, clientId, returnTo, last, mode }: { platform: SocialPlatform; clientId: string; returnTo: string; last: SocialAccountView | null; mode: Mode }) {
+function NotConnectedRow({ platform, clientId, returnTo, last, mode, canManage }: { platform: SocialPlatform; clientId: string; returnTo: string; last: SocialAccountView | null; mode: Mode; canManage: boolean }) {
   const rules = PLATFORM_RULES[platform];
   const what = { youtube: 'a YouTube channel', instagram: 'an Instagram professional account', facebook: 'a Facebook Page', threads: 'a Threads profile' }[platform];
   return (
@@ -233,7 +237,9 @@ function NotConnectedRow({ platform, clientId, returnTo, last, mode }: { platfor
             : `Opens ${platform === 'youtube' ? 'Google' : rules.name} sign-in: you pick which ${platform === 'facebook' ? 'Page' : 'account or channel'} to connect.`) : mode === 'simulated' ? 'Creates a stand-in test account, not a real one.' : 'Not available: this platform is not set up on the server yet.'}
         </p>
       </div>
-      {mode === 'unavailable' ? (
+      {!canManage ? (
+        <span className="text-sm text-fg-3">An admin connects accounts</span>
+      ) : mode === 'unavailable' ? (
         <span className="group relative">
           <span tabIndex={0} className={cx(linkCls('secondary'), 'cursor-help opacity-60')} aria-disabled="true" aria-describedby={`unset-${platform}`}><Icon name="info" className="h-3.5 w-3.5" />Not set up</span>
           <span id={`unset-${platform}`} role="tooltip" className="pointer-events-none invisible absolute right-0 top-full z-20 mt-1.5 w-72 rounded-ctl border border-line bg-surface p-3 text-left text-xs leading-relaxed text-fg-2 opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">

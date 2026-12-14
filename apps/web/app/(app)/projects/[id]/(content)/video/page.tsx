@@ -206,6 +206,12 @@ function ScenesTab({ projectId, v, run, storyboard, projectMode }: { projectId: 
   const failed = v.scenes.filter((s) => s.clip.stage === 'failed' || s.image.stage === 'failed');
   const failedSteps = (['image', 'video'] as const).filter((n) => run?.steps.find((s) => s.node === n)?.status === 'failed');
   const totalMs = sum(v.scenes.map((s) => s.durationMs));
+  // docs/35 G2: scenes edited in the storyboard after their picture or clip was made.
+  const outdated = v.scenes.filter((s) => s.outdated);
+  const withImage = outdated.filter((s) => !!s.image.url);
+  const remake = withImage.length ? 'image' : 'video'; // new pictures also remake those clips; Motion scenes only need the clip
+  const remakeState = regenerateState(run, remake);
+  const remakeOutdated = () => run && cmd.mutate({ runId: run.id, node: remake, command: 'regenerate', sceneNos: (remake === 'image' ? withImage : outdated).map((s) => s.sceneNo), ...(remake === 'image' ? { withClips: true } : {}) });
 
   return (
     <>
@@ -220,6 +226,17 @@ function ScenesTab({ projectId, v, run, storyboard, projectMode }: { projectId: 
           </Button>
         )}
       </div>
+      {run && outdated.length > 0 && (
+        <div role="status" data-testid="scenes-outdated" className="mb-3 flex flex-wrap items-center gap-3 rounded-card border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-sm">
+          <Icon name="alert" className="h-4 w-4 shrink-0 text-warn" />
+          <span className="min-w-0 flex-1">
+            <b className="font-medium">{outdated.length === 1 ? 'Scene ' + outdated[0]!.sceneNo + ' changed' : outdated.length + ' scenes changed'}</b> in the storyboard after {outdated.length === 1 ? 'its media was' : 'their media were'} made. The render uses the new storyboard, so regenerate {outdated.length === 1 ? 'it' : 'them'} to match.
+          </span>
+          <Button variant="secondary" disabled={cmd.isPending || !remakeState.ok} title={remakeState.ok ? undefined : remakeState.reason} onClick={remakeOutdated}>
+            <Icon name="spark" className="h-3.5 w-3.5" />Regenerate {outdated.length === 1 ? 'this scene' : outdated.length + ' changed scenes'}
+          </Button>
+        </div>
+      )}
       <ErrorBanner error={cmd.error} />
       <ul aria-label="Scenes" className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
         {v.scenes.map((s) => (
@@ -295,6 +312,7 @@ function SceneCard({ projectId, scene: s, run, storyScene, projectMode, busy, on
             <h3 className="font-medium">Scene {s.sceneNo}</h3>
             <span className="font-mono text-xs text-fg-3">{fmtSec(s.durationMs)}</span>
             <ModeBadge mode={s.mode} overridden={s.modeOverridden} />
+            {s.outdated && <span title="Edited in the storyboard after this picture or clip was made"><Badge tone="warn">Out of date</Badge></span>}
             {s.clip.mode && s.clip.mode !== s.mode && (
               <span className="text-xs text-fg-3" title="This clip was made before the mode changed. Regenerate the scene to use the new mode.">clip made in {MODE_INFO[s.clip.mode].name}</span>
             )}

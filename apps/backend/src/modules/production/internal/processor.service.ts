@@ -19,6 +19,7 @@ import { buildPreset } from './presets';
 import { applyTokens, MotionTemplateService, type ResolvedTemplate } from './templates.service';
 import { MotionOutput, motionRepairUser, motionSystem, motionUser, MOTION_PROMPT_VERSION, simulateMotion, withPreviewDriver, type MotionFault, type MotionInput } from './motion';
 import { runQc } from './qc';
+import { runStoryboard, sceneSig } from './storyboard-lineage';
 import { SCENE_QC_MAX_AUTO, SCENE_QC_VERSION, sceneChecks, SceneJudgement, sceneJudgeSystem, sceneJudgeUser, simulateJudgement, type SceneQcInput } from './scene-qc';
 
 /** FR-REN-01 logo card lengths: under QC's frozen (2 s) and silence (1.5 s, the music bed plays) limits. */
@@ -83,14 +84,12 @@ export class ProductionProcessor {
   // ───────────────────────── shared context ─────────────────────────
 
   private async storyboardFor(runId: string, videoId: string) {
-    // The storyboard this run made, else the video's latest.
-    const story = await this.prisma.workflowStep.findFirst({ where: { runId, node: 'story', status: 'succeeded' }, select: { outputId: true } });
-    const out = story?.outputId ? await this.prisma.stepOutput.findUnique({ where: { id: story.outputId } }) : null;
-    const id = (out?.data as { storyboardId?: string } | null)?.storyboardId;
-    const sb = (id && (await this.prisma.storyboard.findUnique({ where: { id }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } })))
-      || (await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, include: { scenes: { orderBy: { sceneNo: 'asc' } } } }));
-    return sb;
+    // docs/35 G2: this run's storyboard with every scene edit saved since (not the version the run first made).
+    return runStoryboard(this.prisma, runId, videoId);
   }
+
+  /** The fingerprint of the scene each scene task was made from (docs/35 G2), added to the task output by process(). */
+  private readonly madeFrom = new WeakMap<NodeRequest, { sceneSig: string; storyboardVersion: number }>();
 
   private async brand(projectId: string) {
     const p = await this.prisma.project.findUniqueOrThrow({ where: { id: projectId }, include: { client: { include: { brandKit: true } } } });
@@ -135,6 +134,7 @@ export class ProductionProcessor {
     // A per-scene mode set after this run's storyboard (it saves a newer storyboard version) applies to regenerations here too.
     const override = await this.latestOverride(run.videoId, found.sceneNo, sb.id);
     const scene = override === undefined ? found : { ...found, videoModeOverride: override.videoModeOverride, assetId: override.assetId, entityIds: override.entityIds };
+    this.madeFrom.set(req, { sceneSig: sceneSig(scene), storyboardVersion: sb.version });
     const entityRows = scene.entityIds.length ? await this.prisma.sceneEntity.findMany({ where: { id: { in: scene.entityIds }, workspaceId: run.workspaceId }, select: { id: true, kind: true, name: true, description: true, referenceAssetId: true, seed: true } }) : [];
     const entities = scene.entityIds.map((id) => entityRows.find((e) => e.id === id)).filter((e): e is (typeof entityRows)[number] => !!e);
     const { project, palette, brandName, font } = await this.brand(run.projectId);
@@ -178,12 +178,17 @@ export class ProductionProcessor {
 
   async process(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
     switch (req.node) {
-      case 'image': return this.image(req, signal);
-      case 'video': return this.video(req, signal);
+      case 'image': return this.stamp(req, await this.image(req, signal));
+      case 'video': return this.stamp(req, await this.video(req, signal));
       case 'edit': return this.edit(req, signal);
       case 'qc': return this.qc(req, signal);
       default: throw new Error(`not a production node: ${req.node}`);
     }
+  }
+
+  private stamp(req: NodeRequest, r: NodeResult): NodeResult {
+    const m = this.madeFrom.get(req);
+    return m ? { ...r, data: { ...r.data, ...m } } : r;
   }
 
   // ───────────────────────── image (per scene) ─────────────────────────

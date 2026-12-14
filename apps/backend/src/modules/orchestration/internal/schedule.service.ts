@@ -12,6 +12,7 @@ import { PrismaService, RedisService } from '../../../platform/platform.module';
 import { videoTitle } from '../../../platform/videos';
 import { ApprovalService, BatchReviewService } from '../../approval/public';
 import { AuditService } from '../../audit/public';
+import { AlertsService } from '../../ops/public';
 import type { AuthContext } from '../../auth/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
 import { RunsService } from './runs.service';
@@ -51,6 +52,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     private readonly approvals: ApprovalService,
     private readonly audit: AuditService,
     private readonly batch: BatchReviewService,
+    private readonly alerts: AlertsService,
   ) {}
 
   onApplicationBootstrap() {
@@ -148,6 +150,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     } else {
       saved = await this.prisma.postingSchedule.create({ data: { ...data, workspaceId: a.workspaceId, projectId } });
     }
+    if (input.enabled && existing && !existing.enabled) await this.alerts.resolveKey(`schedule_paused:${existing.id}`).catch(() => {});
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: existing ? 'schedule.update' : 'schedule.create', targetType: 'project', targetId: projectId, after: { enabled: input.enabled, slots: input.slots.length, autoApprove: input.autoApprove, approvalMode: input.approvalMode }, ip: a.ip });
     return { schedule: this.view(saved), defaults: this.defaults(p), capacity: cap };
   }
@@ -161,6 +164,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
       if (cap.blockers.length) throw new AppError(409, 'CONFLICT', cap.blockers[0]!, { blockers: cap.blockers });
     }
     const saved = await this.prisma.postingSchedule.update({ where: { id: s.id }, data: { enabled, ...(enabled ? { pausedReason: null, failuresInRow: 0, createdBy: a.userId } : {}), version: { increment: 1 } } });
+    if (enabled) await this.alerts.resolveKey(`schedule_paused:${s.id}`).catch(() => {});
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: enabled ? 'schedule.resume' : 'schedule.pause', targetType: 'project', targetId: projectId, ip: a.ip });
     return { schedule: this.view(saved), defaults: this.defaults(p), capacity: await this.capacity(p, { slots: parseSlots(saved), accountIds: saved.accountIds, enabled }) };
   }
@@ -219,7 +223,8 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     if (v.status !== 'late') throw new AppError(409, 'INVALID_TRANSITION', v.slotAt && v.slotAt > new Date() ? 'This video has not missed its slot.' : `This video is ${v.status}; there is nothing to decide.`);
     await this.prisma.video.update({ where: { id: v.id }, data: { lateDecision: decision, lateDecidedBy: by.userId ?? 'client', lateDecidedAt: new Date(), version: { increment: 1 } } });
     await this.audit.record({ workspaceId: v.workspaceId, actorKind: a ? 'user' : 'client', actorId: by.userId, action: `video.late_${decision}`, targetType: 'project', targetId: v.projectId, after: { videoId, seq: v.seq, by: by.name }, ip: a?.ip ?? null });
-    if (decision === 'skip') await this.skip(v, `Skipped by ${by.name} after it missed its slot.`);
+    await this.alerts.resolveKey(`video_late:${v.id}`).catch(() => {});
+    if (decision === 'skip') await this.skip(v, `Skipped by ${by.name} after it missed its slot.`, false);
     return this.prisma.video.findUniqueOrThrow({ where: { id: videoId } });
   }
 
@@ -277,6 +282,10 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     await this.prisma.postingSchedule.update({ where: { id: s.id }, data: { enabled: false, pausedReason: reason, version: { increment: 1 } } });
     await this.audit.record({ workspaceId: s.workspaceId, actorKind: 'system', action: 'schedule.auto_pause', targetType: 'project', targetId: s.projectId, after: { reason } });
     logger.info({ projectId: s.projectId, reason }, 'posting schedule paused');
+    // docs/35 G7: nobody was told before. Resolved when someone turns the schedule on again.
+    const p = await this.prisma.project.findUnique({ where: { id: s.projectId }, select: { title: true } });
+    await this.alerts.raise({ workspaceId: s.workspaceId, kind: 'schedule_paused', title: 'Schedule paused', message: `The posting schedule of "${p?.title ?? 'a project'}" was switched off: ${reason}`, dedupeKey: `schedule_paused:${s.id}`, link: `/projects/${s.projectId}/automation` })
+      .catch((e) => logger.warn({ err: (e as Error).message, projectId: s.projectId }, 'schedule paused alert failed'));
   }
 
   /** The schedule's owner as the actor of the runs it starts (their access, their audit trail). */
@@ -393,7 +402,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
   async late(now: Date) {
     const due = await this.prisma.video.findMany({
       where: { origin: 'schedule', slotAt: { lt: now }, OR: [{ status: { in: OPEN } }, { status: 'late' }] },
-      include: { project: { select: { postingSchedule: true } } }, take: 200,
+      include: { project: { select: { title: true, postingSchedule: true } } }, take: 200,
     });
     for (const v of due) {
       const s = v.project.postingSchedule;
@@ -404,6 +413,12 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
         const when = v.slotAt!.toISOString();
         await this.prisma.video.updateMany({ where: { id: v.id, status: v.status }, data: { status: 'late', statusReason: `Missed its slot (${when}). Post late or skip?`, version: { increment: 1 } } });
         await this.audit.record({ workspaceId: v.workspaceId, actorKind: 'system', action: 'video.late', targetType: 'project', targetId: v.projectId, after: { videoId: v.id, seq: v.seq, slotAt: when } });
+        // docs/35 G7: ask a person now, not only when they happen to open the project.
+        await this.alerts.raise({
+          workspaceId: v.workspaceId, kind: 'video_late', title: 'Video late',
+          message: `"${videoTitle(v.project, v)}" missed its slot. Post it late or skip it; with no answer within ${maxH} hours it is skipped.`,
+          dedupeKey: `video_late:${v.id}`, link: `/projects/${v.projectId}/videos/${v.id}`,
+        }).catch((e) => logger.warn({ err: (e as Error).message, videoId: v.id }, 'late video alert failed'));
         continue;
       }
       if (v.lateDecision !== 'post_late' && v.slotAt!.getTime() + maxH * 3_600_000 < now.getTime()) {
@@ -433,7 +448,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
   }
 
   /** Skip a video: stop its run, cancel its unpublished posts, keep everything it made. */
-  private async skip(v: Video, reason: string) {
+  private async skip(v: Video, reason: string, auto = true) {
     const runs = await this.prisma.workflowRun.findMany({ where: { videoId: v.id, status: { in: ['running', 'paused', 'waiting'] } }, select: { id: true, createdBy: true } });
     for (const r of runs) {
       const actor = await this.prisma.workspaceMember.findFirst({ where: { workspaceId: v.workspaceId, userId: r.createdBy } });
@@ -445,6 +460,15 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     await this.prisma.post.updateMany({ where: { videoId: v.id, status: { in: ['scheduled', 'held', 'needs_decision'] } }, data: { status: 'cancelled', version: { increment: 1 } } });
     await this.prisma.video.update({ where: { id: v.id }, data: { status: 'skipped', statusReason: reason, version: { increment: 1 } } });
     await this.audit.record({ workspaceId: v.workspaceId, actorKind: 'system', action: 'video.skip', targetType: 'project', targetId: v.projectId, after: { videoId: v.id, seq: v.seq, reason } });
+    await this.alerts.resolveKey(`video_late:${v.id}`).catch(() => {});
+    if (!auto) return; // a person chose to skip it: nothing to tell them
+    // docs/35 G7: the planner skipped it (and cancelled its posts) on its own, so say so.
+    const p = await this.prisma.project.findUnique({ where: { id: v.projectId }, select: { title: true } });
+    await this.alerts.raise({
+      workspaceId: v.workspaceId, kind: 'video_skipped', title: 'Video skipped',
+      message: `"${p ? videoTitle(p, v) : 'A video'}" was skipped and its scheduled posts cancelled. ${reason}`,
+      dedupeKey: `video_skipped:${v.id}`, link: `/projects/${v.projectId}/videos/${v.id}`,
+    }).catch((e) => logger.warn({ err: (e as Error).message, videoId: v.id }, 'skipped video alert failed'));
   }
 }
 

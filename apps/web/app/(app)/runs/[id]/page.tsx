@@ -21,7 +21,7 @@ import { OutputPreview, RunStatusBadge, SceneChips, STATUS_LABEL } from '../../.
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Skeleton } from '../../../../components/ui';
 import { OverrideNote, QcChecks, QcOverrideForm } from '../../../../components/video';
 import { api, getOrNull, type BudgetsView, type NichesView, type Page, type Run, type RunEvent, type RunStatus, type RunStep, type StepStatus, type Template, atLeast } from '../../../../lib/api';
-import { ck, useRunVideo } from '../../../../lib/content';
+import { ck, rerunsAfter, useRunVideo } from '../../../../lib/content';
 import { videoRoot } from '../../../../lib/video-scope';
 import { useLive } from '../../../../lib/live';
 import { useMe } from '../../../../lib/session';
@@ -93,7 +93,16 @@ export default function AutomationStudio() {
     onSuccess: (d) => { qc.setQueryData(['run', id], d); qc.invalidateQueries({ queryKey: ['run-events', id] }); qc.invalidateQueries({ queryKey: ['runs'] }); },
   });
   const runCmd = (command: string) => act.mutate({ path: `/runs/${id}/commands`, body: { command } });
-  const stepCmd = (node: string, command: string, sceneNo?: number) => act.mutate({ path: `/runs/${id}/steps/${node}/commands`, body: { command, ...(sceneNo ? { sceneNo } : {}) } });
+  const stepCmd = async (node: string, command: string, sceneNo?: number) => {
+    // docs/35 G1: regenerating an early step reruns everything built on it; say which steps before doing it.
+    const after = command === 'regenerate' && !sceneNo ? rerunsAfter(r, node) : null;
+    if (after?.labels.length && !(await confirmDialog({
+      title: `Regenerate ${r?.steps.find((s) => s.node === node)?.label ?? 'this step'}?`,
+      body: <>These steps run again after it, so the video matches: {after.labels.join(', ')}.{after.approval ? ' Any open client review is closed; the client reviews the new version.' : ''}</>,
+      confirmLabel: 'Regenerate', icon: 'spark',
+    }))) return;
+    act.mutate({ path: `/runs/${id}/steps/${node}/commands`, body: { command, ...(sceneNo ? { sceneNo } : {}) } });
+  };
 
   const ordered = useMemo(() => [...(events.data?.items ?? [])].reverse(), [events.data]);
   // Actual spend per step from the ai_usage ledger (includes every scene of a fan-out step).

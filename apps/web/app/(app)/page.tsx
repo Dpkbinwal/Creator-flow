@@ -111,6 +111,9 @@ export default function Dashboard() {
   const items = projects.data?.items ?? [];
   const current = (last && items.find((p) => p.id === last)) || items[0] || null;
   const d = dash.data;
+  // A failed request must never read as "nothing needs you" (docs/35 G6).
+  const loadFailed = dash.isError || runs.isError || vids.isError;
+  const retryAll = () => { void dash.refetch(); void runs.refetch(); void vids.refetch(); };
   const allRuns = runs.data ?? [];
   const live = allRuns.filter(isLive);
   const now = useTick(live.length > 0, 1000);
@@ -210,6 +213,13 @@ export default function Dashboard() {
         </div>
       </Card>
 
+      {dash.isError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-ctl border border-line bg-bad-soft px-4 py-3 text-sm text-bad">
+          <span>The numbers could not be loaded. They are shown as — until they load.</span>
+          <button type="button" onClick={retryAll} className="rounded-full border border-bad/40 px-3 py-1 text-xs font-medium hover:bg-bad/10">Retry</button>
+        </div>
+      )}
+
       {/* Numbers + needs you */}
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
         <section aria-label="This month in numbers">
@@ -217,7 +227,7 @@ export default function Dashboard() {
           <Card className="grid grid-cols-[minmax(0,1fr)] gap-px overflow-hidden !bg-line sm:grid-cols-2 lg:grid-cols-3">
             <Kpi icon="folder" label="Total projects" value={d?.projects.total ?? '—'} note={d ? `+${d.projects.thisMonth} this month` : ''} tone={d?.projects.thisMonth ? 'ok' : undefined} />
             <Kpi icon="video" label="Videos generated" value={d?.videos.total ?? '—'} note={d ? `+${d.videos.thisMonth} this month` : ''} tone={d?.videos.thisMonth ? 'ok' : undefined} />
-            <Kpi icon="check" chip="warn" label="Awaiting approval" value={d?.awaitingApproval.count ?? '—'} note={d?.awaitingApproval.oldestSince ? `Oldest waiting ${since(d.awaitingApproval.oldestSince)}` : 'Nothing waiting'} />
+            <Kpi icon="check" chip="warn" label="Awaiting approval" value={d?.awaitingApproval.count ?? '—'} note={d?.awaitingApproval.oldestSince ? `Oldest waiting ${since(d.awaitingApproval.oldestSince)}` : d ? 'Nothing waiting' : ''} />
             <Kpi
               icon="share"
               chip="ok"
@@ -258,6 +268,13 @@ export default function Dashboard() {
           </div>
           {dash.isLoading || runs.isLoading ? (
             <div className="space-y-3 p-5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-14" />)}</div>
+          ) : loadFailed && !todo.length ? (
+            <div role="alert" className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+              <span className="grid h-12 w-12 place-items-center rounded-full bg-bad-soft text-bad"><Icon name="alert" className="h-5 w-5" /></span>
+              <p className="mt-3 font-medium">Couldn't check what needs you</p>
+              <p className="mt-1 text-sm text-fg-2">Some of your runs or videos did not load, so this list may be incomplete.</p>
+              <button type="button" onClick={retryAll} className="mt-4 inline-flex h-8 items-center rounded-full border border-line-2 px-3 text-sm text-fg-2 hover:text-fg">Retry</button>
+            </div>
           ) : todo.length ? (
             <ul className="divide-y divide-line">
               {todo.slice(0, 7).map((t) => (

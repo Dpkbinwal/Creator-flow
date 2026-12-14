@@ -53,6 +53,19 @@ export function resolveEnabledNodes(template: TemplateKey, customNodes?: readonl
   return NODE_IDS.filter((n) => on.has(n));
 }
 
+/**
+ * docs/35 G1: what regenerating a step makes stale. Everything built on it reruns after it, so the client never reviews a
+ * video made from the old script. Voice reads the script, not the storyboard; images and clips read the storyboard.
+ * Publish never reruns on its own: a run whose publish step finished refuses these regenerations.
+ */
+export const REGEN_DOWNSTREAM: Partial<Record<NodeId, NodeId[]>> = {
+  niche: ['research', 'script', 'story', 'voice', 'image', 'video', 'edit', 'qc', 'approval'],
+  research: ['script', 'story', 'voice', 'image', 'video', 'edit', 'qc', 'approval'],
+  script: ['story', 'voice', 'image', 'video', 'edit', 'qc', 'approval'],
+  story: ['image', 'video', 'edit', 'qc', 'approval'],
+  voice: ['edit', 'qc', 'approval'],
+};
+
 export const STEP_STATUSES = ['pending', 'queued', 'running', 'waiting_gate', 'failed_retryable', 'succeeded', 'failed', 'skipped', 'disabled', 'cancelled'] as const;
 export const TASK_STATUSES = ['pending', 'queued', 'running', 'failed_retryable', 'succeeded', 'failed', 'cancelled'] as const;
 export const RUN_STATUSES = ['running', 'paused', 'waiting', 'completed', 'failed', 'cancelled'] as const;
@@ -109,8 +122,11 @@ export const StepCommandBody = z
     guidance: z.string().max(1000).optional(),
     /** docs/27 phase E: regenerating images also remakes those scenes' clips (so the new look reaches the video). */
     withClips: z.boolean().optional(),
+    /** docs/35 G2: regenerate several scenes at once (Regenerate N changed scenes). Not with sceneNo. */
+    sceneNos: z.array(z.number().int().min(1).max(99)).min(1).max(99).optional(),
   })
-  .strict();
+  .strict()
+  .refine((b) => !(b.sceneNo && b.sceneNos), { message: 'Give sceneNo or sceneNos, not both.', path: ['sceneNos'] });
 export const NicheGateBody = z.object({ nicheIndex: z.number().int().min(0).max(9) }).strict();
 export const ApprovalGateBody = z.object({ decision: z.literal('approved') }).strict();
 
