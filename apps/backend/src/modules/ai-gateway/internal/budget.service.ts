@@ -127,7 +127,8 @@ export class BudgetService {
         const what = b.scope === 'workspace' ? 'Monthly AI budget' : "A client's monthly AI budget";
         const message = `${what} is at ${level}%: $${num(b.spent).toFixed(2)} of $${num(b.cap).toFixed(2)}.${level === 100 ? ' Paid AI calls now wait until the budget is raised.' : ''}`;
         await tx.alert.createMany({ data: [{ workspaceId: b.workspace_id, kind: `budget.${level}`, message, payload: { budgetId: b.id, scope: b.scope, scopeId: b.scope_id, level }, dedupeKey: `budget:${b.id}:${level}` }], skipDuplicates: true });
-        emit({ type: 'alert', payload: { workspaceId: b.workspace_id, kind: `budget.${level}`, message, at: new Date().toISOString() } });
+        // The bell and toasts listen for alert.raised (docs/35 G20), same shape as AlertsService.raise.
+        emit({ type: 'alert.raised', payload: { alertId: `budget:${b.id}:${level}`, kind: level === 100 ? 'budget_100' : 'budget_80', severity: level === 100 ? 'high' : 'medium', title: level === 100 ? 'Budget reached' : 'Budget 80%', at: new Date().toISOString() } });
       }
     }
   }

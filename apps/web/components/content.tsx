@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { Dialog } from './dialog';
 import type { Run } from '../lib/api';
 import {
-  BUSY_STEP, fmtClock, regenerateState, rerunsAfter, useContentStatus, useProjectRuns, useRegenerate, type ContentNode, type ContentState, type NodeStatus,
+  BUSY_STEP, fmtClock, regenerateState, regenUsage, rerunsAfter, useContentStatus, useProjectRuns, useRegenerate, type ContentNode, type ContentState, type NodeStatus,
 } from '../lib/content';
 import { usePosts } from '../lib/publishing';
 import { useScope } from '../lib/video-scope';
@@ -194,6 +194,7 @@ export function RegenerateButton({ projectId, node, run, label = 'Regenerate', w
   const regen = useRegenerate(projectId, run, node);
   const state = regenerateState(run, node);
   const after = rerunsAfter(run, node);
+  const usage = regenUsage(run, node);
   const running = !!run?.steps.find((s) => s.node === node && BUSY_STEP.includes(s.status));
   const close = () => { setOpen(false); regen.reset(); };
   return (
@@ -224,6 +225,7 @@ export function RegenerateButton({ projectId, node, run, label = 'Regenerate', w
         ) : (
           <div className="space-y-3">
             <p className="text-base text-fg-2">Makes a new version of {what} in the run it came from. The current version is kept.</p>
+            {usage && <p data-testid="regen-usage" className="text-sm text-fg-3">{usage}.</p>}
             {after.labels.length > 0 && (
               <Note tone="neutral" icon="info">
                 <span data-testid="regen-reruns">Then these steps run again, so the video matches: {after.labels.join(', ')}.{after.approval ? ' Any open client review is closed; the client reviews the new version.' : ''}</span>

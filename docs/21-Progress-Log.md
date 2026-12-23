@@ -170,6 +170,21 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-23 — Flow gaps batch 2 (docs/35) ✅
+- Batch 2 (G9, G10, G15, G16, G19, G20, G23, G37, G39–G43) fixed:
+  - G9: client comments, "asked for changes" and "approved" reach the team's bell (`review_comment`, `approval_changes_requested` (medium, emailed by default), `approval_approved`). Only client decisions notify; each notice clears when it is handled.
+  - G10: alert scan rules for posts waiting on "publish now or reschedule" (`publish_needs_decision`, high) and a one-off "Post is live" notice with the link (`post_published`). Notices clear by themselves after 3 days.
+  - G15: "Client approval due" fires a day before the due date and again when overdue; clears on a decision or when the review closes.
+  - G16: `/calendar?post=<id>` opens that post on its day.
+  - G19: Send for review prefills the client's contact email and says the link is emailed.
+  - G20 (partly): budget and gateway alerts emit `alert.raised`. `accounts.service.ts` still emits the old event: another session is editing those lines.
+  - G23: workspace setting "Regenerations per step" (migration **0070**, default 10, 0 = no limit; applied to the dev DB with `prisma db execute`). `LIMIT_REACHED` 409 and "N of M regenerations used in this run" in the Regenerate dialog and the step inspector. Reruns caused by an earlier step do not count.
+  - G37: Settings → Connected apps for every member. G39: idea Undo, New / Used / Dismissed filter with Restore, 30 ideas. G40: planned videos sit on their client's day in the calendar. G41: editors are told to ask an admin about AI providers. G42: `ai.changed` refreshes the AI page and run gates live. G43: source fetch errors read as plain sentences.
+- Alert scan: a direct `scan()` during the periodic one now waits and scans again (it used to return at once; the alerts test missed its alerts with the longer rule set).
+- Tests: new `test/flow-gaps-batch2.spec.ts` (7 pass); batch 1 (8) and the affected suites pass (phase4–6, phase9, g5-approval-pages, multi-video p1/p4/p6, stage4-policy, stage4-oauth, stage5-intel, withdraw-review). Backend and web typecheck clean.
+- Plan: `docs/36-AI-Video-Agent-Plan.md`, prompt-to-video agent on top of the pipeline and the docs/34 styles engine (Phases 0–4, ~8–12 weeks to Phase 3).
+- Note: the render tests timed out while about 40 `nodemon -L` processes from another project kept the CPU at 100%; with those stopped the batch 2 spec ran in 41 s.
+
 ### 2026-12-14 — Flow gaps plan (docs/35) + batch 1 ✅
 - Gap analysis of the whole flow: 43 gaps, each checked against the code by a separate verifier (29 confirmed as reported, 14 real with a detail corrected, none disproved). Written up in `docs/35-Flow-Gaps-Plan.md` with a fix and effort per gap and four batches.
 - Batch 1 (G1–G8) fixed:

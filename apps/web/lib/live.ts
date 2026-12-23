@@ -21,9 +21,10 @@ function getSocket() {
  * `post.updated` { postId, status } and `account.updated` { accountId, status } do too (Phase 7 publishing), and
  * `analytics.updated` { day, posts } after each metrics pull (Phase 8 analytics), and `alert.raised`
  * { alertId, kind, severity, title } when an operational alert opens or repeats (Phase 9 ops), and `billing.updated`
- * after any subscription, plan, card or invoice change (Phase 9 billing).
+ * after any subscription, plan, card or invoice change (Phase 9 billing), and `ai.changed` after an admin changes AI
+ * keys, routes, presets or budgets (docs/35 G42).
  */
-export const LIVE_EVENTS = ['run.status', 'step.status', 'task.status', 'step.event', 'approval.updated', 'post.updated', 'account.updated', 'analytics.updated', 'alert.raised', 'billing.updated'] as const;
+export const LIVE_EVENTS = ['run.status', 'step.status', 'task.status', 'step.event', 'approval.updated', 'post.updated', 'account.updated', 'analytics.updated', 'alert.raised', 'billing.updated', 'ai.changed'] as const;
 export type LiveEvent = (typeof LIVE_EVENTS)[number];
 
 /**
@@ -85,3 +86,9 @@ export function useLiveEvent<T>(event: LiveEvent, handler: (payload: T) => void,
     return () => { s.off(event, fn); };
   }, [event, enabled]);
 }
+
+/**
+ * docs/35 G42: AI models (keys, routes, presets, budgets) changed in this workspace: refetch them, so a page that is
+ * open (the AI page, a run waiting for a provider or a budget) shows the fix at once instead of on the next focus.
+ */
+export const useAiLive = () => useLive('workspace', [['ai-providers'], ['ai-routes'], ['budgets'], ['usage']], ['ai.changed']);

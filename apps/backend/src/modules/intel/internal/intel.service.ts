@@ -14,6 +14,7 @@ import { safeGet, type SafeGetResult } from '../../../platform/ssrf';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
 import { LearningService } from '../../learning/public';
+import { plainFetchError } from './fetch-errors';
 import { chunk, contentHash, htmlToText, isFeed, jaccard, keywords, NEAR_DUPLICATE_BITS, normalise, parseFeed, robotsAllows, simhash, type FeedItem, channelIdFromPage, isYoutubeChannelPage, youtubeChannelId, youtubeFeedUrl } from './extract';
 
 const DAY = 86_400_000;
@@ -94,7 +95,8 @@ export class IntelService implements OnApplicationBootstrap {
       if (!(await this.allowedByRobots(url))) throw new Error('The site\'s robots.txt does not allow fetching this address.');
       first = await this.get(url, FEED_MAX_BYTES);
     } catch (e) {
-      throw Errors.validation([{ path: ['url'], message: (e as Error).message }]);
+      logger.info({ url: input.url, err: (e as Error).message }, 'intel source add failed');
+      throw Errors.validation([{ path: ['url'], message: plainFetchError(e) }]);
     }
     if (first.status >= 400) throw Errors.validation([{ path: ['url'], message: `The site answered ${first.status}.` }]);
     const body = first.body.toString('utf8');
@@ -274,7 +276,7 @@ export class IntelService implements OnApplicationBootstrap {
       const backoffMin = Math.min(24 * 60, src.fetchEveryMin * 2 ** Math.min(fails - 1, 6));
       await this.prisma.intelSource.update({
         where: { id: src.id },
-        data: { failCount: fails, lastError: clip((e as Error).message, 300), status: fails >= FAILS_BEFORE_ERROR ? 'error' : src.status, leaseUntil: null, lastFetchedAt: now, nextFetchAt: new Date(now.getTime() + backoffMin * 60_000) },
+        data: { failCount: fails, lastError: clip(plainFetchError(e), 300), status: fails >= FAILS_BEFORE_ERROR ? 'error' : src.status, leaseUntil: null, lastFetchedAt: now, nextFetchAt: new Date(now.getTime() + backoffMin * 60_000) },
       });
       logger.info({ sourceId: src.id, err: (e as Error).message, fails }, 'intel source fetch failed');
       return 0;

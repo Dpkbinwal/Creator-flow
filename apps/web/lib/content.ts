@@ -153,8 +153,18 @@ export function regenerateState(run: Run | undefined, node: ContentNode | 'image
   if (run.status === 'paused') return { ok: false, reason: 'The run is paused. Resume it in the Automation Studio first.' };
   const busy = run.steps.find((x) => BUSY_STEP.includes(x.status));
   if (busy) return { ok: false, reason: busy.node === node ? `${s.label} is running now.` : `${busy.label} is running. Try again when it finishes.` };
+  const limit = run.regenLimit ?? 0;
+  if (limit && (s.regenerations ?? 0) >= limit) return { ok: false, reason: `${s.label} was regenerated ${s.regenerations} times in this run, the workspace limit. An admin can raise it in Settings, or start a new run.` };
   if (s.status === 'succeeded' || (s.status === 'waiting_gate' && node === 'niche')) return { ok: true };
   return { ok: false, reason: `${s.label} is not finished in this run (${s.status.replace('_', ' ')}).` };
+}
+
+/** docs/35 G23: "2 of 10 regenerations used in this run" (null when the workspace sets no limit). */
+export function regenUsage(run: Run | undefined, node: string): string | null {
+  const limit = run?.regenLimit ?? 0;
+  if (!run || !limit) return null;
+  const used = run.steps.find((s) => s.node === node)?.regenerations ?? 0;
+  return `${used} of ${limit} regeneration${limit === 1 ? '' : 's'} used in this run`;
 }
 
 /** docs/35 G1: the run's later steps that regenerating `node` reruns (labels), and whether the client's review is reopened. */

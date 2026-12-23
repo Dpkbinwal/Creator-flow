@@ -361,7 +361,8 @@ export class AiGatewayService {
   private async alert(ws: string, kind: string, message: string, dedupeKey: string, payload: Record<string, unknown>) {
     try {
       const r = await this.prisma.alert.createMany({ data: [{ workspaceId: ws, kind, message, dedupeKey, payload: payload as object }], skipDuplicates: true });
-      if (r.count) this.realtime.workspace(ws, { type: 'alert', payload: { kind, message, at: new Date().toISOString() } });
+      // The bell and toasts listen for alert.raised (docs/35 G20), same shape as AlertsService.raise.
+      if (r.count) this.realtime.workspace(ws, { type: 'alert.raised', payload: { alertId: dedupeKey, kind: kind === 'ai.circuit_open' ? 'provider_circuit_open' : 'run_failed', severity: 'medium', title: kind === 'ai.circuit_open' ? 'Provider circuit open' : 'Waiting for an AI provider', at: new Date().toISOString() } });
     } catch (e) {
       logger.warn({ err: (e as Error).message }, 'alert write failed');
     }

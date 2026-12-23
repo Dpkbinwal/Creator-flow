@@ -69,7 +69,7 @@ export interface Me {
   /** Non-production with simulated email only: the link the email would carry. */
   devLink?: string;
 }
-export interface Workspace { id: string; name: string; timezone: string; defaultVideoMode: VideoMode; defaultRunMode: 'all_local' | 'hybrid' | 'all_cloud'; publishGraceMin: number; version: number }
+export interface Workspace { id: string; name: string; timezone: string; defaultVideoMode: VideoMode; defaultRunMode: 'all_local' | 'hybrid' | 'all_cloud'; publishGraceMin: number; maxRegenerations: number; version: number }
 export interface Client { id: string; name: string; contactEmail: string | null; language: string; timezone: string; defaultPlatforms: Platform[]; archivedAt: string | null; /** FR-NIC-02: runs skip Niche Discovery while set. */ lockedNiche?: { title: string; audience: string } | null; version: number; createdAt: string; _count?: { projects: number } }
 export interface BrandKit { id: string; clientId: string; colors: Record<string, string>; fonts: Record<string, string>; tone: string | null; bannedWords: string[]; defaultVoice: string | null; musicStyle: string | null; /** docs/26 */ captionStyle: CaptionStyle | null; /** FR-WS-02 */ logoAssetId: string | null; /** FR-REN-01 */ introOutro: boolean; version: number }
 // G5, NFR-PRV-04: client offboarding (export, then delete). The view lives in @cf/shared (api.ts).
@@ -95,13 +95,15 @@ export interface RunTask { id: string; sceneNo: number; status: StepStatus; atte
 export interface RunStep {
   id: string; node: string; label: string; position: number; status: StepStatus; attempt: number; fanOut: boolean;
   gateReason: string | null; errorClass: string | null; errorMessage: string | null; selection: Record<string, unknown> | null;
-  output: Record<string, any> | null; outputVersions: number; costUsd: number; startedAt: string | null; finishedAt: string | null; tasks: RunTask[];
+  output: Record<string, any> | null; outputVersions: number; costUsd: number; /** docs/35 G23: regenerations a person asked for in this run. */ regenerations?: number; startedAt: string | null; finishedAt: string | null; tasks: RunTask[];
 }
 export interface Run {
   id: string; projectId: string; projectTitle?: string; templateKey: string; status: RunStatus; gateReason: string | null;
   /** docs/23: the video this run makes (#seq, display title). */
   videoId?: string; videoTitle?: string; videoSeq?: number | null;
   costActual: number; startedAt: string; finishedAt: string | null; options: { simulate?: unknown }; steps: RunStep[];
+  /** docs/35 G23: regenerations allowed per step in this workspace (0 = no limit). */
+  regenLimit?: number;
 }
 export interface RunSummary {
   id: string; projectId: string; projectTitle?: string; status: RunStatus; gateReason: string | null; templateKey: string;

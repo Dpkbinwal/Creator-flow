@@ -11,11 +11,13 @@ import { PresetSwitch, RouteCard } from '../../../components/ai-routing';
 import { Icon, type IconName } from '../../../components/icons';
 import { Button, Card, Empty, ErrorBanner, PageHeader, Spinner } from '../../../components/ui';
 import { api, type AiProviderView, type AiRoutesView, type BudgetsView, type Capability, type Mode, type Preset, atLeast } from '../../../lib/api';
+import { useAiLive } from '../../../lib/live';
 import { useMe } from '../../../lib/session';
 
 const ROUTES_KEY = ['ai-routes'];
 
 export default function AiModelsPage() {
+  useAiLive();
   const { data: me } = useMe();
   const isAdmin = atLeast(me?.role, 'admin');
   const qc = useQueryClient();

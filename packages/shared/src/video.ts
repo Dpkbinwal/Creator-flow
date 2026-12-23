@@ -227,6 +227,8 @@ export const WorkspaceVideosQuery = z
 export interface VideoBrief {
   id: string; projectId: string; projectTitle: string; clientId: string; clientName: string; seq: number; title: string;
   status: VideoStatus; statusReason: string | null; slotAt: string | null; platforms: (typeof SOCIAL_PLATFORMS)[number][]; origin: VideoOrigin;
+  /** docs/35 G40: the calendar places the slot on its client's day, like posts. */
+  clientTimezone: string;
 }
 
 /** Dashboard "Needs you" for multi-video projects. */

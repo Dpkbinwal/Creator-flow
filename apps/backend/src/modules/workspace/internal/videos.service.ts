@@ -84,13 +84,14 @@ export class VideosService {
   /** Briefs (project, client, title, slot) for a set of videos, for the calendar and the dashboard. */
   private async briefs(workspaceId: string, rows: Video[]): Promise<VideoBrief[]> {
     if (!rows.length) return [];
-    const projects = await this.prisma.tenant(workspaceId).project.findMany({ where: { id: { in: [...new Set(rows.map((v) => v.projectId))] } }, include: { client: { select: { name: true } } } });
+    const projects = await this.prisma.tenant(workspaceId).project.findMany({ where: { id: { in: [...new Set(rows.map((v) => v.projectId))] } }, include: { client: { select: { name: true, timezone: true } } } });
     return rows.map((v) => {
       const p = projects.find((x) => x.id === v.projectId)!;
       const s = settingsOf(p, v);
       return {
         id: v.id, projectId: v.projectId, projectTitle: p.title, clientId: v.clientId, clientName: p.client.name, seq: v.seq, title: videoTitle(p, v),
         status: v.status as VideoStatus, statusReason: v.statusReason, slotAt: s.publishAt?.toISOString() ?? null, platforms: s.platforms, origin: v.origin as VideoBrief['origin'],
+        clientTimezone: p.client.timezone,
       };
     });
   }

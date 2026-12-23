@@ -1,6 +1,6 @@
 # 35 — Product Flow Gaps: what a real user hits, and how we close it (Plan)
 
-Status: **Batch 1 done** (2026-12-14). Batch 2 next.
+Status: **Batches 1 and 2 done** (2026-12-14, 2026-12-15). Batch 3 next.
 
 | Field | Value |
 |---|---|
@@ -136,4 +136,18 @@ Rules for every batch: a test per fix (backend spec, or a web check where the ga
 | G6 | ✅ Done | The dashboard shows a load error with Retry instead of "All clear" when its data fails. |
 | G7 | ✅ Done | Alert kinds `video_late`, `video_skipped`, `schedule_paused` (bell, email/Telegram per alert settings, mutable). Late resolves when someone decides; paused resolves when the schedule is turned on again. A person's own skip raises nothing. |
 | G8 | ✅ Done | The server ignores `simulate` unless AI simulation is on; Start run shows the rehearsal switches and the simulation note only then. (No automated test: tests always run simulated.) |
-| Tests | ✅ | New `test/flow-gaps-batch1.spec.ts` (8 tests). Affected suites pass: phase4–7, phase9, multi-video p1/p4/p6, stage4-policy, connect-link, withdraw-review (105 tests). |
+| G9 | ✅ Done | Client comments, "asked for changes" and "approved" reach the bell (new kinds `review_comment`, `approval_changes_requested` (medium, so emailed by default), `approval_approved`). Only client decisions notify; a decision made in the app does not. Comments make one notice per review that counts them. Each clears when handled: comments and "due" on a decision, a change request when the team sends a version again or the review closes. |
+| G10 | ✅ Done | Alert scan rules: `publish_needs_decision` (high) while a post waits for "publish now or reschedule", resolved when it moves on; `post_published` (info) once per post with the live link (`once` raises never reopen). Done in the alert scan, so the publisher is unchanged. |
+| G15 | ✅ Done | `ApprovalService.dueAlerts()` (with the hourly reminder job) raises "Client approval due" a day before, and "overdue" after, with or without a client email; it clears on a decision or when the review closes. The optional per-workspace default due date is not done. |
+| G16 | ✅ Done | `/calendar?post=<id>` loads the post, jumps to its day in its client's timezone and opens it; a missing post says so. |
+| G19 | ✅ Done | Send for review prefills the client's contact email; the hint says the link is emailed (and empty means copy it yourself); the result says when it was emailed. |
+| G20 | ◐ Partly | Budget and gateway alerts now emit `alert.raised` (the event the bell and toasts listen for). `accounts.service.ts` still emits the old `alert` event: another session is editing those lines; its "needs reconnect" alert still arrives from the alert scan. |
+| G23 | ✅ Done | Workspace setting `maxRegenerations` (migration 0070, default 10, 0 = no limit, Settings → Workspace). Counts the regenerations a person asked for per step and run (run commands, plus storyboard scene regenerations); steps that rerun because an earlier step changed do not count. `LIMIT_REACHED` 409; "2 of 10 regenerations used in this run" in the Regenerate dialog and the step inspector, and the button stops at the limit. |
+| G37 | ✅ Done | Settings → Connected apps for every member (their own apps; admins see the workspace's). API keys and webhooks stay admin-only. |
+| G39 | ✅ Done | Dismiss shows "Idea dismissed · Undo"; New / Used / Dismissed filter with Restore; up to 30 ideas. |
+| G40 | ✅ Done | `VideoBrief.clientTimezone`; the calendar places planned videos on their client's day, as posts already were. |
+| G41 | ✅ Done | The "no AI provider" gate and the inspector note tell editors to ask an admin, and hide "Open AI models" from them. |
+| G42 | ✅ Done | `ai.changed` is a live event; the AI page and the run page refetch providers, routes, budgets and usage when it arrives. |
+| G43 | ✅ Done | `intel/internal/fetch-errors.ts` maps refused connections, resets, certificate, parser and decompression errors to plain sentences (on add and on each fetch); our own messages pass through; the raw error stays in the log. |
+| Alert scan | ✅ | A direct `AlertsService.scan()` call made while the periodic scan runs now waits for it and scans again (before, it returned at once; the longer batch 2 rule set made the alerts test miss its alerts). |
+| Tests | ✅ | New `test/flow-gaps-batch2.spec.ts` (7 pass). Batch 2 affected suites pass: batch 1, phase4–6, phase9, g5-approval-pages, multi-video p1/p4/p6, stage4-policy, stage4-oauth, stage5-intel, withdraw-review. Batch 1: new `test/flow-gaps-batch1.spec.ts` (8 tests). Affected suites pass: phase4–7, phase9, multi-video p1/p4/p6, stage4-policy, connect-link, withdraw-review (105 tests). |

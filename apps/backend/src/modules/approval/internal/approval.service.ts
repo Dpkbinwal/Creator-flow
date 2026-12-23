@@ -17,6 +17,7 @@ import { AuditService } from '../../audit/public';
 import { type AuthContext, Policy } from '../../auth/public';
 import { MediaService } from '../../media/public';
 import { MessagesService } from '../../notifications/public';
+import { AlertsService } from '../../ops/public';
 
 type Tx = Prisma.TransactionClient;
 type ApprovalFull = Approval & { links: ReviewLink[]; comments: ReviewComment[] };
@@ -48,6 +49,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     private readonly media: MediaService,
     private readonly audit: AuditService,
     private readonly messages: MessagesService,
+    private readonly alerts: AlertsService,
   ) {}
 
   private reminderTimer?: NodeJS.Timeout;
@@ -87,7 +89,68 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
       await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'system', action: 'approval.reminder', targetType: 'approval', targetId: a.id, after: { linkId: link.id, overdue: !!a.dueAt && a.dueAt < new Date() } });
       sent++;
     }
+    await this.dueAlerts();
     return { sent };
+  }
+
+  /**
+   * docs/35 G15: the team hears when a client review is due within a day or overdue (with or without a client
+   * email), and the alert clears once the client decides or the review is closed.
+   */
+  async dueAlerts() {
+    const soon = new Date(Date.now() + 24 * 3600_000);
+    const due = await this.prisma.approval.findMany({ where: { status: 'pending', dueAt: { not: null, lte: soon } }, take: 200 });
+    for (const a of due) {
+      const overdue = a.dueAt! <= new Date();
+      const what = await this.what(a);
+      await this.alerts.raise({
+        workspaceId: a.workspaceId, kind: 'approval_due', title: overdue ? 'Client approval overdue' : 'Client approval due',
+        message: `${what.label} ${overdue ? 'was due' : 'is due'} ${a.dueAt!.toUTCString().slice(0, 22)} UTC and the client has not decided yet.${a.clientEmail ? ' A reminder was emailed.' : ' Nudge the client or send the link again.'}`,
+        dedupeKey: `approval_due:${a.id}`, link: what.link, severity: overdue ? 'medium' : undefined,
+      });
+    }
+    const open = await this.prisma.alert.findMany({ where: { kind: 'approval_due', resolvedAt: null }, select: { dedupeKey: true } });
+    const still = new Set(due.map((a) => a.id));
+    for (const k of open) if (!still.has(k.dedupeKey.split(':')[1]!)) await this.alerts.resolveKey(k.dedupeKey);
+    // A newer render voids the old review inside the render transaction: its change request and comments are done with.
+    const asks = await this.prisma.alert.findMany({ where: { kind: { in: ['approval_changes_requested', 'review_comment'] }, resolvedAt: null }, select: { dedupeKey: true } });
+    const ids = [...new Set(asks.map((k) => k.dedupeKey.split(':')[1]!))];
+    const live = new Set((await this.prisma.approval.findMany({ where: { id: { in: ids }, status: { in: ['pending', 'changes_requested'] } }, select: { id: true } })).map((x) => x.id));
+    for (const k of asks) if (!live.has(k.dedupeKey.split(':')[1]!)) await this.alerts.resolveKey(k.dedupeKey);
+  }
+
+  /** "Project — Video 2" and the link to the video's review, for team notices. */
+  private async what(a: { projectId: string; videoId: string }) {
+    const p = await this.prisma.project.findUnique({ where: { id: a.projectId }, select: { title: true } });
+    const v = await this.prisma.video.findUnique({ where: { id: a.videoId }, select: { title: true, seq: true } });
+    const label = p ? `"${v ? videoTitle(p, v) : p.title}"` : 'A video';
+    return { label, link: `/projects/${a.projectId}/videos/${a.videoId}/video` };
+  }
+
+  /**
+   * docs/35 G9 (FR-APR-04, FR-NOT-01): a client's decision reaches the team through the bell (and email when the
+   * workspace's alert settings say so), not only screens that happen to be open. Decisions made in the app are
+   * already known to the person who made them, so only client decisions notify.
+   */
+  private async teamNotice(e: ApprovalDecisionEvent) {
+    const a = await this.prisma.approval.findUnique({ where: { id: e.approvalId }, select: { projectId: true, videoId: true, workspaceId: true, mediaVersion: { select: { version: true } } } });
+    if (!a) return;
+    if (e.kind === 'reopened') { await this.alerts.resolveKey(`approval_changes:${e.approvalId}`); return; }
+    await this.alerts.resolveKey(`review_comment:${e.approvalId}`);
+    await this.alerts.resolveKey(`approval_due:${e.approvalId}`);
+    if (e.via === 'team' || e.via === 'auto') return;
+    const what = await this.what(a);
+    const note = e.comment ? `: "${e.comment.length > 200 ? `${e.comment.slice(0, 199)}…` : e.comment}"` : '.';
+    if (e.kind === 'approved') {
+      await this.alerts.raise({ workspaceId: a.workspaceId, kind: 'approval_approved', title: 'Client approved', message: `${e.by} approved ${what.label} v${a.mediaVersion.version}${note}`, dedupeKey: `approval_approved:${e.approvalId}`, link: what.link, once: true });
+    } else {
+      await this.alerts.raise({ workspaceId: a.workspaceId, kind: 'approval_changes_requested', title: 'Client asked for changes', message: `${e.by} asked for changes to ${what.label} v${a.mediaVersion.version}${note}`, dedupeKey: `approval_changes:${e.approvalId}`, link: what.link });
+    }
+  }
+
+  /** Closed reviews (withdrawn, or replaced by a newer render) no longer need anyone. */
+  async clearNotices(approvalIds: string[]) {
+    for (const id of approvalIds) for (const k of ['approval_changes', 'review_comment', 'approval_due']) await this.alerts.resolveKey(`${k}:${id}`);
   }
 
   onDecision(h: ApprovalDecisionHandler) { this.handlers.push(h); }
@@ -101,6 +164,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   private async notify(e: ApprovalDecisionEvent) {
     await this.touch(e.approvalId);
     this.realtime.workspace(e.workspaceId, { type: 'approval.updated', payload: { approvalId: e.approvalId, versionId: e.mediaVersionId, status: e.kind === 'reopened' ? 'pending' : e.kind, at: new Date().toISOString() } });
+    try { await this.teamNotice(e); } catch (err) { logger.warn({ err: (err as Error).message, approvalId: e.approvalId }, 'approval notice failed'); }
     for (const h of this.handlers) {
       try { await h(e); } catch (err) { logger.error({ err: (err as Error).message, approvalId: e.approvalId }, 'approval decision handler failed'); }
     }
@@ -326,6 +390,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   announceWithdrawn(closed: { id: string; workspaceId: string; mediaVersionId: string }[]) {
     const at = new Date().toISOString();
     for (const c of closed) this.realtime.workspace(c.workspaceId, { type: 'approval.updated', payload: { approvalId: c.id, versionId: c.mediaVersionId, status: 'void', at } });
+    void this.clearNotices(closed.map((c) => c.id)).catch(() => {});
   }
 
   /** A void approval was either replaced by a newer render, or withdrawn by the team. Say which. */
@@ -437,6 +502,13 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     };
   }
 
+  /** docs/35 G9: one notice per review that counts the client's open comments (repeats update it, never pile up). */
+  private async commentNotice(r: Approval, by: string) {
+    const n = await this.prisma.reviewComment.count({ where: { approvalId: r.id, authorKind: 'client', resolvedAt: null, isDecision: false } });
+    const what = await this.what(r);
+    await this.alerts.raise({ workspaceId: r.workspaceId, kind: 'review_comment', title: 'New client comments', message: `${by} commented on ${what.label} (${n} open comment${n === 1 ? '' : 's'}).`, dedupeKey: `review_comment:${r.id}`, link: what.link });
+  }
+
   async clientComment(header: string | undefined, body: ReviewCommentBody, ip: string | null) {
     const link = await this.resolveToken(header, ip);
     const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: link.approvalId }, include: { comments: { select: { id: true } } } });
@@ -445,6 +517,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const c = await this.prisma.reviewComment.create({ data: { workspaceId: r.workspaceId, approvalId: r.id, atMs: body.atMs, authorKind: 'client', authorName: body.authorName, body: body.body, parentId: body.parentId ?? null } });
     await this.audit.record({ workspaceId: r.workspaceId, actorKind: 'client', action: 'review.comment', targetType: 'approval', targetId: r.id, after: { commentId: c.id, atMs: body.atMs, by: body.authorName, linkId: link.id }, ip });
     this.changed(r.workspaceId, r);
+    await this.commentNotice(r, body.authorName).catch((err) => logger.warn({ err: (err as Error).message, approvalId: r.id }, 'comment notice failed'));
     return this.commentView(c);
   }
 

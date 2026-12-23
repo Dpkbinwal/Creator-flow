@@ -89,7 +89,8 @@ function Calendar() {
     const m = new Map<string, VideoBrief[]>();
     for (const v of planned.data ?? []) {
       if (!v.slotAt || !['planned', 'producing', 'in_review', 'late', 'approved'].includes(v.status)) continue;
-      const k = dayKey(v.slotAt, tz);
+      // docs/35 G40: on its client's day (as posts are), not the viewer's.
+      const k = dayKey(v.slotAt, v.clientTimezone ?? tz);
       m.set(k, [...(m.get(k) ?? []), v]);
     }
     return m;
@@ -111,6 +112,25 @@ function Calendar() {
   const attention = items.filter((p) => ATTENTION.includes(p.status));
 
   useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(null), 6000); return () => clearTimeout(t); }, [note]);
+  // docs/35 G16: alerts link to /calendar?post=<id>: jump to that post's day (in its client's timezone) and open it.
+  const linked = params.get('post');
+  const deepPost = useQuery({
+    queryKey: ['post', linked],
+    enabled: !!linked && UUID.test(linked),
+    retry: false,
+    queryFn: async () => (await api<PostView>(`/posts/${linked}`)).data,
+  });
+  const [deepDone, setDeepDone] = useState<string | null>(null);
+  useEffect(() => {
+    const p = deepPost.data;
+    if (!p || deepDone === p.id) return;
+    setDeepDone(p.id);
+    const day = dayKey(postWhen(p), p.clientTimezone);
+    setCursor(day);
+    setSelected(day);
+    setOpen(p);
+  }, [deepPost.data, deepDone]);
+  useEffect(() => { if (deepPost.error) setNote({ tone: 'warn', text: 'That post could not be found. It may have been cancelled or deleted.' }); }, [deepPost.error]);
   // Keep the open dialog's post fresh when the list refetches (live updates).
   useEffect(() => { if (open) { const fresh = posts.data?.find((p) => p.id === open.id); if (fresh && fresh !== open) setOpen(fresh); } }, [posts.data, open]);
 

@@ -21,9 +21,9 @@ import { OutputPreview, RunStatusBadge, SceneChips, STATUS_LABEL } from '../../.
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Skeleton } from '../../../../components/ui';
 import { OverrideNote, QcChecks, QcOverrideForm } from '../../../../components/video';
 import { api, getOrNull, type BudgetsView, type NichesView, type Page, type Run, type RunEvent, type RunStatus, type RunStep, type StepStatus, type Template, atLeast } from '../../../../lib/api';
-import { ck, rerunsAfter, useRunVideo } from '../../../../lib/content';
+import { ck, regenUsage, rerunsAfter, useRunVideo } from '../../../../lib/content';
 import { videoRoot } from '../../../../lib/video-scope';
-import { useLive } from '../../../../lib/live';
+import { useAiLive, useLive } from '../../../../lib/live';
 import { useMe } from '../../../../lib/session';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
@@ -60,6 +60,7 @@ function useNow(on: boolean) {
 export default function AutomationStudio() {
   const { id } = useParams<{ id: string }>();
   const { data: me } = useMe();
+  useAiLive(); // docs/35 G42: a provider or budget gate updates as soon as an admin fixes AI models
   const qc = useQueryClient();
   const run = useQuery({ queryKey: ['run', id], queryFn: async () => (await api<Run>(`/runs/${id}`)).data, refetchInterval: (q) => (q.state.data && ['running', 'waiting'].includes(q.state.data.status) ? 15_000 : false) });
   const events = useQuery({ queryKey: ['run-events', id], queryFn: async () => (await api<Page<RunEvent>>(`/runs/${id}/events?limit=200`)).data });
@@ -406,12 +407,16 @@ function Inspector({ step, index, steps, run, events, cost, busy, follow, scroll
   const approvalLocked = step.node === 'approval' && publishOn;
   const okScenes = step.tasks.filter((t) => t.status === 'succeeded').length;
   const aiGate = step.status === 'waiting_gate' && (step.gateReason === 'no_provider' || step.gateReason === 'budget_reached');
+  const isAdmin = atLeast(useMe().data?.role, 'admin');
   const qcGate = step.status === 'waiting_gate' && step.gateReason === 'qc_review';
   const studio = contentPage(step.node);
   // Image, video, render and QC all open the Video Studio, on the matching tab.
   const studioHash = step.node === 'qc' ? '#qc' : step.node === 'edit' ? '#edit' : step.node === 'image' || step.node === 'video' ? '#scenes' : '';
   const prev = steps[index - 1];
   const next = steps[index + 1];
+  // docs/35 G23 (FR-BUD-04): "2 of 10 regenerations used in this run"; the button stops at the limit.
+  const usage = regenUsage(run, step.node);
+  const regenFull = !!run.regenLimit && (step.regenerations ?? 0) >= run.regenLimit;
 
   const tone = { failed: 'bad', succeeded: 'ok', waiting_gate: 'warn', running: 'accent', queued: 'accent', failed_retryable: 'warn' } as const;
   const band = { failed: 'from-bad/10', succeeded: 'from-ok/10', waiting_gate: 'from-warn/15', running: 'from-accent/15', queued: 'from-accent/10', failed_retryable: 'from-warn/10' } as Record<string, string>;
@@ -421,7 +426,10 @@ function Inspector({ step, index, steps, run, events, cost, busy, follow, scroll
       {aiGate && <Button disabled={busy} onClick={() => onCmd('retry')}><Icon name="play" className="h-3.5 w-3.5" />Continue</Button>}
       {qcGate && <Button disabled={busy} onClick={() => onCmd('retry')}><Icon name="retry" className="h-3.5 w-3.5" />Re-run checks</Button>}
       {(step.status === 'succeeded' || (step.status === 'waiting_gate' && !aiGate && !qcGate)) && step.node !== 'approval' && step.node !== 'start' && run.status !== 'failed' && (
-        <Button variant="secondary" disabled={busy} onClick={() => onCmd('regenerate')}><Icon name="spark" className="h-3.5 w-3.5" />Regenerate</Button>
+        <>
+          <Button variant="secondary" disabled={busy || regenFull} title={regenFull ? 'The workspace limit for regenerating this step in this run is reached.' : undefined} onClick={() => onCmd('regenerate')}><Icon name="spark" className="h-3.5 w-3.5" />Regenerate</Button>
+          {usage && <span data-testid="step-regen-usage" className={cx('self-center text-xs', regenFull ? 'text-warn' : 'text-fg-3')}>{usage}</span>}
+        </>
       )}
       {['pending', 'failed', 'waiting_gate'].includes(step.status) && step.node !== 'start' && (
         <Button variant="ghost" disabled={busy || approvalLocked} title={approvalLocked ? 'Publishing needs approval, so this step cannot be skipped.' : undefined} onClick={() => onCmd('skip')}>
@@ -471,7 +479,9 @@ function Inspector({ step, index, steps, run, events, cost, busy, follow, scroll
               <span>
                 <span className="font-medium text-fg">{step.gateReason === 'no_provider' ? 'No AI provider available.' : 'Budget reached.'}</span>{' '}
                 {step.errorMessage ?? (step.gateReason === 'no_provider' ? 'No allowed provider is healthy with quota left.' : 'A paid call would go over a cap.')}{' '}
-                <Link href={step.gateReason === 'no_provider' ? '/ai#routing' : '/ai#budget'} className="text-fg underline underline-offset-2">{step.gateReason === 'no_provider' ? 'Open AI models' : 'See budget'}</Link>
+                {isAdmin
+                  ? <Link href={step.gateReason === 'no_provider' ? '/ai#routing' : '/ai#budget'} className="text-fg underline underline-offset-2">{step.gateReason === 'no_provider' ? 'Open AI models' : 'See budget'}</Link>
+                  : <span>{step.gateReason === 'no_provider' ? 'Ask an admin to add a key or a backup provider.' : 'Ask an admin to raise the budget.'}</span>}
               </span>
             ) : qcGate ? (
               <span>
@@ -659,7 +669,7 @@ function GateCard({ step, run, isAdmin, busy, onDone, onSkip, onContinue, onRere
   });
 
   // AI gateway gates (docs/07 §7.2, FR-BUD-02) can hold any AI step, including the niche step, so they are checked first.
-  if (step.gateReason === 'no_provider') return <NoProviderGate step={step} busy={busy} onContinue={onContinue} onSkip={onSkip} />;
+  if (step.gateReason === 'no_provider') return <NoProviderGate step={step} isAdmin={isAdmin} busy={busy} onContinue={onContinue} onSkip={onSkip} />;
   if (step.gateReason === 'fact_review') return <FactGate step={step} run={run} busy={busy} onDone={onDone} onRegenerate={onRegenerate} />;
   if (step.gateReason === 'qc_review') return <QcGate step={step} run={run} busy={busy} onDone={onDone} onRerun={onContinue} />;
   if (step.gateReason === 'budget_reached') return <BudgetGate step={step} run={run} isAdmin={isAdmin} busy={busy} onContinue={onContinue} onSkip={onSkip} />;
@@ -713,7 +723,7 @@ function GateCard({ step, run, isAdmin, busy, onDone, onSkip, onContinue, onRere
 }
 
 /** The router found no allowed, healthy provider with quota for this step (FR-AI-03/04). */
-function NoProviderGate({ step, busy, onContinue, onSkip }: { step: RunStep; busy: boolean; onContinue: () => void; onSkip: () => void }) {
+function NoProviderGate({ step, isAdmin, busy, onContinue, onSkip }: { step: RunStep; isAdmin: boolean; busy: boolean; onContinue: () => void; onSkip: () => void }) {
   const cap = NODE_CAPABILITY[step.node as NodeId];
   return (
     <Card className="mb-6 border-warn/50 p-5 shadow-[0_0_0_4px_var(--warn-soft)]" role="region" aria-label="No AI provider available">
@@ -728,10 +738,15 @@ function NoProviderGate({ step, busy, onContinue, onSkip }: { step: RunStep; bus
         </div>
       </div>
       {step.errorMessage && <p className="mt-3 rounded-ctl border border-warn/30 bg-warn-soft px-3 py-2 text-sm text-fg">{step.errorMessage}</p>}
-      <p className="mt-3 text-sm text-fg-2">Fix it in AI models (add a key, add a backup provider, or allow a wider mode), then continue. If nothing can take the job yet, the step waits here again.</p>
+      {/* docs/35 G41: only admins can change AI models, so editors are told who can. */}
+      <p className="mt-3 text-sm text-fg-2" data-testid="no-provider-advice">
+        {isAdmin
+          ? 'Fix it in AI models (add a key, add a backup provider, or allow a wider mode), then continue. If nothing can take the job yet, the step waits here again.'
+          : 'Ask an admin to add a key or a backup provider in AI models. Once they have, press Continue; if nothing can take the job yet, the step waits here again.'}
+      </p>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button disabled={busy} onClick={onContinue}><Icon name="play" className="h-3.5 w-3.5" />Continue</Button>
-        <Link href="/ai#routing"><Button variant="secondary">Open AI models</Button></Link>
+        {isAdmin && <Link href="/ai#routing"><Button variant="secondary">Open AI models</Button></Link>}
         <Button variant="ghost" disabled={busy} onClick={onSkip}><Icon name="skip" className="h-3.5 w-3.5" />Skip step</Button>
       </div>
     </Card>

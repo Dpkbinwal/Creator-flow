@@ -370,10 +370,24 @@ export class ContentService implements OnModuleInit {
     return this.storyboardView(scene.storyboard.videoId, sb);
   }
 
+  /**
+   * docs/35 G23 (FR-BUD-04): scene regenerations count toward the storyboard step's regeneration limit for the run
+   * (the same count the run page shows). 0 = no limit.
+   */
+  private async regenGuard(a: AuthContext, runId: string, sceneNo: number) {
+    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId }, select: { maxRegenerations: true } });
+    if (ws.maxRegenerations) {
+      const used = await this.prisma.runCommand.count({ where: { runId, targetNode: 'story', command: 'regenerate' } });
+      if (used >= ws.maxRegenerations) throw new AppError(409, 'LIMIT_REACHED', `The storyboard was already regenerated ${used} times in this run, the workspace limit. An admin can raise it in Settings → Workspace.`);
+    }
+    await this.prisma.runCommand.create({ data: { runId, workspaceId: a.workspaceId, command: 'regenerate', targetNode: 'story', sceneNo, actorId: a.userId, handledAt: new Date() } });
+  }
+
   /** Runs on a worker (interactive lane). */
   async regenerateSceneNow(a: AuthContext, sceneId: string, guidance?: string): Promise<StoryboardView> {
     const scene = await this.sceneContext(a, sceneId);
     const sb = scene.storyboard;
+    if (sb.runId) await this.regenGuard(a, sb.runId, scene.sceneNo);
     const input = { style: sb.style, scene: { sceneNo: scene.sceneNo, text: scene.narration, caption: scene.caption, estMs: scene.durationMs }, guidance: guidance ?? null, seed: `${sceneId}:${Date.now()}` };
     const scope: CallScope = { workspaceId: a.workspaceId, projectId: sb.projectId, runId: sb.runId, node: 'story', attempt: 1, label: `Storyboard, scene ${scene.sceneNo} (regenerate)` };
     let call;

@@ -119,6 +119,8 @@ model Workspace {
   defaultVideoMode      VideoMode          @default(cheap) @map("default_video_mode")
   defaultRunMode        RunMode            @default(hybrid) @map("default_run_mode")
   publishGraceMin       Int                @default(60) @map("publish_grace_min")
+  /// docs/35 G23 (FR-BUD-04): regenerations a person may ask for per step and run. 0 = no limit.
+  maxRegenerations      Int                @default(10) @map("max_regenerations")
   notificationSettings  Json?              @map("notification_settings")
   aiMonthlyCap          Decimal            @default(60) @map("ai_monthly_cap") @db.Decimal(12, 2)
   aiRunCap              Decimal            @default(6) @map("ai_run_cap") @db.Decimal(12, 2)

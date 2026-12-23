@@ -3,10 +3,11 @@
 // once, Copy link is the main action), the version's review links with Revoke, the decision summary, and the cards
 // the run page shows while it waits for the client or after the client asked for changes.
 import { confirmDialog } from './confirm';
+import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { REVIEW_TTL_DAYS_DEFAULT } from '@cf/shared';
-import { ApiError, type ApprovalView, type ReviewLinkView, type Run, type RunStep, type SendForReviewResult } from '../lib/api';
+import { api, ApiError, type ApprovalView, type Client, type Project, type ReviewLinkView, type Run, type RunStep, type SendForReviewResult } from '../lib/api';
 import { activeLinks, lastSent, lastViewed, useApproval, useApprovals, useRevokeLink, useSendForReview } from '../lib/approvals';
 import { regenerateState, useRunVideo } from '../lib/content';
 import { videoRoot } from '../lib/video-scope';
@@ -49,8 +50,10 @@ async function copyText(text: string, fallback?: HTMLInputElement | null) {
  * lifetime. On success the full URL is shown once with a Copy link button; email delivery is not wired yet, so the
  * server's note says so and copying is the main action.
  */
-export function SendForReviewDialog({ open, onClose, versionId, version, title, defaults, onSent }: {
+export function SendForReviewDialog({ open, onClose, versionId, version, title, defaults, onSent, projectId }: {
   open: boolean; onClose: () => void; versionId: string; version: number; title?: string;
+  /** docs/35 G19: prefill the client's contact email from the project's client. */
+  projectId?: string;
   defaults?: Partial<Pick<ApprovalView, 'dueAt' | 'message' | 'clientEmail'>>; onSent?: (r: SendForReviewResult) => void;
 }) {
   const send = useSendForReview();
@@ -63,6 +66,15 @@ export function SendForReviewDialog({ open, onClose, versionId, version, title, 
   const [copied, setCopied] = useState<'idle' | 'ok' | 'fail'>('idle');
   const urlBox = useRef<HTMLInputElement>(null);
   const copyBtn = useRef<HTMLButtonElement>(null);
+  const [emailEdited, setEmailEdited] = useState(false);
+  // docs/35 G19: the client's contact email is the default recipient (the server emails the link to it).
+  const project = useQuery({ queryKey: ['project', projectId], enabled: open && !!projectId, queryFn: () => api<Project>(`/projects/${projectId}`) });
+  const clientId = project.data?.data.clientId;
+  const client = useQuery({ queryKey: ['client', clientId], enabled: open && !!clientId, queryFn: () => api<Client>(`/clients/${clientId}`) });
+  const contactEmail = client.data?.data.contactEmail ?? '';
+  useEffect(() => {
+    if (open && !emailEdited && !defaults?.clientEmail && contactEmail) setEmail(contactEmail);
+  }, [open, emailEdited, defaults?.clientEmail, contactEmail]);
 
   // A fresh form every time the dialog opens, prefilled from the approval when there is one.
   useEffect(() => {
@@ -70,6 +82,7 @@ export function SendForReviewDialog({ open, onClose, versionId, version, title, 
     setDue(defaults?.dueAt ? toLocalInput(new Date(defaults.dueAt)) : '');
     setMessage(defaults?.message ?? '');
     setEmail(defaults?.clientEmail ?? '');
+    setEmailEdited(false);
     setDays(String(REVIEW_TTL_DAYS_DEFAULT));
     setTouched(false);
     setResult(null);
@@ -121,7 +134,7 @@ export function SendForReviewDialog({ open, onClose, versionId, version, title, 
         <div className="space-y-4">
           <p role="status" className="flex gap-2 text-base text-fg-2">
             <Icon name="check" className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
-            <span>Link created for <b className="font-medium text-fg">v{result.approval.version}</b>{title ? ` of “${title}”` : ''}. It is shown only now, so copy it and send it to the client.</span>
+            <span>Link created for <b className="font-medium text-fg">v{result.approval.version}</b>{title ? ` of “${title}”` : ''}. {result.emailed ? 'It was emailed to the client; you can also copy it here (it is shown only now).' : 'It is shown only now, so copy it and send it to the client.'}</span>
           </p>
           <div>
             <label htmlFor="review-url" className="mb-1.5 block text-sm font-medium text-fg-2">Review link</label>
@@ -162,8 +175,8 @@ export function SendForReviewDialog({ open, onClose, versionId, version, title, 
           <Field label="Message to the client (optional)" error={server.message} hint="Shown at the top of the review page.">
             <Textarea rows={3} maxLength={2000} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="e.g. Here is the first cut. Please check the prices in scene 3." />
           </Field>
-          <Field label="Client email (optional)" error={(touched && emailError) || server.clientEmail} hint="Saved with the review. You still copy and send the link yourself for now.">
-            <Input type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} aria-invalid={(touched && !!emailError) || undefined} />
+          <Field label="Client email (optional)" error={(touched && emailError) || server.clientEmail} hint={email.trim() ? 'We email the review link (and reminders before the due date) to this address.' : 'Leave empty to copy and send the link yourself.'}>
+            <Input type="email" autoComplete="off" value={email} onChange={(e) => { setEmail(e.target.value); setEmailEdited(true); }} aria-invalid={(touched && !!emailError) || undefined} data-testid="review-client-email" />
           </Field>
           {conflict ? (
             <div role="alert" className="rounded-ctl border border-line bg-warn-soft px-3 py-2 text-base text-fg-2">
@@ -177,8 +190,8 @@ export function SendForReviewDialog({ open, onClose, versionId, version, title, 
 }
 
 /** A button that opens the Send for review dialog. */
-export function SendForReviewButton({ versionId, version, title, approval, label, variant = 'primary', className, onSent }: {
-  versionId: string; version: number; title?: string; approval?: ApprovalView | null; label?: string; variant?: 'primary' | 'secondary' | 'ghost';
+export function SendForReviewButton({ versionId, version, title, approval, label, variant = 'primary', className, onSent, projectId }: {
+  versionId: string; version: number; title?: string; approval?: ApprovalView | null; label?: string; variant?: 'primary' | 'secondary' | 'ghost'; projectId?: string;
   className?: string; onSent?: (r: SendForReviewResult) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -188,7 +201,7 @@ export function SendForReviewButton({ versionId, version, title, approval, label
       <Button variant={variant} className={className} onClick={() => setOpen(true)}>
         <Icon name={again ? 'link' : 'share'} className="h-4 w-4" />{label ?? (again ? 'Send a new link' : 'Send for review')}
       </Button>
-      <SendForReviewDialog open={open} onClose={() => setOpen(false)} versionId={versionId} version={version} title={title} defaults={approval ?? undefined} onSent={onSent} />
+      <SendForReviewDialog open={open} onClose={() => setOpen(false)} versionId={versionId} version={version} title={title} defaults={approval ?? undefined} onSent={onSent} projectId={projectId ?? approval?.projectId} />
     </>
   );
 }
@@ -353,7 +366,7 @@ export function ClientApprovalGate({ step, run, isAdmin, busy, onInternalApprove
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-2">
         {versionId && version ? (
-          <SendForReviewButton versionId={versionId} version={version} title={run.projectTitle} approval={approval} label={approval?.links.length ? 'Copy a new link' : 'Send for review'} />
+          <SendForReviewButton versionId={versionId} version={version} title={run.projectTitle} approval={approval} projectId={run.projectId} label={approval?.links.length ? 'Copy a new link' : 'Send for review'} />
         ) : !loading && <span className="text-sm text-fg-3">No final render found for this run.</span>}
         {approval && <Link href={`/approvals?id=${approval.id}`} className={linkCls('secondary')}>Open in Client Approval<Icon name="chevron" className="h-3.5 w-3.5" /></Link>}
         {isAdmin && (

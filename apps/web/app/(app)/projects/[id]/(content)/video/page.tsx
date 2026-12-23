@@ -650,7 +650,7 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
                         {shown.qcStatus === 'fail' ? (
                           <span className="text-xs text-fg-3">The quality check failed: fix and re-render, or override QC, before sending for review.</span>
                         ) : shownApproval?.status !== 'approved' && shownApproval?.status !== 'changes_requested' && (
-                          <SendForReviewButton versionId={shown.id} version={shown.version} approval={shownApproval} variant="secondary" className="!h-8 !px-2.5 !text-sm" />
+                          <SendForReviewButton versionId={shown.id} version={shown.version} approval={shownApproval} projectId={projectId} variant="secondary" className="!h-8 !px-2.5 !text-sm" />
                         )}
                         {shownApproval?.status === 'approved' && (
                           <Link href={scope.href(`publish?version=${shown.id}`)} className={linkBtn('primary', 'sm')}><Icon name="share" className="h-3.5 w-3.5" />Publish v{shown.version}</Link>

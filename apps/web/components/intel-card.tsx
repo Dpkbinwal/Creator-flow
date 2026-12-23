@@ -1,6 +1,6 @@
 'use client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { HOOK_TYPE_LABELS, MAX_SOURCES_PER_CLIENT, SOURCE_KIND_LABELS, UPLOAD_MAX_CHARS, type OpportunityView, type SourceView } from '@cf/shared';
 import { api, ApiError } from '../lib/api';
 import { confirmDialog } from './confirm';
@@ -21,12 +21,17 @@ const FACTORS: { key: keyof OpportunityView['factors']; label: string; hint: str
 /**
  * docs/29 §8: content intelligence on the client page. The team adds the client's sources (RSS/Atom feeds or web
  * pages); workers fetch them safely on a schedule; related articles are grouped into ranked opportunities, each with
- * hooks and citations to the fetched articles. "Use" starts a project from it; "Dismiss" hides it.
+ * hooks and citations to the fetched articles. "Use" starts a project from it; "Dismiss" hides it (with Undo, and a
+ * Dismissed filter to restore it later: docs/35 G39).
  */
+type IdeaFilter = 'new' | 'used' | 'dismissed';
+const FILTERS: { id: IdeaFilter; label: string }[] = [{ id: 'new', label: 'New' }, { id: 'used', label: 'Used' }, { id: 'dismissed', label: 'Dismissed' }];
+
 export function IntelCard({ clientId, onUse }: { clientId: string; onUse: (o: OpportunityView) => void }) {
   const qc = useQueryClient();
   const sources = useQuery({ queryKey: ['intel-sources', clientId], queryFn: () => api<{ items: SourceView[] }>(`/clients/${clientId}/sources`).then((r) => r.data.items) });
-  const ops = useQuery({ queryKey: ['intel-ops', clientId], queryFn: () => api<{ items: OpportunityView[] }>(`/clients/${clientId}/opportunities?limit=12`).then((r) => r.data.items) });
+  const [filter, setFilter] = useState<IdeaFilter>('new');
+  const ops = useQuery({ queryKey: ['intel-ops', clientId, filter], queryFn: () => api<{ items: OpportunityView[] }>(`/clients/${clientId}/opportunities?status=${filter}&limit=30`).then((r) => r.data.items) });
   const refresh = () => { void qc.invalidateQueries({ queryKey: ['intel-sources', clientId] }); void qc.invalidateQueries({ queryKey: ['intel-ops', clientId] }); };
   const [url, setUrl] = useState('');
   const add = useMutation({
@@ -51,7 +56,14 @@ export function IntelCard({ clientId, onUse }: { clientId: string; onUse: (o: Op
     const text = await file.text();
     setDoc({ title: file.name.replace(/\.[^.]+$/, '').slice(0, 120), text: text.slice(0, UPLOAD_MAX_CHARS), format: /\.html?$/i.test(file.name) ? 'html' : 'text' });
   };
-  const dismiss = useMutation({ mutationFn: (id: string) => api(`/intel/opportunities/${id}`, { method: 'PATCH', body: { status: 'dismissed' } }), onSettled: refresh });
+  const setStatus = useMutation({
+    mutationFn: ({ o, status }: { o: OpportunityView; status: 'new' | 'dismissed' }) => api(`/intel/opportunities/${o.id}`, { method: 'PATCH', body: { status } }),
+    onSuccess: (_r, v) => setUndo(v.status === 'dismissed' ? v.o : null),
+    onSettled: refresh,
+  });
+  // docs/35 G39: a dismissed idea can be brought back straight away (Undo) or later (Dismissed → Restore).
+  const [undo, setUndo] = useState<OpportunityView | null>(null);
+  useEffect(() => { if (!undo) return; const t = setTimeout(() => setUndo(null), 10_000); return () => clearTimeout(t); }, [undo]);
   const urlError = add.error instanceof ApiError ? add.error.fieldErrors().url : undefined;
   const list = sources.data ?? [];
 
@@ -67,15 +79,30 @@ export function IntelCard({ clientId, onUse }: { clientId: string; onUse: (o: Op
 
       <div className="space-y-5 p-5">
         {/* Opportunities */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Show ideas" className="inline-flex rounded-ctl border border-line p-0.5">
+            {FILTERS.map((f) => (
+              <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => { setFilter(f.id); setUndo(null); }} data-testid={`ideas-${f.id}`}
+                className={cx('rounded-[7px] px-2.5 py-1 text-sm', filter === f.id ? 'bg-surface-2 font-medium text-fg' : 'text-fg-2 hover:text-fg')}>{f.label}</button>
+            ))}
+          </div>
+          {undo && (
+            <p role="status" data-testid="idea-undo" className="flex items-center gap-2 text-sm text-fg-2">
+              Idea dismissed.
+              <button type="button" className="font-medium text-accent hover:underline" disabled={setStatus.isPending} onClick={() => { const o = undo; setUndo(null); setStatus.mutate({ o, status: 'new' }); }}>Undo</button>
+            </p>
+          )}
+        </div>
+        <div className="empty:hidden"><ErrorBanner error={setStatus.error} /></div>
         {ops.isLoading ? <div className="space-y-2">{[0, 1].map((i) => <Skeleton key={i} className="h-24" />)}</div> : !ops.data?.length ? (
           <div className="rounded-ctl border border-dashed border-line-2 px-4 py-6 text-center">
             <span className="mx-auto grid h-10 w-10 place-items-center rounded-full bg-surface-2 text-fg-3"><Icon name="compass" className="h-5 w-5" /></span>
-            <p className="mt-2 text-sm font-medium">{list.length ? 'No ideas yet' : 'Add a source to get ideas'}</p>
-            <p className="mt-1 text-sm text-fg-2">{list.length ? 'Ideas appear when the sources publish something new.' : 'A news feed, a competitor’s blog or an industry page. They are checked every few hours.'}</p>
+            <p className="mt-2 text-sm font-medium">{filter === 'used' ? 'No ideas used yet' : filter === 'dismissed' ? 'Nothing dismissed' : list.length ? 'No ideas yet' : 'Add a source to get ideas'}</p>
+            <p className="mt-1 text-sm text-fg-2">{filter === 'used' ? 'Ideas you start a project from show up here.' : filter === 'dismissed' ? 'Dismissed ideas show up here, so you can restore them.' : list.length ? 'Ideas appear when the sources publish something new.' : 'A news feed, a competitor’s blog or an industry page. They are checked every few hours.'}</p>
           </div>
         ) : (
           <ul className="space-y-3" aria-label="Ideas">
-            {ops.data.map((o) => <Opportunity key={o.id} o={o} onUse={() => onUse(o)} onDismiss={() => dismiss.mutate(o.id)} busy={dismiss.isPending} />)}
+            {ops.data.map((o) => <Opportunity key={o.id} o={o} onUse={() => onUse(o)} onDismiss={() => setStatus.mutate({ o, status: 'dismissed' })} onRestore={() => setStatus.mutate({ o, status: 'new' })} busy={setStatus.isPending} />)}
           </ul>
         )}
 
@@ -149,14 +176,14 @@ export function IntelCard({ clientId, onUse }: { clientId: string; onUse: (o: Op
   );
 }
 
-function Opportunity({ o, onUse, onDismiss, busy }: { o: OpportunityView; onUse: () => void; onDismiss: () => void; busy: boolean }) {
+function Opportunity({ o, onUse, onDismiss, onRestore, busy }: { o: OpportunityView; onUse: () => void; onDismiss: () => void; onRestore: () => void; busy: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <li className="rounded-ctl border border-line p-4">
       <div className="flex gap-3">
         <span className={cx('grid h-11 w-11 shrink-0 place-items-center rounded-full font-mono text-sm font-semibold', o.score >= 60 ? 'bg-ok-soft text-ok' : o.score >= 35 ? 'bg-warn-soft text-warn' : 'bg-surface-2 text-fg-2')} title="Score out of 100">{o.score}</span>
         <div className="min-w-0 flex-1">
-          <p className="font-medium leading-snug">{o.title}</p>
+          <p className="font-medium leading-snug">{o.title}{o.status === 'used' && <span className="ml-2 align-middle"><Badge tone="ok">Used</Badge></span>}</p>
           <p className="mt-0.5 text-sm text-fg-2">{o.angle}</p>
           <p className="mt-1 text-xs text-fg-3">{o.format} · about {o.lengthSeconds} s{o.platform ? ` · ${PLATFORM_LABEL[o.platform] ?? o.platform}` : ''}</p>
         </div>
@@ -195,7 +222,9 @@ function Opportunity({ o, onUse, onDismiss, busy }: { o: OpportunityView; onUse:
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button type="button" onClick={onUse}><Icon name="plus" className="h-4 w-4" />Use for a project</Button>
         <Button type="button" variant="ghost" onClick={() => setOpen(!open)} aria-expanded={open}>{open ? 'Hide details' : `Hooks and ${o.citations.length} source${o.citations.length === 1 ? '' : 's'}`}</Button>
-        <Button type="button" variant="ghost" className="ml-auto" disabled={busy} onClick={onDismiss}>Dismiss</Button>
+        {o.status === 'dismissed'
+          ? <Button type="button" variant="ghost" className="ml-auto" disabled={busy} onClick={onRestore}>Restore</Button>
+          : o.status === 'new' && <Button type="button" variant="ghost" className="ml-auto" disabled={busy} onClick={onDismiss}>Dismiss</Button>}
       </div>
     </li>
   );

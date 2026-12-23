@@ -3,9 +3,12 @@ import { z } from 'zod';
 
 export const ALERT_KINDS = [
   'run_failed', 'budget_80', 'budget_100', 'provider_circuit_open', 'queue_backlog', 'account_needs_reconnect',
-  'publish_failed', 'disk_low', 'backup_failed', 'approval_due', 'payment_failed', 'refund_failed', 'plan_limit', 'video_late', 'video_skipped', 'schedule_paused', 'test',
+  'publish_failed', 'disk_low', 'backup_failed', 'approval_due', 'payment_failed', 'refund_failed', 'plan_limit', 'video_late', 'video_skipped', 'schedule_paused',
+  'approval_approved', 'approval_changes_requested', 'review_comment', 'publish_needs_decision', 'post_published', 'test',
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
+/** Notices: good news or an FYI. They clear by themselves a few days after they last changed (docs/35 G9). */
+export const NOTICE_KINDS: readonly AlertKind[] = ['approval_approved', 'review_comment', 'post_published'];
 export const ALERT_SEVERITIES = ['info', 'medium', 'high', 'critical'] as const;
 export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
 
@@ -28,6 +31,12 @@ export const ALERT_RULES: Record<AlertKind, { label: string; severity: AlertSeve
   video_late: { label: 'Video late', severity: 'medium', runbook: 'FR-SCH: answer post late or skip' },
   video_skipped: { label: 'Video skipped', severity: 'medium', runbook: 'FR-SCH: late videos' },
   schedule_paused: { label: 'Schedule paused', severity: 'high', runbook: 'FR-SCH: turn the schedule on again' },
+  // docs/35 G9/G10: the team hears about client decisions and publishing outcomes without keeping a page open.
+  approval_approved: { label: 'Client approved', severity: 'info', runbook: 'FR-APR-04: approved videos publish on schedule' },
+  approval_changes_requested: { label: 'Client asked for changes', severity: 'medium', runbook: 'FR-APR-04: regenerate and send the new version' },
+  review_comment: { label: 'Client comments', severity: 'info', runbook: 'FR-APR-03: answer or resolve review comments' },
+  publish_needs_decision: { label: 'Post needs a decision', severity: 'high', runbook: '§6.5 Publishing problem: publish now or reschedule' },
+  post_published: { label: 'Post is live', severity: 'info', runbook: 'FR-PUB-05: live post' },
   test: { label: 'Test alert', severity: 'info', runbook: '§8 Go-live: alert channel tested' },
 };
 

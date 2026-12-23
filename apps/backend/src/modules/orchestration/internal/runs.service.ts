@@ -15,7 +15,7 @@ import { type AuthContext, Policy } from '../../auth/public';
 import { SKILL_PINS } from '../../content/public';
 import { ACTIVE_STEP, EngineService } from './engine.service';
 
-const conflict = (code: 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION', message: string) => new AppError(409, code, message);
+const conflict = (code: 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION' | 'LIMIT_REACHED', message: string) => new AppError(409, code, message);
 
 
 @Injectable()
@@ -181,6 +181,19 @@ export class RunsService implements OnModuleInit {
 
   // ───────────────────────── step commands (Retry / Skip / Regenerate) ─────────────────────────
 
+/**
+   * docs/35 G23 (FR-BUD-04 loop guard): a person may regenerate one step of one run at most the workspace's
+   * maxRegenerations times (0 = no limit). Steps that rerun because an earlier step changed do not count.
+   */
+  async assertRegenLimit(workspaceId: string, runId: string, node: string, label: string) {
+    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { maxRegenerations: true } });
+    if (!ws.maxRegenerations) return;
+    const used = await this.prisma.runCommand.count({ where: { runId, targetNode: node, command: 'regenerate' } });
+    if (used >= ws.maxRegenerations) {
+      throw conflict('LIMIT_REACHED', `${label} was already regenerated ${used} times in this run, the workspace limit. An admin can raise it in Settings → Workspace, or start a new run.`);
+    }
+  }
+
   async stepCommand(a: AuthContext, runId: string, node: string, command: 'retry' | 'skip' | 'regenerate', scenes?: number | number[], guidance?: string, withClips?: boolean) {
     // docs/35 G2: one scene, or several (Regenerate N changed scenes).
     const sceneList = scenes === undefined ? undefined : Array.isArray(scenes) ? [...new Set(scenes)] : [scenes];
@@ -189,6 +202,7 @@ export class RunsService implements OnModuleInit {
     const def = nodeDef(node);
     if (!def) throw Errors.notFound('Step');
     let withdrawn: Awaited<ReturnType<ApprovalService['withdrawForVideo']>> = [];
+    if (command === 'regenerate') await this.assertRegenLimit(a.workspaceId, runId, node, def.label);
     await this.prisma.runCommand.create({ data: { runId, workspaceId: a.workspaceId, command, targetNode: node, sceneNo: sceneNo ?? null, actorId: a.userId, handledAt: new Date() } });
 
     await this.engine.tx(runId, a.workspaceId, async (tx, emit) => {
@@ -408,12 +422,16 @@ export class RunsService implements OnModuleInit {
     // Actual spend per step, including every scene of a fan-out step (ai_usage is the ledger of record).
     const spend = await this.prisma.aiUsage.groupBy({ by: ['stepId'], where: { runId }, _sum: { cost: true } });
     const costByStep = new Map(spend.map((x) => [x.stepId, Number(x._sum.cost ?? 0)]));
+    const regens = await this.prisma.runCommand.groupBy({ by: ['targetNode'], where: { runId, command: 'regenerate' }, _count: { _all: true } });
+    const regensByNode = new Map(regens.map((x) => [x.targetNode, x._count._all]));
+    const ws = await this.prisma.workspace.findUnique({ where: { id: run.workspaceId }, select: { maxRegenerations: true } });
     return {
       ...run,
       projectTitle: project?.title,
       videoTitle: project && video ? videoTitle(project, video) : project?.title,
       videoSeq: video?.seq ?? null,
       costActual: Number(run.costActual),
+      regenLimit: ws?.maxRegenerations ?? 0,
       steps: run.steps.map((s) => {
         return {
           ...s,
@@ -422,6 +440,7 @@ export class RunsService implements OnModuleInit {
           output: (s.outputId ? outputById.get(s.outputId) : null) ?? null,
           outputVersions: versionsByStep.get(s.id) ?? 0,
           costUsd: Number((costByStep.get(s.id) ?? 0).toFixed(6)),
+          regenerations: regensByNode.get(s.node) ?? 0,
           tasks: s.tasks.map(({ output, ...t }) => ({ ...t, hasOutput: !!output })),
         };
       }),

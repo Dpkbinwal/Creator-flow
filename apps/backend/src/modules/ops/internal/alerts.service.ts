@@ -1,7 +1,7 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Prisma, type Alert } from '@prisma/client';
 import {
-  ALERT_RULES, ALERT_SEVERITIES, DEFAULT_NOTIFICATION_SETTINGS, NotificationSettingsBody,
+  ALERT_RULES, ALERT_SEVERITIES, DEFAULT_NOTIFICATION_SETTINGS, NOTICE_KINDS, NotificationSettingsBody,
   type AlertKind, type AlertSeverity, type Channel, type NotificationSettings, type OpsAlertView,
 } from '@cf/shared';
 import { config, runsWorker, webPublicUrl } from '../../../platform/config';
@@ -23,7 +23,14 @@ const RANK: Record<AlertSeverity, number> = { info: 0, medium: 1, high: 2, criti
 const LEGACY: Record<string, AlertKind> = { 'ai.circuit_open': 'provider_circuit_open', 'ai.no_provider': 'run_failed', 'budget.80': 'budget_80', 'budget.100': 'budget_100' };
 const ruleOf = (kind: string) => ALERT_RULES[(LEGACY[kind] ?? kind) as AlertKind] ?? { label: kind, severity: 'medium' as AlertSeverity, runbook: '§6 Runbooks' };
 
-export interface RaiseInput { workspaceId: string | null; kind: AlertKind; title: string; message: string; dedupeKey: string; link?: string | null; severity?: AlertSeverity }
+export interface RaiseInput {
+  workspaceId: string | null; kind: AlertKind; title: string; message: string; dedupeKey: string; link?: string | null; severity?: AlertSeverity;
+  /** A one-off notice ("the post is live"): if this key was ever raised, do nothing, even when it was resolved since. */
+  once?: boolean;
+}
+
+/** Notices clear by themselves this long after they last changed (docs/35 G9). */
+const NOTICE_TTL_MS = 3 * 86_400_000;
 
 /**
  * Alerts (docs/15 §5): rules are evaluated every ALERT_SCAN_MS from the database (so nothing is lost across restarts),
@@ -34,7 +41,8 @@ export interface RaiseInput { workspaceId: string | null; kind: AlertKind; title
 export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
   @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
   private timers: NodeJS.Timeout[] = [];
-  private scanning = false;
+  /** The scan in progress, if any: a direct call waits for it and then scans again (so its result reflects the call). */
+  private inFlight: Promise<void> | null = null;
   private delivering = false;
   private lastScan = new Date(Date.now() - 24 * 3600_000);
 
@@ -50,7 +58,7 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
   onApplicationBootstrap() {
     if (!runsWorker) return;
     // One scan and one delivery pass per tick across all workers (docs/29 B10: no duplicate alerts or emails).
-    this.periodic.every('alerts.scan', config.ALERT_SCAN_MS, () => this.scan());
+    this.periodic.every('alerts.scan', config.ALERT_SCAN_MS, () => (this.inFlight ? Promise.resolve() : this.scan()));
     this.periodic.every('alerts.deliver', config.ALERT_DELIVER_MS, () => this.deliver());
   }
   onModuleDestroy() { for (const t of this.timers) clearInterval(t); }
@@ -61,6 +69,7 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
     const rule = ALERT_RULES[i.kind];
     const severity = i.severity ?? rule.severity;
     const existing = await this.prisma.alert.findUnique({ where: { dedupeKey: i.dedupeKey } });
+    if (existing && i.once) return existing;
     if (existing && !existing.resolvedAt) {
       return this.prisma.alert.update({ where: { id: existing.id }, data: { count: { increment: 1 }, lastAt: new Date(), message: i.message } });
     }
@@ -240,10 +249,18 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
 
   // ───────────────────────── rules (docs/15 §5) ─────────────────────────
 
-  /** Evaluates every rule once. Exposed for tests. */
-  async scan() {
-    if (this.scanning) return;
-    this.scanning = true;
+  /**
+   * Evaluates every rule once. Exposed for tests. Scans never overlap: a call made while one runs waits for it and
+   * then runs its own, so what changed before the call is always seen. The periodic tick skips while one runs.
+   */
+  async scan(): Promise<void> {
+    while (this.inFlight) await this.inFlight;
+    const run = this.scanOnce();
+    this.inFlight = run;
+    try { await run; } finally { if (this.inFlight === run) this.inFlight = null; }
+  }
+
+  private async scanOnce() {
     const since = this.lastScan;
     this.lastScan = new Date();
     try {
@@ -252,12 +269,13 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
       await this.ruleBacklog();
       await this.ruleAccounts();
       await this.rulePublishFailed();
+      await this.rulePublishDecision();
+      await this.rulePublished();
+      await this.ruleNoticesExpire();
       await this.ruleDisk();
       await this.ruleBackup();
     } catch (e) {
       logger.warn({ err: (e as Error).message, since }, 'alert scan failed');
-    } finally {
-      this.scanning = false;
     }
   }
 
@@ -321,6 +339,31 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
       const post = await this.prisma.post.findUnique({ where: { id: a.dedupeKey.split(':')[1]! }, select: { status: true } });
       if (!post || post.status !== 'failed') await this.prisma.alert.update({ where: { id: a.id }, data: { resolvedAt: new Date() } });
     }
+  }
+
+  /** docs/35 G10: a missed slot (or a publish that may have gone live) waits for a person: publish now or reschedule. */
+  private async rulePublishDecision() {
+    const posts = await this.prisma.post.findMany({ where: { status: 'needs_decision' }, include: { account: { select: { displayName: true } } }, take: 500 });
+    for (const p of posts) {
+      await this.raise({ workspaceId: p.workspaceId, kind: 'publish_needs_decision', title: 'Post needs a decision', message: `${p.account.displayName}: ${p.holdReason ?? 'the posting time was missed'}. Publish it now or pick a new time.`, dedupeKey: `publish_decision:${p.id}`, link: `/calendar?post=${p.id}` });
+    }
+    const ids = new Set(posts.map((p) => p.id));
+    const open = await this.prisma.alert.findMany({ where: { kind: 'publish_needs_decision', resolvedAt: null }, select: { id: true, dedupeKey: true } });
+    for (const a of open) if (!ids.has(a.dedupeKey.split(':')[1]!)) await this.prisma.alert.update({ where: { id: a.id }, data: { resolvedAt: new Date() } });
+  }
+
+  /** docs/35 G10: say when a post went live, with its link. Once per post, never again after it clears. */
+  private async rulePublished() {
+    const posts = await this.prisma.post.findMany({ where: { status: 'published', publishedAt: { gte: new Date(Date.now() - 24 * 3600_000) } }, include: { account: { select: { displayName: true } } }, take: 500 });
+    for (const p of posts) {
+      const what = p.title?.trim() || p.caption.split('\n')[0]!.slice(0, 80) || 'The video';
+      await this.raise({ workspaceId: p.workspaceId, kind: 'post_published', title: 'Post is live', message: `${what} is live on ${p.account.displayName}.`, dedupeKey: `post_published:${p.id}`, link: p.permalink ?? `/calendar?post=${p.id}`, once: true });
+    }
+  }
+
+  /** Notices (approved, comments, live) are good news, not problems: they clear a few days after they last changed. */
+  private async ruleNoticesExpire() {
+    await this.resolveWhere({ kind: { in: [...NOTICE_KINDS] }, lastAt: { lt: new Date(Date.now() - NOTICE_TTL_MS) } });
   }
 
   private async ruleDisk() {

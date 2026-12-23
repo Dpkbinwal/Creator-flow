@@ -75,6 +75,8 @@ export const UpdateWorkspaceBody = z
     defaultVideoMode: VIDEO_MODE.optional(),
     defaultRunMode: z.enum(RUN_MODES).optional(),
     publishGraceMin: z.number().int().min(0).max(24 * 60).optional(),
+    /** docs/35 G23: regenerations allowed per step and run (0 = no limit). */
+    maxRegenerations: z.number().int().min(0).max(100).optional(),
   })
   .strict();
 
@@ -197,7 +199,9 @@ export type ErrorCode =
   | 'PRECONDITION_FAILED' | 'INSUFFICIENT_SCOPE' | 'RATE_LIMITED' | 'DEPENDENCY_UNAVAILABLE' | 'INTERNAL'
   | 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION' | 'PRESET_UNAVAILABLE' | 'REVIEW_LINK_INVALID' | 'APPROVAL_REQUIRED'
   // multi-tenant SaaS (ADR-010)
-  | 'NO_WORKSPACE' | 'WORKSPACE_SUSPENDED' | 'EMAIL_UNVERIFIED' | 'READ_ONLY' | 'PLAN_LIMIT' | 'INVITE_INVALID' | 'MFA_REQUIRED';
+  | 'NO_WORKSPACE' | 'WORKSPACE_SUSPENDED' | 'EMAIL_UNVERIFIED' | 'READ_ONLY' | 'PLAN_LIMIT' | 'INVITE_INVALID' | 'MFA_REQUIRED'
+  // docs/35 G23: a loop guard (regenerations per step) was reached
+  | 'LIMIT_REACHED';
 export interface ApiErrorBody {
   error: { code: ErrorCode; message: string; details?: unknown; requestId?: string };
 }

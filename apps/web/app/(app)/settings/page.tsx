@@ -22,6 +22,8 @@ const SECTIONS: { id: string; label: string; icon: IconName; admin?: boolean }[]
   { id: 'appearance', label: 'Appearance', icon: 'palette' },
   { id: 'workspace', label: 'Workspace', icon: 'building' },
   { id: 'notifications', label: 'Notifications', icon: 'bell', admin: true },
+  // docs/35 G37: everyone sees (and can revoke) the AI apps they connected; admins see the workspace's.
+  { id: 'apps', label: 'Connected apps', icon: 'link' },
   { id: 'developers', label: 'Developers', icon: 'code', admin: true },
   { id: 'help', label: 'Help', icon: 'compass' },
 ];
@@ -31,13 +33,13 @@ export default function SettingsPage() {
   const qc = useQueryClient();
   const isAdmin = atLeast(me?.role, 'admin');
   const ws = useQuery({ queryKey: ['workspace'], queryFn: () => api<Workspace>('/workspace') });
-  const [w, setW] = useState({ name: '', timezone: 'UTC', defaultVideoMode: 'cheap', defaultRunMode: 'hybrid', publishGraceMin: 60 });
+  const [w, setW] = useState({ name: '', timezone: 'UTC', defaultVideoMode: 'cheap', defaultRunMode: 'hybrid', publishGraceMin: 60, maxRegenerations: 10 });
   const [profileName, setProfileName] = useState('');
   const [active, setActive] = useState('profile');
 
   const wsBase = ws.data?.data;
   useEffect(() => {
-    if (wsBase) setW({ name: wsBase.name, timezone: wsBase.timezone, defaultVideoMode: wsBase.defaultVideoMode, defaultRunMode: wsBase.defaultRunMode, publishGraceMin: wsBase.publishGraceMin });
+    if (wsBase) setW({ name: wsBase.name, timezone: wsBase.timezone, defaultVideoMode: wsBase.defaultVideoMode, defaultRunMode: wsBase.defaultRunMode, publishGraceMin: wsBase.publishGraceMin, maxRegenerations: wsBase.maxRegenerations });
   }, [wsBase]);
   useEffect(() => { if (me) setProfileName(me.name); }, [me]);
 
@@ -53,7 +55,7 @@ export default function SettingsPage() {
   }, [wsBase, isAdmin]);
 
   const saveWs = useMutation({
-    mutationFn: () => api<Workspace>('/workspace', { method: 'PATCH', ifMatch: ws.data?.etag, body: { ...w, publishGraceMin: Number(w.publishGraceMin) } }),
+    mutationFn: () => api<Workspace>('/workspace', { method: 'PATCH', ifMatch: ws.data?.etag, body: { ...w, publishGraceMin: Number(w.publishGraceMin), maxRegenerations: Number(w.maxRegenerations) } }),
     onSuccess: (r) => { qc.setQueryData(['workspace'], r); qc.invalidateQueries({ queryKey: ['me'] }); },
   });
   const saveProfile = useMutation({
@@ -62,7 +64,7 @@ export default function SettingsPage() {
   });
 
   const profileDirty = !!me && profileName.trim() !== me.name;
-  const wsDirty = !!wsBase && isAdmin && (w.name !== wsBase.name || w.timezone !== wsBase.timezone || w.defaultVideoMode !== wsBase.defaultVideoMode || w.defaultRunMode !== wsBase.defaultRunMode || Number(w.publishGraceMin) !== wsBase.publishGraceMin);
+  const wsDirty = !!wsBase && isAdmin && (w.name !== wsBase.name || w.timezone !== wsBase.timezone || w.defaultVideoMode !== wsBase.defaultVideoMode || w.defaultRunMode !== wsBase.defaultRunMode || Number(w.publishGraceMin) !== wsBase.publishGraceMin || Number(w.maxRegenerations) !== wsBase.maxRegenerations);
   useUnsavedGuard(profileDirty || wsDirty);
   const fe = saveWs.error instanceof ApiError ? saveWs.error.fieldErrors() : {};
 
@@ -149,12 +151,15 @@ export default function SettingsPage() {
                     <Field label="Missed publish grace (minutes)" error={fe.publishGraceMin} hint="How late a scheduled post may still go out">
                       <Input type="number" min={0} max={1440} value={w.publishGraceMin} onChange={(e) => setW({ ...w, publishGraceMin: Number(e.target.value) })} />
                     </Field>
+                    <Field label="Regenerations per step" error={fe.maxRegenerations} hint="How many times one step of a run may be regenerated (0 = no limit). Stops costly loops.">
+                      <Input type="number" min={0} max={100} value={w.maxRegenerations} onChange={(e) => setW({ ...w, maxRegenerations: Number(e.target.value) })} data-testid="max-regenerations" />
+                    </Field>
                     {isAdmin && (
                       <div className="space-y-3 sm:col-span-2">
                         {!Object.keys(fe).length && <ErrorBanner error={saveWs.error} />}
                         <div className="flex flex-wrap items-center gap-3">
                           <Button type="submit" disabled={!wsDirty || saveWs.isPending}>{saveWs.isPending ? 'Saving…' : 'Save workspace'}</Button>
-                          {wsDirty && wsBase && <Button type="button" variant="ghost" onClick={() => setW({ name: wsBase.name, timezone: wsBase.timezone, defaultVideoMode: wsBase.defaultVideoMode, defaultRunMode: wsBase.defaultRunMode, publishGraceMin: wsBase.publishGraceMin })}>Reset</Button>}
+                          {wsDirty && wsBase && <Button type="button" variant="ghost" onClick={() => setW({ name: wsBase.name, timezone: wsBase.timezone, defaultVideoMode: wsBase.defaultVideoMode, defaultRunMode: wsBase.defaultRunMode, publishGraceMin: wsBase.publishGraceMin, maxRegenerations: wsBase.maxRegenerations })}>Reset</Button>}
                           <SaveState dirty={wsDirty} saved={saveWs.isSuccess} />
                         </div>
                       </div>
@@ -171,11 +176,14 @@ export default function SettingsPage() {
             </Section>
           )}
 
+          <Section id="apps" title="Connected apps" desc={isAdmin ? 'AI apps (Claude, Claude Code…) people in this workspace connected. Each acts as that person, within the scopes they allowed.' : 'AI apps (Claude, Claude Code…) you connected. Each acts as you, within the scopes you allowed. Disconnect one to stop it at once.'}>
+            <ConnectedAppsCard />
+          </Section>
+
           {isAdmin && (
             <Section id="developers" title="Developers" desc="API keys and webhooks for automation tools (n8n, Zapier, your own systems). Each key acts as you, only within its scopes.">
               <div className="space-y-6">
               <ApiKeysCard />
-              <ConnectedAppsCard />
               <WebhooksCard />
               </div>
             </Section>
