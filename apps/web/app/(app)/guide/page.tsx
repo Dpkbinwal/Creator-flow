@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { GuideToc } from '../../../components/guide-toc';
+import { StaffOnly } from '../../../components/staff-only';
 import { Card, PageHeader } from '../../../components/ui';
 import { headings, Markdown } from '../../../lib/markdown';
 
@@ -34,7 +35,7 @@ export default function GuidePage() {
   const version = field(md, 'Version');
   const date = field(md, 'Date');
   return (
-    <>
+    <StaffOnly title="Platform guide">
       <PageHeader
         title="Platform guide"
         subtitle={<>How CreatorFlow works: the pipeline, AI models, skills and connectors (API keys, MCP, OAuth, webhooks).{version ? ` Version ${version}` : ''}{date ? `, ${date}.` : ''}</>}
@@ -48,6 +49,6 @@ export default function GuidePage() {
           <p className="mt-10 border-t border-line pt-4 text-xs text-fg-3">Source: docs/{FILE} in the repository. Edit the file to change this page.</p>
         </Card>
       </div>
-    </>
+    </StaffOnly>
   );
 }

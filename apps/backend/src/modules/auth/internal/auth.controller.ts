@@ -1,6 +1,8 @@
-import { Body, Controller, Get, HttpCode, Patch, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
+  ChangeEmailBody,
+  ChangePasswordBody,
   CreateWorkspaceBody,
   ForgotPasswordBody,
   LoginBody,
@@ -94,6 +96,51 @@ export class AuthController {
   @Patch('me')
   updateMe(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
     return this.auth.updateMe(a, parse(UpdateMeBody, body));
+  }
+
+  // ---------- Settings → Security (G27) ----------
+
+  @AllowNoWorkspace()
+  @Post('me/email')
+  @HttpCode(200)
+  changeEmail(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
+    const { newEmail, password } = parse(ChangeEmailBody, body);
+    return this.auth.requestEmailChange(a, newEmail, password);
+  }
+
+  @AllowNoWorkspace()
+  @Post('me/password')
+  @HttpCode(200)
+  changePassword(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
+    const { currentPassword, newPassword } = parse(ChangePasswordBody, body);
+    return this.auth.changePassword(a, currentPassword, newPassword);
+  }
+
+  @AllowNoWorkspace()
+  @ReadOnlyAllowed()
+  @Get('me/sessions')
+  listSessions(@CurrentAuth() a: AuthContext) {
+    return this.auth.listSessions(a);
+  }
+
+  @AllowNoWorkspace()
+  @Post('me/sessions/revoke-others')
+  @HttpCode(200)
+  revokeOthers(@CurrentAuth() a: AuthContext) {
+    return this.auth.revokeOtherSessions(a);
+  }
+
+  @AllowNoWorkspace()
+  @Delete('me/sessions/:id')
+  @HttpCode(200)
+  revokeSession(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.auth.revokeSession(a, id);
+  }
+
+  @Post('me/leave-workspace')
+  @HttpCode(200)
+  leaveWorkspace(@CurrentAuth() a: AuthContext) {
+    return this.auth.leaveWorkspace(a);
   }
 
   /** Multi-workspace users: point this session at another workspace (CSRF token rotates; returned in the profile). */

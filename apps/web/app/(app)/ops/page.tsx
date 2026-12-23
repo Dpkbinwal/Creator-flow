@@ -15,7 +15,7 @@ import {
   fmtAgo, fmtBytes, fmtCount, fmtDateTime, fmtDuration, fmtExact, fmtSeconds, isDetached, SEVERITY_LABEL, SEVERITY_TONE,
   useAlerts, useAlertsLive, useBackups, useDrills, useMessages, useOpsSummary, useRunBackup, useRunDrill, useTestAlert,
 } from '../../../lib/ops';
-import { useMe } from '../../../lib/session';
+import { useIsStaff, useMe } from '../../../lib/session';
 
 const BACKLOG_S = 15 * 60; // docs/15 §5: queue backlog = oldest waiting job > 15 min
 
@@ -155,6 +155,7 @@ type SystemSummary = OpsSummary & Required<Pick<OpsSummary, 'health' | 'queues' 
 const isSystem = (s: OpsSummary): s is SystemSummary => !!(s.health && s.queues && s.engines && s.disk && s.backups);
 
 function HealthStrip({ s, refreshing, onRefresh }: { s: OpsSummary; refreshing: boolean; onRefresh: () => void }) {
+  const staff = useIsStaff();
   const dep = (label: string, v: 'up' | 'down') => (
     <div className="min-w-0 rounded-ctl border border-line bg-surface px-3 py-2.5" data-dep={label.toLowerCase()} data-status={v}>
       <p className="truncate text-xs text-fg-3">{label}</p>
@@ -205,7 +206,7 @@ function HealthStrip({ s, refreshing, onRefresh }: { s: OpsSummary; refreshing: 
           <Icon name="info" className="mt-0.5 h-4 w-4 shrink-0 text-info" />
           <span>
             {s.channels.email === 'simulated' && s.channels.telegram === 'simulated' ? 'Email and Telegram are' : s.channels.email === 'simulated' ? 'Email is' : 'Telegram is'} simulated:{' '}
-            {channelNote('simulated').replace('Not configured yet: m', 'm')} Configure SMTP / the bot token in the server environment to send for real.{' '}
+            {channelNote('simulated').replace('Not configured yet: m', 'm')} {staff ? 'Configure SMTP / the bot token in the server environment to send for real.' : 'Real delivery is switched on by the platform team; contact support if you need it.'}{' '}
             <Link href="/settings#notifications" className="font-medium text-accent underline underline-offset-2">Notification settings</Link>
           </span>
         </p>
@@ -592,6 +593,7 @@ function RecentAlertsCard({ s }: { s: OpsSummary }) {
 }
 
 function MessagesCard({ s }: { s: OpsSummary }) {
+  const staff = useIsStaff();
   const messages = useMessages(50);
   const [open, setOpen] = useState<MessageView | null>(null);
   const items = messages.data ?? [];
@@ -601,7 +603,7 @@ function MessagesCard({ s }: { s: OpsSummary }) {
       <CardHead icon="mail" title="Messages">
         <span className="text-xs text-fg-3">Email and Telegram outbox</span>
       </CardHead>
-      {simulated && <p className="border-b border-line px-4 py-2.5 text-xs text-fg-2">“Simulated” messages were recorded here instead of being sent: no SMTP server or bot token is configured yet.</p>}
+      {simulated && <p className="border-b border-line px-4 py-2.5 text-xs text-fg-2">“Simulated” messages were recorded here instead of being sent{staff ? ': no SMTP server or bot token is configured yet.' : ': real delivery is not switched on for this installation yet.'}</p>}
       {messages.isLoading ? <Spinner /> : messages.error && !messages.data ? <div className="p-4"><ErrorBanner error={messages.error} /></div> : items.length === 0 ? (
         <p className="px-4 py-6 text-sm text-fg-3">No messages yet. Send a test alert to check the channels.</p>
       ) : (

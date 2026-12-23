@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import { AppearancePrefs, DEFAULT_APPEARANCE, type SignupBody, type UpdateMeBody } from '@cf/shared';
+import { AppearancePrefs, DEFAULT_APPEARANCE, type SessionView, type SignupBody, type UpdateMeBody } from '@cf/shared';
 import { config, webPublicUrl } from '../../../platform/config';
 import { randomToken, sha256 } from '../../../platform/crypto';
 import { Errors } from '../../../platform/errors';
@@ -15,6 +15,8 @@ import { SessionsService } from './sessions.service';
 const BAD_LOGIN = 'Email or password is incorrect, or the account is temporarily locked.';
 const VERIFY_TTL_MS = 48 * 3600 * 1000;
 const RESET_TTL_MS = 60 * 60 * 1000;
+const CHANGE_EMAIL_TTL_MS = 24 * 3600 * 1000;
+type TokenPurpose = 'verify_email' | 'reset_password' | 'change_email';
 
 type Membership = { workspaceId: string; deactivatedAt: Date | null; workspace: { status: string } };
 
@@ -192,22 +194,23 @@ export class AuthService {
     return { token, profile: { ...(await this.profileFor(user.id, ws.id, csrfToken)), devLink } };
   }
 
-  private async issueToken(userId: string, purpose: 'verify_email' | 'reset_password', ttlMs: number) {
+  private async issueToken(userId: string, purpose: TokenPurpose, ttlMs: number, newEmail?: string) {
     const token = randomToken(32);
     await this.prisma.$transaction([
       // One live link per purpose: a new one invalidates older ones.
       this.prisma.authToken.updateMany({ where: { userId, purpose, usedAt: null }, data: { usedAt: new Date() } }),
-      this.prisma.authToken.create({ data: { userId, purpose, tokenHash: sha256(token), expiresAt: new Date(Date.now() + ttlMs) } }),
+      this.prisma.authToken.create({ data: { userId, purpose, tokenHash: sha256(token), expiresAt: new Date(Date.now() + ttlMs), newEmail: newEmail ?? null } }),
     ]);
     return token;
   }
 
-  private async consumeToken(token: string, purpose: 'verify_email' | 'reset_password') {
+  private async consumeToken(token: string, purpose: TokenPurpose | TokenPurpose[]) {
+    const ok = Array.isArray(purpose) ? purpose : [purpose];
     const row = await this.prisma.authToken.findUnique({ where: { tokenHash: sha256(token) } });
-    if (!row || row.purpose !== purpose || row.usedAt || row.expiresAt <= new Date()) throw Errors.inviteInvalid('This link is invalid, expired or already used.');
+    if (!row || !ok.includes(row.purpose as TokenPurpose) || row.usedAt || row.expiresAt <= new Date()) throw Errors.inviteInvalid('This link is invalid, expired or already used.');
     const claimed = await this.prisma.authToken.updateMany({ where: { id: row.id, usedAt: null }, data: { usedAt: new Date() } });
     if (claimed.count !== 1) throw Errors.inviteInvalid('This link is invalid, expired or already used.'); // lost a double-click race
-    return row.userId;
+    return row;
   }
 
   /** Returns the link itself only off-production with simulated email (so local testing works without Resend). */
@@ -231,7 +234,9 @@ export class AuthService {
 
   async verifyEmail(token: string, ip: string | null) {
     await this.rateLimit(ip, 'verify');
-    const userId = await this.consumeToken(token, 'verify_email');
+    const row = await this.consumeToken(token, ['verify_email', 'change_email']);
+    const userId = row.userId;
+    if (row.purpose === 'change_email' && row.newEmail) return this.applyEmailChange(userId, row.newEmail, ip);
     const u = await this.prisma.user.update({ where: { id: userId }, data: { emailVerifiedAt: new Date() } });
     await this.audit.record({ workspaceId: u.lastWorkspaceId, actorKind: 'user', actorId: userId, action: 'auth.email_verified', targetType: 'user', targetId: userId, ip });
     return { verified: true };
@@ -262,7 +267,7 @@ export class AuthService {
 
   async resetPassword(token: string, password: string, ip: string | null) {
     await this.rateLimit(ip, 'reset');
-    const userId = await this.consumeToken(token, 'reset_password');
+    const { userId } = await this.consumeToken(token, 'reset_password');
     const passwordHash = await hashPassword(password);
     const prev = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { emailVerifiedAt: true } });
     const u = await this.prisma.user.update({
@@ -273,6 +278,133 @@ export class AuthService {
     await this.sessions.revokeAllForUser(userId); // a reset signs out every device
     await this.audit.record({ workspaceId: u.lastWorkspaceId, actorKind: 'user', actorId: userId, action: 'auth.password_reset', targetType: 'user', targetId: userId, ip });
     return { ok: true };
+  }
+
+  // ---------- Settings → Security (G27) ----------
+
+  private async checkPassword(a: AuthContext, password: string) {
+    if (a.impersonatorUserId) throw Errors.forbidden('Support mode cannot change account security.');
+    await this.rateLimit(a.ip, 'security');
+    const u = await this.prisma.user.findUniqueOrThrow({ where: { id: a.userId } });
+    // 403, not 401: a wrong password here must not look like an expired session to the web app.
+    if (!(await verifyPassword(u.passwordHash, password))) throw Errors.forbidden('Your current password is incorrect.');
+    return u;
+  }
+
+  /** Sends a confirmation link to the NEW address; nothing changes until it is clicked (the old address keeps working). */
+  async requestEmailChange(a: AuthContext, newEmail: string, password: string) {
+    const u = await this.checkPassword(a, password);
+    if (newEmail === u.email) throw Errors.conflict('That is already your sign-in email.');
+    if (await this.prisma.user.findUnique({ where: { email: newEmail }, select: { id: true } })) {
+      throw Errors.conflict('Another account already uses this email.');
+    }
+    const token = await this.issueToken(u.id, 'change_email', CHANGE_EMAIL_TTL_MS, newEmail);
+    const link = `${webPublicUrl}/verify-email?token=${encodeURIComponent(token)}`;
+    const sent = await this.messages.send({
+      workspaceId: null, channel: 'email', to: newEmail, kind: 'auth.change_email', redact: [token],
+      template: 'auth.change_email', vars: { firstName: u.name.split(' ')[0] || 'there', newEmail, link },
+    });
+    await this.audit.record({ workspaceId: a.workspaceId || null, actorKind: 'user', actorId: u.id, action: 'auth.email_change_requested', targetType: 'user', targetId: u.id, after: { newEmail }, ip: a.ip });
+    return { sent: true, newEmail, ...(sent.status === 'simulated' && devLinks() ? { devLink: link } : {}) };
+  }
+
+  private async applyEmailChange(userId: string, newEmail: string, ip: string | null) {
+    const before = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (before.email !== newEmail) {
+      const taken = await this.prisma.user.findUnique({ where: { email: newEmail }, select: { id: true } });
+      if (taken) throw Errors.conflict('Another account already uses this email.');
+      try {
+        await this.prisma.user.update({ where: { id: userId }, data: { email: newEmail, emailVerifiedAt: new Date() } });
+      } catch (e) {
+        if ((e as { code?: string }).code === 'P2002') throw Errors.conflict('Another account already uses this email.');
+        throw e;
+      }
+      await this.messages.send({
+        workspaceId: null, channel: 'email', to: before.email, kind: 'auth.email_changed',
+        template: 'auth.email_changed', vars: { firstName: before.name.split(' ')[0] || 'there', newEmail, appUrl: webPublicUrl },
+      });
+      await this.audit.record({ workspaceId: before.lastWorkspaceId, actorKind: 'user', actorId: userId, action: 'auth.email_changed', targetType: 'user', targetId: userId, before: { email: before.email }, after: { email: newEmail }, ip });
+    }
+    return { verified: true, emailChanged: true, email: newEmail };
+  }
+
+  /** Needs the current password; signs out every OTHER device and emails a notice. */
+  async changePassword(a: AuthContext, currentPassword: string, newPassword: string) {
+    const u = await this.checkPassword(a, currentPassword);
+    if (currentPassword === newPassword) throw Errors.conflict('Choose a password you have not just used.');
+    await this.prisma.user.update({ where: { id: u.id }, data: { passwordHash: await hashPassword(newPassword), failedLoginCount: 0, lockedUntil: null } });
+    const out = await this.prisma.session.deleteMany({ where: { userId: u.id, id: { not: a.sessionId } } });
+    await this.messages.send({
+      workspaceId: null, channel: 'email', to: u.email, kind: 'auth.password_changed',
+      template: 'auth.password_changed', vars: { firstName: u.name.split(' ')[0] || 'there', appUrl: webPublicUrl },
+    });
+    await this.audit.record({ workspaceId: a.workspaceId || null, actorKind: 'user', actorId: u.id, action: 'auth.password_changed', targetType: 'user', targetId: u.id, after: { otherSessionsSignedOut: out.count }, ip: a.ip });
+    return { ok: true, signedOut: out.count };
+  }
+
+  async listSessions(a: AuthContext): Promise<SessionView[]> {
+    const rows = await this.prisma.session.findMany({
+      where: { userId: a.userId, expiresAt: { gt: new Date() } },
+      include: { workspace: { select: { name: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return rows.map((s) => ({
+      id: s.id,
+      createdAt: s.createdAt.toISOString(),
+      expiresAt: s.expiresAt.toISOString(),
+      ip: s.ip,
+      userAgent: s.userAgent,
+      workspaceName: s.workspace?.name ?? null,
+      current: s.id === a.sessionId,
+      support: !!s.impersonatorUserId,
+    }));
+  }
+
+  async revokeSession(a: AuthContext, id: string) {
+    if (id === a.sessionId) throw Errors.conflict('This is the device you are using. Use Sign out instead.');
+    const out = await this.prisma.session.deleteMany({ where: { id, userId: a.userId } });
+    if (!out.count) throw Errors.notFound('Session');
+    await this.audit.record({ workspaceId: a.workspaceId || null, actorKind: 'user', actorId: a.userId, action: 'auth.session_revoked', targetType: 'user', targetId: a.userId, after: { sessionId: id }, ip: a.ip });
+    return { revoked: 1 };
+  }
+
+  async revokeOtherSessions(a: AuthContext) {
+    if (a.impersonatorUserId) throw Errors.forbidden('Support mode cannot change account security.');
+    const out = await this.prisma.session.deleteMany({ where: { userId: a.userId, id: { not: a.sessionId } } });
+    await this.audit.record({ workspaceId: a.workspaceId || null, actorKind: 'user', actorId: a.userId, action: 'auth.sessions_revoked', targetType: 'user', targetId: a.userId, after: { count: out.count }, ip: a.ip });
+    return { revoked: out.count };
+  }
+
+  /**
+   * Leave the current workspace. The only owner must hand over first, and a user cannot leave their last workspace
+   * (they would be locked out; deleting the account is a support request). This session moves to another workspace.
+   */
+  async leaveWorkspace(a: AuthContext) {
+    if (a.impersonatorUserId) throw Errors.forbidden('End support mode first.');
+    if (!a.workspaceId) throw Errors.noWorkspace();
+    const wsId = a.workspaceId;
+    const memberships = await this.prisma.workspaceMember.findMany({
+      where: { userId: a.userId },
+      include: { workspace: { select: { status: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    const mine = memberships.find((m) => m.workspaceId === wsId);
+    if (!mine) throw Errors.notFound('Workspace');
+    const next = AuthService.pickWorkspace(memberships.filter((m) => m.workspaceId !== wsId), null);
+    if (!next) throw Errors.conflict('This is your only workspace, so you cannot leave it. Create or join another workspace first.');
+    if (mine.role === 'owner') {
+      const owners = await this.prisma.workspaceMember.count({ where: { workspaceId: wsId, role: 'owner', deactivatedAt: null } });
+      if (owners <= 1) throw Errors.conflict('You are the only owner. Transfer ownership to someone else first (Settings → Team).');
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.workspaceMember.delete({ where: { workspaceId_userId: { workspaceId: wsId, userId: a.userId } } });
+      await this.audit.record({ workspaceId: wsId, actorKind: 'user', actorId: a.userId, action: 'team.leave', targetType: 'user', targetId: a.userId, before: { role: mine.role }, ip: a.ip }, tx);
+    });
+    const csrfToken = await this.sessions.switchWorkspace(a.sessionId, next);
+    await this.sessions.revokeForMember(a.userId, wsId); // other devices still pointed at the workspace
+    await this.prisma.user.update({ where: { id: a.userId }, data: { lastWorkspaceId: next } });
+    return this.profileFor(a.userId, next, csrfToken);
   }
 
   // ---------- multiple workspaces ----------

@@ -79,4 +79,23 @@ export function searchHelp(query: string, limit = 3): HelpArticle[] {
   return scored.sort((x, y) => y.score - x.score).slice(0, limit).map((x) => x.a);
 }
 
+/** Help centre (/help, docs/35 G30): each article's topic, so the page can group them. */
+const TOPIC: Record<string, string> = {
+  'start-new-automation': 'Making videos', 'run-gates-continue': 'Making videos', 'retry-skip-regenerate': 'Making videos',
+  'send-for-client-approval': 'Clients & approval', 'add-client-brand-kit': 'Clients & approval',
+  'connect-social-account': 'Publishing', 'schedule-publish-post': 'Publishing', 'analytics-overview': 'Publishing',
+  'ai-provider-keys-routing': 'AI & spend', 'ai-budgets-caps': 'AI & spend', 'plan-limit-dialog': 'AI & spend', 'simulation-mode': 'AI & spend',
+  'invite-team-member': 'Workspace & account', 'billing-plan-invoice-cancel': 'Workspace & account', 'notifications-weekly-digest': 'Workspace & account',
+  'switch-create-workspace': 'Workspace & account', 'account-security': 'Workspace & account', 'media-library-uploads': 'Making videos',
+};
+export const helpTopic = (id: string) => TOPIC[id] ?? 'More';
+
+/** The articles this person can act on (admin-only ones hidden from editors), best matches first when searching. */
+export function helpLibrary(isAdmin: boolean, q?: string) {
+  const pool = q?.trim() ? searchHelp(q, HELP_ARTICLES.length) : HELP_ARTICLES;
+  return pool
+    .filter((a) => isAdmin || a.minRole !== 'admin')
+    .map((a) => ({ id: a.id, title: a.title, body: a.body, href: a.href, topic: helpTopic(a.id), adminOnly: a.minRole === 'admin' }));
+}
+
 export { HELP_ARTICLES };

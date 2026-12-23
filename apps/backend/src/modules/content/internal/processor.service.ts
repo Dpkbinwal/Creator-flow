@@ -32,7 +32,7 @@ interface Ctx {
   loaded: Map<string, Promise<unknown>>;
   used: Set<ContextProvider>;
   /** The run's video with its effective settings (video override, else project default) — docs/23. */
-  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string };
+  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string; opportunityId: string | null };
   client: { name: string; lockedNiche: { title: string; audience: string } | null }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
 }
 
@@ -94,6 +94,7 @@ export class ContentProcessor {
       project: {
         id: project.id, videoId: video.id, workspaceId: project.workspaceId, title: settings.title, language: settings.language, topic: settings.topic,
         targetSeconds: settings.targetSeconds, voice: settings.voice, voiceSpeed: settings.voiceSpeed, clientId: project.clientId, brief: project.brief, videoMode: settings.videoMode,
+        opportunityId: project.opportunityId ?? null,
       },
       client,
       brand: { tone: kit?.tone ?? null, bannedWords: kit?.bannedWords ?? [], defaultVoice: kit?.defaultVoice ?? null },
@@ -192,7 +193,12 @@ export class ContentProcessor {
     const seen = new Set(used.map((u) => normHook(u.hook)));
     // docs/29 §8.3: the client's own stored passages come first, then live trend signals; the model never sees raw web text.
     const query = [niche, ctx.project.topic, ctx.project.brief?.slice(0, 400)].filter(Boolean).join(' ');
-    const corpus = await this.provide(ctx, 'idea-researcher', 'sources', query, () => this.intel.retrieve(ctx.project.clientId, query, 5).catch(() => []));
+    // docs/35 G38: a project made from an opportunity reads the passages that opportunity was found in first.
+    const fromOpp = ctx.project.opportunityId
+      ? await this.provide(ctx, 'idea-researcher', 'sources', `opportunity:${ctx.project.opportunityId}`, () => this.intel.opportunityPassages(ctx.project.clientId, ctx.project.opportunityId!).catch(() => []))
+      : [];
+    const searched = await this.provide(ctx, 'idea-researcher', 'sources', query, () => this.intel.retrieve(ctx.project.clientId, query, 5).catch(() => []));
+    const corpus = [...fromOpp, ...searched.filter((c) => !fromOpp.some((o) => o.url === c.url && o.text === c.text))].slice(0, 8);
     const signals: TrendSignal[] = [
       ...corpus.map((c) => ({ kind: 'source' as const, title: c.title.slice(0, 160), snippet: c.text.replace(/\s+/g, ' ').slice(0, 300), url: c.url })),
       ...(await trendSignalsFor(niche, ctx.project.language, signal)),

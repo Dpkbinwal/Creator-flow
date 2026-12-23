@@ -5,7 +5,7 @@
 import { confirmDialog } from '../../../../components/confirm';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { NODE_CAPABILITY, type NodeId } from '@cf/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CAP_SHORT } from '../../../../components/ai';
@@ -74,10 +74,11 @@ export default function AutomationStudio() {
 
   const enabledNodes = r?.steps.filter((s) => s.status !== 'disabled').map((s) => s.node).join(',');
   const estimate = useQuery({
-    queryKey: ['estimate', r?.templateKey, enabledNodes],
+    queryKey: ['estimate', r?.templateKey, enabledNodes, r?.videoId ?? r?.projectId ?? null],
     enabled: !!r,
     staleTime: Infinity,
-    queryFn: async () => (await api<{ costUsd: number }>(`/runs/estimate?templateKey=${r!.templateKey}${r!.templateKey === 'custom' ? `&nodes=${enabledNodes}` : ''}`)).data.costUsd,
+    // docs/35 G22: sized by the run's own video (its storyboard, scene modes and length).
+    queryFn: async () => (await api<{ costUsd: number }>(`/runs/estimate?templateKey=${r!.templateKey}${r!.templateKey === 'custom' ? `&nodes=${enabledNodes}` : ''}${r!.videoId ? `&videoId=${r!.videoId}` : r!.projectId ? `&projectId=${r!.projectId}` : ''}`)).data.costUsd,
   });
 
   // Follow mode: the inspector tracks whichever step needs attention (or is running) until the user picks one.
@@ -94,6 +95,12 @@ export default function AutomationStudio() {
     onSuccess: (d) => { qc.setQueryData(['run', id], d); qc.invalidateQueries({ queryKey: ['run-events', id] }); qc.invalidateQueries({ queryKey: ['runs'] }); },
   });
   const runCmd = (command: string) => act.mutate({ path: `/runs/${id}/commands`, body: { command } });
+  // docs/35 G21: a stopped run continues as a new run that keeps its finished steps.
+  const router = useRouter();
+  const restart = useMutation({
+    mutationFn: async () => (await api<{ runId: string }>(`/runs/${id}/restart`, { method: 'POST', body: {} })).data,
+    onSuccess: (d) => { qc.invalidateQueries({ queryKey: ['runs'] }); router.push(`/runs/${d.runId}`); },
+  });
   const stepCmd = async (node: string, command: string, sceneNo?: number) => {
     // docs/35 G1: regenerating an early step reruns everything built on it; say which steps before doing it.
     const after = command === 'regenerate' && !sceneNo ? rerunsAfter(r, node) : null;
@@ -172,6 +179,7 @@ export default function AutomationStudio() {
               {r.finishedAt && <Chip icon="check">Finished {new Date(r.finishedAt).toLocaleTimeString(undefined, { timeStyle: 'short' })}</Chip>}
               <Chip icon="code"><span className="font-mono">#{r.id.slice(0, 8)}</span></Chip>
               {!!r.options?.simulate && <Chip icon="flask">Test scenario</Chip>}
+              {r.options?.restartedFrom && <Link href={`/runs/${r.options.restartedFrom}`} className="hover:underline"><Chip icon="retry">Restarted from #{r.options.restartedFrom.slice(0, 8)}</Chip></Link>}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -238,6 +246,13 @@ export default function AutomationStudio() {
             <AskWhy context={{ kind: 'run', id: r.id, page: `/runs/${r.id}` }} question={`Why did ${failed.label} fail, and how do I fix it?`} />
           </div>
         )}
+        {r.status === 'cancelled' && (
+          <div data-testid="run-stopped" className="relative flex flex-wrap items-center gap-3 border-t border-line bg-surface-2/60 px-6 py-3">
+            <Icon name="stop" className="h-4 w-4 shrink-0 text-fg-3" />
+            <p className="min-w-0 flex-1 text-sm text-fg-2"><span className="font-medium text-fg">This run was stopped.</span> It can&apos;t be changed any more. Restart makes a new run that keeps the {done} finished step{done === 1 ? '' : 's'} and finished scenes, and continues from the first unfinished one.</p>
+            <Button onClick={() => restart.mutate()} disabled={restart.isPending} data-testid="run-restart"><Icon name="retry" className="h-3.5 w-3.5" />{restart.isPending ? 'Restarting…' : 'Restart'}</Button>
+          </div>
+        )}
         {r.status === 'paused' && (
           <p className="relative flex items-center gap-2 border-t border-line bg-surface-2/60 px-6 py-2.5 text-sm text-fg-2">
             <Icon name="pause" className="h-3.5 w-3.5" />Paused. Steps already running finish; nothing new starts until you resume.
@@ -245,7 +260,7 @@ export default function AutomationStudio() {
         )}
       </Card>
 
-      <ErrorBanner error={act.error} />
+      <ErrorBanner error={act.error ?? restart.error} />
       {gate && (
         <GateCard
           step={gate}

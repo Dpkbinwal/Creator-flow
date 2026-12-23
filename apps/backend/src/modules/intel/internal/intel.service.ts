@@ -347,6 +347,16 @@ export class IntelService implements OnApplicationBootstrap {
     return rows.map((r) => ({ chunkId: r.chunk_id, itemId: r.item_id, url: r.url, title: r.title, text: r.text, publishedAt: r.published_at }));
   }
 
+  /** docs/35 G38: the quoted passages an opportunity was found in (its citations), in the same shape as retrieve(). */
+  async opportunityPassages(clientId: string, opportunityId: string, k = 4): Promise<{ chunkId: string; itemId: string; url: string; title: string; text: string; publishedAt: Date | null }[]> {
+    const o = await this.prisma.intelOpportunity.findFirst({ where: { id: opportunityId, clientId }, select: { citations: true } });
+    const cites = (Array.isArray(o?.citations) ? o!.citations : []) as { itemId?: string; chunkId?: string | null; url?: string; title?: string; quote?: string; publishedAt?: string | null }[];
+    return cites
+      .filter((c) => c?.url && c.quote)
+      .slice(0, k)
+      .map((c) => ({ chunkId: c.chunkId ?? '', itemId: c.itemId ?? '', url: c.url!, title: c.title ?? c.url!, text: c.quote!, publishedAt: c.publishedAt ? new Date(c.publishedAt) : null }));
+  }
+
   // ───────────────────────── opportunities ─────────────────────────
 
   /** Re-cluster the client's recent items and upsert its opportunities (decided ones keep their status). */

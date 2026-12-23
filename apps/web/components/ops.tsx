@@ -316,7 +316,7 @@ export function TestAlertResult({ alert, onDismiss }: { alert: OpsAlertView; onD
         <p>Test alert sent{alert.count > 1 ? ` (×${alert.count})` : ''}. It is in the bell; deliveries:</p>
         <div className="mt-1.5"><Deliveries deliveries={alert.deliveries} /></div>
         {alert.deliveries.some((d) => d.status === 'simulated') && (
-          <p className="mt-1.5 text-fg-2">Simulated messages are recorded in Ops → Messages instead of being sent (no SMTP server or bot token configured yet).</p>
+          <p className="mt-1.5 text-fg-2">Simulated messages are recorded in Ops → Messages instead of being sent (real delivery is not switched on yet).</p>
         )}
       </div>
       <button type="button" onClick={onDismiss} aria-label="Dismiss" className="rounded-ctl p-1 text-fg-3 hover:bg-surface-2 hover:text-fg"><Icon name="x" className="h-3.5 w-3.5" /></button>

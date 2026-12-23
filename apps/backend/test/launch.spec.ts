@@ -26,10 +26,10 @@ const nextIp = () => `10.${ipBase}.55.${ipSeq++}`;
 jest.setTimeout(120_000);
 
 interface Session { agent: TestAgent; csrf: string; workspaceId: string; userId: string }
-async function login(key: string, role: 'admin' | 'editor', workspaceId?: string): Promise<Session> {
+async function login(key: string, role: 'admin' | 'editor', workspaceId?: string, platformRole: 'none' | 'support' | 'superadmin' = 'none'): Promise<Session> {
   const wsId = workspaceId ?? (await prisma.workspace.create({ data: { name: `Launch ${key}` } })).id;
   const email = `l-${key}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@test.local`;
-  const user = await prisma.user.create({ data: { email, name: `Lee ${key}`, passwordHash: await hashPassword(PW) } });
+  const user = await prisma.user.create({ data: { email, name: `Lee ${key}`, passwordHash: await hashPassword(PW), platformRole } });
   await prisma.workspaceMember.create({ data: { workspaceId: wsId, userId: user.id, role } });
   const agent = request.agent(app.getHttpServer());
   const r = await agent.post(`${API}/auth/login`).set('X-Forwarded-For', nextIp()).send({ email, password: PW });
@@ -54,6 +54,8 @@ const signed = (payload: object, secret = 'sim-meta-app-secret') => {
 let admin: Session;
 let editor: Session;
 let other: Session;
+let staff: Session; // docs/35 G28: platform staff own the go-live checklist
+let staff2: Session;
 
 beforeAll(async () => {
   prisma = new PrismaClient();
@@ -64,6 +66,8 @@ beforeAll(async () => {
   admin = await login('admin', 'admin');
   editor = await login('editor', 'editor', admin.workspaceId);
   other = await login('other', 'admin');
+  staff = await login('staff', 'admin', undefined, 'superadmin');
+  staff2 = await login('staff2', 'admin', undefined, 'support');
 });
 afterAll(async () => {
   await app?.close();
@@ -71,8 +75,8 @@ afterAll(async () => {
 });
 
 describe('go-live checklist', () => {
-  it('lists every item with automatic results; simulated subsystems and missing evidence block; editors cannot see it', async () => {
-    const r = await get(admin, '/launch');
+  it('lists every item with automatic results; simulated subsystems and missing evidence block; only platform staff see it', async () => {
+    const r = await get(staff, '/launch');
     expect(r.status).toBe(200);
     expect(r.body.items).toHaveLength(25);
     const by = Object.fromEntries(r.body.items.map((i: { key: string }) => [i.key, i]));
@@ -87,41 +91,47 @@ describe('go-live checklist', () => {
     expect(r.body.decision).toBeNull();
     expect(r.body.build).toMatchObject({ environment: 'test', version: expect.stringMatching(/^\d+\.\d+\.\d+$/) });
     expect((await get(editor, '/launch')).status).toBe(403);
+    // docs/35 G28: a customer's admin never gets the operator's checklist (BitLocker, encryption key, chaos tests).
+    expect((await get(admin, '/launch')).status).toBe(403);
+    expect((await send(admin, 'put', '/launch/items/bitlocker', { status: 'done', note: 'Device encryption on' })).status).toBe(403);
+    expect((await send(admin, 'post', '/launch/decision', { note: 'Go live on Monday with both pilots' })).status).toBe(403);
   });
 
   it('manual sign-off needs a note, a waiver a reason; automatic items cannot be signed; every change is audited', async () => {
-    expect((await send(admin, 'put', '/launch/items/bitlocker', { status: 'done' })).status).toBe(400);
-    expect((await send(admin, 'put', '/launch/items/bitlocker', { status: 'waived', note: 'later' })).status).toBe(400);
-    expect((await send(admin, 'put', '/launch/items/ai_providers', { status: 'done', note: 'keys added' })).status).toBe(409);
-    expect((await send(admin, 'put', '/launch/items/nope', { status: 'done', note: 'x x x' })).status).toBe(404);
-    const r = await send(admin, 'put', '/launch/items/bitlocker', { status: 'done', note: 'Device encryption on, checked 27 Nov' });
+    expect((await send(staff, 'put', '/launch/items/bitlocker', { status: 'done' })).status).toBe(400);
+    expect((await send(staff, 'put', '/launch/items/bitlocker', { status: 'waived', note: 'later' })).status).toBe(400);
+    expect((await send(staff, 'put', '/launch/items/ai_providers', { status: 'done', note: 'keys added' })).status).toBe(409);
+    expect((await send(staff, 'put', '/launch/items/nope', { status: 'done', note: 'x x x' })).status).toBe(404);
+    const r = await send(staff, 'put', '/launch/items/bitlocker', { status: 'done', note: 'Device encryption on, checked 27 Nov' });
     expect(r.status).toBe(200);
     const item = r.body.items.find((i: { key: string }) => i.key === 'bitlocker');
-    expect(item).toMatchObject({ status: 'done', blocking: false, signedBy: 'Lee admin', detail: 'Device encryption on, checked 27 Nov' });
-    const w = await send(admin, 'put', '/launch/items/youtube_audit', { status: 'waived', note: 'Private uploads accepted by the Business Owner until the audit passes' });
+    expect(item).toMatchObject({ status: 'done', blocking: false, signedBy: 'Lee staff', detail: 'Device encryption on, checked 27 Nov' });
+    // One checklist for the installation: another staff member, in another workspace, sees the same sign-off.
+    expect((await get(staff2, '/launch')).body.items.find((i: { key: string }) => i.key === 'bitlocker')).toMatchObject({ status: 'done', signedBy: 'Lee staff' });
+    const w = await send(staff, 'put', '/launch/items/youtube_audit', { status: 'waived', note: 'Private uploads accepted by the Business Owner until the audit passes' });
     expect(w.body.items.find((i: { key: string }) => i.key === 'youtube_audit')).toMatchObject({ status: 'waived', blocking: false });
-    const audit = await prisma.auditLog.findMany({ where: { workspaceId: admin.workspaceId, action: 'launch.sign' } });
+    const audit = await prisma.auditLog.findMany({ where: { actorId: staff.userId, action: 'launch.sign' } });
     expect(audit).toHaveLength(2);
+    expect(audit.every((x) => x.workspaceId === null)).toBe(true); // installation-wide, not a customer's audit log
     // Reopen → open again.
-    const o = await send(admin, 'put', '/launch/items/bitlocker', { status: 'open' });
+    const o = await send(staff2, 'put', '/launch/items/bitlocker', { status: 'open' });
     expect(o.body.items.find((i: { key: string }) => i.key === 'bitlocker')).toMatchObject({ status: 'open', signedBy: null });
-    // Other workspace sees its own checklist.
-    expect((await get(other, '/launch')).body.items.find((i: { key: string }) => i.key === 'youtube_audit').status).toBe('open');
+    expect(await prisma.launchItem.count({ where: { workspaceId: { not: '00000000-0000-0000-0000-000000000000' } } })).toBe(0);
   });
 
   it('the go-live decision is refused while required items block, naming them; nothing to withdraw', async () => {
-    expect((await send(admin, 'post', '/launch/decision', { note: 'short' })).status).toBe(400);
-    const r = await send(admin, 'post', '/launch/decision', { note: 'Go live on Monday with both pilots' });
+    expect((await send(staff, 'post', '/launch/decision', { note: 'short' })).status).toBe(400);
+    const r = await send(staff, 'post', '/launch/decision', { note: 'Go live on Monday with both pilots' });
     expect(r.status).toBe(409);
     expect(r.body.error.details.blocking).toEqual(expect.arrayContaining(['ai_providers', 'platform_credentials', 'uat_po', 'uat_bo']));
     expect(r.body.error.details.blocking).not.toContain('youtube_audit'); // waived above
     expect(r.body.error.details.blocking).not.toContain('payments'); // optional
-    expect((await send(admin, 'delete', '/launch/decision')).status).toBe(409);
+    expect((await send(staff, 'delete', '/launch/decision')).status).toBe(409);
   });
 
   it('with every required item ready the Business Owner records the decision; reopening an item withdraws it', async () => {
-    // Make the automatic items pass in this workspace where data can: keys are counted per workspace, the rest is global.
-    const s = await login('ready', 'admin');
+    // Every manual item signed for the installation; the automatic ones this test environment cannot satisfy still block.
+    const s = staff;
     const view = (await get(s, '/launch')).body;
     for (const i of view.items.filter((x: { kind: string }) => x.kind === 'manual')) {
       expect((await send(s, 'put', `/launch/items/${i.key}`, { status: 'done', note: 'Checked in the GA rehearsal' })).status).toBe(200);
@@ -149,11 +159,11 @@ describe('UAT feedback per video', () => {
     const list = await get(editor, `/projects/${v.projectId}/uat-feedback`);
     expect(list.body.items).toHaveLength(2);
 
-    const uat = (await get(admin, '/launch')).body.uat;
+    const uat = (await get(staff, '/launch')).body.uat;
     expect(uat).toMatchObject({ entries: 2, videos: 1, usablePct: 100, avgMinutes: 10, approvalClearPct: 50, errorPct: 50 });
     expect(uat.perClient).toEqual([expect.objectContaining({ name: 'Brewline Cafés', videos: 1, usablePct: 100 })]);
     expect(uat.recentErrors[0]).toMatchObject({ clientName: 'Brewline Cafés', errors: 'Approval link expired before the client opened it', by: 'Lee admin' });
-    const item = (await get(admin, '/launch')).body.items.find((i: { key: string }) => i.key === 'uat_feedback');
+    const item = (await get(staff, '/launch')).body.items.find((i: { key: string }) => i.key === 'uat_feedback');
     expect(item.detail).toContain('Brewline Cafés: 1');
     // isolation
     expect((await get(other, `/projects/${v.projectId}/uat-feedback`)).status).toBe(404);

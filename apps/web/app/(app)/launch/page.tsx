@@ -9,7 +9,7 @@ import { Icon, type IconName } from '../../../components/icons';
 import { Badge, Button, Card, Empty, ErrorBanner, PageHeader, Skeleton, Spinner, Textarea } from '../../../components/ui';
 import {
   LAUNCH_GROUP_LABEL, LAUNCH_GROUPS, UAT_MIN_CLIENTS, UAT_MIN_VIDEOS_PER_CLIENT,
-  type LaunchGroup, type LaunchItemView, type LaunchView, type UatSummary, atLeast } from '../../../lib/api';
+  type LaunchGroup, type LaunchItemView, type LaunchView, type UatSummary } from '../../../lib/api';
 import { useDecide, useLaunch, useSignItem, useWithdraw } from '../../../lib/launch';
 import { useMe } from '../../../lib/session';
 
@@ -24,16 +24,17 @@ const fmt = (iso: string) => new Date(iso).toLocaleString('en-US', { month: 'sho
 
 export default function LaunchPage() {
   const { data: me } = useMe();
-  const isAdmin = atLeast(me?.role, 'admin');
-  const q = useLaunch(isAdmin);
+  // docs/35 G28: the go-live checklist is about the installation (backups, BitLocker, keys), so only platform staff see it.
+  const isStaff = !!me && me.platformRole !== 'none';
+  const q = useLaunch(isStaff);
   const [filter, setFilter] = useState<'all' | 'blocking'>('all');
 
   if (!me) return <Spinner />;
-  if (!isAdmin) {
+  if (!isStaff) {
     return (
       <>
         <PageHeader title="Launch readiness" crumbs={[{ label: 'Admin' }, { label: 'Launch' }]} />
-        <Empty title="Only admins can see the launch checklist" body="UAT feedback is on each video's page (AI Video Studio → the final video)." />
+        <Empty title="The launch checklist is for the platform team" body="UAT feedback is on each video's page (AI Video Studio → the final video)." />
       </>
     );
   }
@@ -43,7 +44,7 @@ export default function LaunchPage() {
       <PageHeader
         title="Launch readiness"
         crumbs={[{ label: 'Admin' }, { label: 'Launch' }]}
-        subtitle="Everything that must be true before going live: measured from the system, or signed off by the person responsible."
+        subtitle="Everything that must be true before this installation goes live: measured from the system, or signed off by the person responsible. Shared by the whole platform team."
         actions={v && <span className="inline-flex h-9 items-center gap-2 rounded-ctl border border-line px-3 text-sm text-fg-2" title={`Started ${fmt(v.build.startedAt)}`}><Icon name="code" className="h-4 w-4 text-fg-3" />v{v.build.version}{v.build.commit ? ` · ${v.build.commit.slice(0, 7)}` : ''} · {v.build.environment}</span>}
       />
       {q.error && !v && <ErrorBanner error={q.error} />}

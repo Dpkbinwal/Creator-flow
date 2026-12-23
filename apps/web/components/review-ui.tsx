@@ -4,7 +4,7 @@
 // comment list pinned to timestamps (click to seek), a composer that pins to the player's current time, and status
 // badges. No data-layer imports here, so the portal bundle stays free of the app's session and socket code.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { ApprovalStatus, ReviewCommentView } from '../lib/api';
+import type { ApprovalStatus, ReviewCommentView, SceneSpan } from '../lib/api';
 import { Icon } from './icons';
 import { Badge, Button, Textarea } from './ui';
 
@@ -125,8 +125,10 @@ export function markersFrom(comments: ReviewCommentView[]): Marker[] {
  * The 9:16 review player (max 70 vh): poster, a big play button, a scrub bar with a marker per comment (click a
  * marker to jump there), time, mute and full screen. Keyboard: Space / K play-pause, J / L ±5 s, arrows ±1 s.
  */
-export function ReviewPlayer({ player, src, poster, label, comments, activeId, onMarker, globalKeys, className, brand, size }: {
+export function ReviewPlayer({ player, src, poster, label, comments, activeId, onMarker, globalKeys, className, brand, size, scenes }: {
   player: PlayerApi; src: string; poster?: string | null; label: string; comments: ReviewCommentView[]; activeId?: string | null;
+  /** docs/35 G11: scene bands under the scrub bar (click one to jump to its start). */
+  scenes?: SceneSpan[];
   onMarker?: (id: string) => void; globalKeys?: boolean; className?: string; brand?: React.ReactNode;
   /** docs/29 V9: the video's frame; the player takes its shape (9:16 when unknown). */
   size?: { width?: number | null; height?: number | null } | null;
@@ -138,6 +140,7 @@ export function ReviewPlayer({ player, src, poster, label, comments, activeId, o
   const rail = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const markers = useMemo(() => markersFrom(comments), [comments]);
+  const sceneOfT = scenes?.find((s) => t >= s.startMs && t < s.endMs)?.sceneNo ?? null;
   // Signed URLs change on every refetch; swapping them would reload the video and lose the position. Keep the first
   // one unless the file itself changes, or loading failed (then the fresh URL is used on "Try again").
   const [file, setFile] = useState({ src, poster });
@@ -247,6 +250,18 @@ export function ReviewPlayer({ player, src, poster, label, comments, activeId, o
           <span className="absolute left-0 top-[14px] h-1 rounded-full bg-accent" style={{ width: pct(t) }} />
           <span className="absolute top-[9px] h-3.5 w-3.5 -translate-x-1/2 rounded-full bg-fg shadow-[0_0_0_3px_var(--accent-soft)]" style={{ left: pct(t) }} />
         </div>
+        {scenes?.map((s, i) => (
+          <button
+            key={s.sceneNo}
+            type="button"
+            data-testid="scene-band"
+            title={`Scene ${s.sceneNo} · ${fmtClock(s.startMs)}–${fmtClock(s.endMs)}`}
+            aria-label={`Jump to scene ${s.sceneNo} at ${fmtClock(s.startMs)}`}
+            onClick={() => seek(s.startMs)}
+            className={cx('absolute bottom-0 h-[5px] rounded-[2px] hover:h-[7px] focus-visible:outline-offset-2', i % 2 ? 'bg-fg/25' : 'bg-fg/15', sceneOfT === s.sceneNo && '!bg-accent/70')}
+            style={{ left: `calc(${pct(s.startMs)} + 1px)`, width: `calc(${pct(s.endMs - s.startMs)} - 2px)` }}
+          />
+        ))}
         {markers.map((m) => (
           <button
             key={m.id}
@@ -269,6 +284,7 @@ export function ReviewPlayer({ player, src, poster, label, comments, activeId, o
           <Icon name={playing ? 'pause' : 'play'} className="h-3.5 w-3.5" /><span aria-hidden>{playing ? 'Pause' : 'Play'}</span>
         </Button>
         <span className="font-mono text-sm tabular-nums text-fg-2" aria-hidden>{fmtClock(t)} / {fmtClock(total)}</span>
+        {sceneOfT !== null && <span className="text-xs text-fg-3" data-testid="player-scene">Scene {sceneOfT}</span>}
         <span className="flex-1" />
         <button type="button" onClick={() => setMuted((m) => !m)} aria-pressed={muted} aria-label={muted ? 'Unmute' : 'Mute'} className="grid h-8 w-8 place-items-center rounded-ctl text-fg-2 hover:bg-surface-2 hover:text-fg">
           <Icon name={muted ? 'mute' : 'volume'} className="h-4 w-4" />
@@ -286,6 +302,31 @@ export function ReviewPlayer({ player, src, poster, label, comments, activeId, o
         </p>
       )}
     </div>
+  );
+}
+
+// ───────────────────────── captions ─────────────────────────
+
+/** The caption text with times (click one to jump there); the line playing now is highlighted. */
+export function Captions({ captions, player }: { captions: { startMs: number; endMs: number; text: string }[]; player: PlayerApi }) {
+  const sorted = useMemo(() => [...captions].sort((a, b) => a.startMs - b.startMs), [captions]);
+  if (!sorted.length) return null;
+  const nowIdx = sorted.findIndex((c) => player.t >= c.startMs && player.t < c.endMs);
+  return (
+    <details className="group rounded-card border border-line bg-surface">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
+        <span className="font-medium">Caption text <span className="font-mono text-sm text-fg-3">{sorted.length}</span></span>
+        <Icon name="down" className="h-4 w-4 text-fg-3 transition-transform group-open:rotate-180" />
+      </summary>
+      <ol aria-label="Captions" className="divide-y divide-line border-t border-line">
+        {sorted.map((c, i) => (
+          <li key={i} className={cx('flex gap-3 px-4 py-2', i === nowIdx && 'bg-accent-soft')}>
+            <TimeChip ms={c.startMs} onSeek={player.seek} />
+            <span className="min-w-0 break-words text-base">{c.text}</span>
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
 
@@ -363,6 +404,7 @@ function CommentItem({ c, viewer, reply, onSeek, onResolve }: {
           <b className="text-sm font-semibold">{c.authorName}</b>
           <span className="text-xs text-fg-3">{who} · <time dateTime={c.createdAt} title={fmtWhen(c.createdAt)}>{fmtAgo(c.createdAt)}</time></span>
           {!reply && <TimeChip ms={c.atMs} onSeek={onSeek ? (ms) => onSeek(ms, c.id) : undefined} />}
+          {!reply && c.sceneNo ? <span data-testid="comment-scene" className="rounded-full border border-line-2 px-1.5 text-xs text-fg-2">Scene {c.sceneNo}</span> : null}
           {c.isDecision && <Badge tone="bad">Change request</Badge>}
           {c.resolvedAt && <span className="inline-flex items-center gap-1 text-xs text-ok"><Icon name="check" className="h-3 w-3" />Resolved</span>}
         </div>

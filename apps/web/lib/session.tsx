@@ -3,6 +3,12 @@ import { useQuery } from '@tanstack/react-query';
 import { api, ApiError, setCsrf, type Me } from './api';
 import { applyAppearance } from './theme';
 
+/** Platform staff (support or super admin): operator pages and hints (docs/35 G28–G30). Customers never see server setup advice. */
+export function useIsStaff() {
+  const { data } = useMe();
+  return !!data && data.platformRole !== 'none';
+}
+
 /** Current user. 401 → null (callers redirect to /login). Also keeps CSRF token and theme in sync. */
 export function useMe() {
   return useQuery({

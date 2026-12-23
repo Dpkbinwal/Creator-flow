@@ -117,7 +117,9 @@ export class ProductionService {
     const extras = await this.prisma.mediaVersion.findMany({ where: { videoId, master: false } });
     const final = versions[0] ?? null;
     const nodes = run ? (await this.prisma.workflowStep.findMany({ where: { runId: run.id, status: { not: 'disabled' } }, select: { node: true } })).map((x) => x.node as NodeId) : [];
-    const estimate = nodes.length ? await this.gateway.estimate(a.workspaceId, nodes, projectId, settings.videoMode) : { costUsd: 0 };
+    // docs/35 G22: priced on this video's scenes, each in its own mode and length.
+    const shape = { targetSeconds: settings.targetSeconds, scenes: scenes.map((s) => ({ durationMs: s.durationMs, videoModeOverride: s.modeOverridden ? s.mode : null, assetId: sb?.scenes.find((x) => x.sceneNo === s.sceneNo)?.assetId ?? null })) };
+    const estimate = nodes.length ? await this.gateway.estimate(a.workspaceId, nodes, projectId, settings.videoMode as VideoMode, shape) : { costUsd: 0 };
     return {
       projectId, videoId, runId: run?.id ?? null, runStatus: run?.status ?? null, videoMode: settings.videoMode as VideoMode, storyboardVersion: sb?.version ?? null,
       scenes, final: final ? this.versionView(final, extras) : null, versions: versions.map((v) => this.versionView(v, extras)), qc: await this.qcView(final?.qc ?? null),

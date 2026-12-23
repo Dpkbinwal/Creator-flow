@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { createHash, randomBytes } from 'crypto';
-import type { BatchLinkCreated, BatchLinkView, BatchPortalItem, BatchPortalView, CreateBatchLinkBody } from '@cf/shared';
+import type { BatchLinkCreated, BatchLinkView, BatchPortalItem, BatchPortalView, CreateBatchLinkBody, ReviewCommentBody } from '@cf/shared';
 import { config, webPublicUrl } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
@@ -140,11 +140,14 @@ export class BatchReviewService {
       where: { projectId, OR: [{ status: { in: ['in_review', 'late'] } }, { updatedAt: { gte: weekAgo }, status: { in: ['approved', 'scheduled', 'published', 'skipped'] } }] },
       orderBy: [{ slotAt: { sort: 'asc', nulls: 'last' } }, { seq: 'asc' }], take: 100,
     });
-    const approvals = videos.length ? await this.prisma.approval.findMany({ where: { videoId: { in: videos.map((v) => v.id) }, status: { not: 'void' } }, include: { mediaVersion: true }, orderBy: { createdAt: 'desc' } }) : [];
+    const approvals = videos.length ? await this.prisma.approval.findMany({ where: { videoId: { in: videos.map((v) => v.id) }, status: { not: 'void' } }, include: { mediaVersion: true, comments: true }, orderBy: { createdAt: 'desc' } }) : [];
+    // docs/35 G13: live links (and what is scheduled) per video.
+    const posts = videos.length ? await this.prisma.post.findMany({ where: { videoId: { in: videos.map((v) => v.id) }, status: { in: ['scheduled', 'queued', 'uploading', 'processing', 'published'] } }, select: { videoId: true, platform: true, status: true, permalink: true, publishAt: true, publishedAt: true }, orderBy: { publishAt: 'asc' } }) : [];
     const items: BatchPortalItem[] = [];
     for (const v of videos) {
       const s = settingsOf(p, v);
       const ap = approvals.find((x) => x.videoId === v.id);
+      const timeline = ap ? await this.approvals.sceneTimeline(ap.runId ?? ap.mediaVersion.runId, ap.mediaVersion.id) : [];
       items.push({
         videoId: v.id, seq: v.seq, title: videoTitle(p, v), topic: s.topic, videoStatus: v.status, slotAt: s.publishAt?.toISOString() ?? null, platforms: s.platforms,
         lateDecision: (v.lateDecision as BatchPortalItem['lateDecision']) ?? null,
@@ -153,7 +156,12 @@ export class BatchReviewService {
           // Short-lived signed URLs from storage: the page has no session, so the same-origin /media route can't serve it.
           videoUrl: await this.media.signedUrl(ap.mediaVersion.assetId, 3600), posterUrl: ap.mediaVersion.thumbAssetId ? await this.media.signedUrl(ap.mediaVersion.thumbAssetId, 3600) : null,
           durationMs: ap.mediaVersion.durationMs, decidedByName: ap.decidedByName, decisionComment: ap.decisionComment,
+          width: ap.mediaVersion.width, height: ap.mediaVersion.height,
+          comments: ap.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.approvals.commentView(c, timeline)),
+          captions: await this.approvals.captions(ap.runId ?? ap.mediaVersion.runId, ap.mediaVersion.id),
+          scenes: timeline,
         } : null,
+        posts: posts.filter((x) => x.videoId === v.id).map((x) => ({ platform: x.platform, status: x.status, permalink: x.status === 'published' ? x.permalink : null, publishAt: x.publishAt?.toISOString() ?? null, publishedAt: x.publishedAt?.toISOString() ?? null })),
       });
     }
     const colors = (p.client.brandKit?.colors ?? {}) as Record<string, string>;
@@ -173,6 +181,15 @@ export class BatchReviewService {
     const ap = await this.prisma.approval.findFirst({ where: { id: approvalId, projectId: link.projectId } });
     if (!ap) throw Errors.notFound('Video');
     await this.approvals.clientDecideOnProject(ap.id, { ...body, linkId: link.id, ip });
+    return this.portalView(link.projectId, link.expiresAt, link.message);
+  }
+
+  /** docs/35 G13: a time-pinned comment on one video of the link's project (the approval must belong to it). */
+  async comment(header: string | undefined, approvalId: string, body: ReviewCommentBody, ip: string | null) {
+    const link = await this.resolve(header, ip);
+    const ap = await this.prisma.approval.findFirst({ where: { id: approvalId, projectId: link.projectId } });
+    if (!ap) throw Errors.notFound('Video');
+    await this.approvals.clientCommentOn(ap.id, body, { projectLinkId: link.id }, ip);
     return this.portalView(link.projectId, link.expiresAt, link.message);
   }
 

@@ -170,6 +170,22 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-23 — Flow gaps batch 3 (docs/35) ✅
+- Batch 3 (G11, G13, G21, G22, G24, G26–G30, G38) fixed:
+  - G11: client comments carry the scene they were made on (`sceneAt()` over the render's scene timeline). The review player has a scene band; the Video Studio shows open client comments per scene, and the Regenerate dialog starts with them.
+  - G13: the project batch review link takes time-pinned comments (`POST review/batch/approvals/:id/comments`), shows captions and scenes, and lists each video's posts with the live link.
+  - G21: `POST runs/:id/restart` for a stopped run: a new run keeps every finished step and scene and continues from the first unfinished one. Step commands on a stopped run say to restart; the run page has a Restart banner.
+  - G22: the estimate follows length (`targetSeconds`) and the storyboard: scene count, each scene's seconds and mode (per-scene override); scenes with their own picture skip the image. A Premium 60 s full run is now $3 (was a fixed 8 × 5 s).
+  - G24: `GET /runs` pages by cursor with client/status/search filters; `GET /runs/stats` sums runs and spend in SQL. /runs and /projects page with "Load more"; /projects has a spend column and multi-select Set active / Archive.
+  - G26: approvals open the reviewed video; the Studio mode picker shows the video's own mode.
+  - G27: Settings → Security: change email (link to the new address, migration **0072** `auth_tokens.new_email`, notice to the old one), change password (signs out other devices, notice), sessions list with sign out, Leave workspace (not the only owner, not the last workspace). Three new Account email templates.
+  - G28: the launch checklist is installation-wide (migration **0071**) and for platform staff only.
+  - G29: `.env` / SMTP / circuit-breaker wording for staff only; "All local" only where a GPU is found.
+  - G30: `/help` from the assistant's help library (`GET assistant/help`, admin articles hidden from editors, search); `/guide` is staff-only.
+  - G38: "Use for a project" sends `opportunityId` (migration **0073** `projects.opportunity_id`): length, platforms, topic and a brief (angle, hooks, sources) are prefilled and editable; the server marks the idea used; research reads its cited passages first.
+- Migrations 0071–0073 applied to the dev DB with `prisma db execute`; Prisma client regenerated.
+- Tests: new `test/flow-gaps-batch3.spec.ts` (12 pass); `launch.spec.ts` rewritten for staff-only; `phase3.spec.ts` estimate now $3. Affected suites pass in one run: 16 suites, 163 tests (launch, phase1, phase3, phase5, phase10-tenancy, email-templates, email-templates-api, assistant, g5-approval-pages, multi-video p1/p5, withdraw-review, stage5-intel, batches 1–3). Backend and web typecheck clean.
+
 ### 2026-12-23 — Flow gaps batch 2 (docs/35) ✅
 - Batch 2 (G9, G10, G15, G16, G19, G20, G23, G37, G39–G43) fixed:
   - G9: client comments, "asked for changes" and "approved" reach the team's bell (`review_comment`, `approval_changes_requested` (medium, emailed by default), `approval_approved`). Only client decisions notify; each notice clears when it is handled.

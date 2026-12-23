@@ -74,6 +74,7 @@ export interface Client { id: string; name: string; contactEmail: string | null;
 export interface BrandKit { id: string; clientId: string; colors: Record<string, string>; fonts: Record<string, string>; tone: string | null; bannedWords: string[]; defaultVoice: string | null; musicStyle: string | null; /** docs/26 */ captionStyle: CaptionStyle | null; /** FR-WS-02 */ logoAssetId: string | null; /** FR-REN-01 */ introOutro: boolean; version: number }
 // G5, NFR-PRV-04: client offboarding (export, then delete). The view lives in @cf/shared (api.ts).
 export type { ClientOffboardingView, OffboardingStatus } from '@cf/shared';
+export type { SessionView } from '@cf/shared';
 export interface Project { aspectRatio?: '9x16' | '16x9' | '1x1'; id: string; clientId: string; client?: { name: string }; title: string; videoMode: VideoMode; platforms: Platform[]; language: string; publishAt: string | null; status: 'draft' | 'active' | 'archived'; noFreeTiers: boolean; budgetCap: number | null; motionWriter?: string | null; /** docs/29 V10 */ motionTemplateKey?: string | null; stockFootage?: boolean; /** FR-REN-04 */ extraFormats?: ('1x1' | '16x9')[]; version: number; createdAt: string; updatedAt: string;
   // Phase 4 (content steps). Optional so a response without them still type-checks.
   topic?: string | null; targetSeconds?: number; voice?: string | null; voiceSpeed?: number;
@@ -101,7 +102,7 @@ export interface Run {
   id: string; projectId: string; projectTitle?: string; templateKey: string; status: RunStatus; gateReason: string | null;
   /** docs/23: the video this run makes (#seq, display title). */
   videoId?: string; videoTitle?: string; videoSeq?: number | null;
-  costActual: number; startedAt: string; finishedAt: string | null; options: { simulate?: unknown }; steps: RunStep[];
+  costActual: number; startedAt: string; finishedAt: string | null; options: { simulate?: unknown; restartedFrom?: string }; steps: RunStep[];
   /** docs/35 G23: regenerations allowed per step in this workspace (0 = no limit). */
   regenLimit?: number;
 }
@@ -109,6 +110,11 @@ export interface RunSummary {
   id: string; projectId: string; projectTitle?: string; status: RunStatus; gateReason: string | null; templateKey: string;
   videoId?: string;
   costActual: number; startedAt: string; finishedAt: string | null; progress: { done: number; total: number }; currentNode: string | null;
+}
+/** GET /runs/stats (docs/35 G24): over every run, not a page. */
+export interface RunStats {
+  runs: number; completed: number; failed: number; live: number; spendUsd: number;
+  byProject: { projectId: string; runs: number; completed: number; failed: number; live: number; spendUsd: number; lastRunAt: string | null }[];
 }
 export interface RunEvent { id: string; stepId: string | null; taskId: string | null; type: string; message: string; provider: string | null; costUsd: number | null; latencyMs: number | null; at: string }
 export interface Template { key: string; label: string; nodes: string[] | null }
@@ -136,7 +142,7 @@ export type {
 // ---------- client approval (Phase 6) ----------
 // The views live in @cf/shared (packages/shared/src/approval.ts).
 export type {
-  ApprovalCounts, ApprovalPage, ApprovalStatus, ApprovalView, ReviewCommentView, ReviewLinkView, ReviewPortalView, SendForReviewBody, SendForReviewResult,
+  ApprovalCounts, ApprovalPage, ApprovalStatus, ApprovalView, ReviewCommentView, ReviewLinkView, ReviewPortalView, SceneSpan, SendForReviewBody, SendForReviewResult,
 } from '@cf/shared';
 // ---------- publishing (Phase 7) ----------
 // The views and the per-platform rules live in @cf/shared (packages/shared/src/publishing.ts).
@@ -151,7 +157,7 @@ export { ANALYTICS_TRACK_DAYS } from '@cf/shared';
 /** PATCH /posts/:id (UpdatePostBody in @cf/shared). `publishAt: null` = now. */
 export interface UpdatePost { title?: string; caption?: string; hashtags?: string[]; visibility?: 'public' | 'unlisted' | 'private'; firstComment?: string | null; publishAt?: string | null }
 /** GET /runs/estimate */
-export interface RunEstimate { costUsd: number; lines: { node: string; providerId: string | null; costUsd: number; reason?: string }[]; simulated: boolean; note?: string }
+export interface RunEstimate { costUsd: number; lines: { node: string; providerId: string | null; costUsd: number; reason?: string; scenes?: number }[]; simulated: boolean; note?: string; /** docs/35 G22: what the visual steps were priced on */ scenes?: number; seconds?: number }
 
 /** GET that maps 404 ("not generated yet") to null. */
 export async function getOrNull<T>(path: string): Promise<T | null> {

@@ -80,7 +80,10 @@ export default function StartRun() {
 
   // FR-VID-01/04: the estimate for the project's video mode; all three modes are fetched, so switching is instant.
   const visual = nodes.some((n) => ['image', 'video', 'edit'].includes(n));
-  const est = useModeEstimates({ projectId: id, templateKey, nodes: templateKey === 'custom' ? nodes.filter((n) => n !== 'start') : undefined, enabled: !!p && nodes.length > 0 });
+  // docs/35 G22: a run that makes a new storyboard is priced on the chosen length; otherwise on the video's storyboard.
+  const lengthSecs = Number(seconds);
+  const estSeconds = nodes.includes('story') && Number.isInteger(lengthSecs) && lengthSecs >= 15 && lengthSecs <= 180 ? lengthSecs : undefined;
+  const est = useModeEstimates({ projectId: id, templateKey, nodes: templateKey === 'custom' ? nodes.filter((n) => n !== 'start') : undefined, enabled: !!p && nodes.length > 0, targetSeconds: estSeconds });
   const mode: VideoMode = picked ?? (scope.videoId ? video?.settings.videoMode : undefined) ?? p?.videoMode ?? 'cheap';
   const estimate = est.data[mode];
 
@@ -299,6 +302,7 @@ export default function StartRun() {
                   <span className="font-mono text-[30px] font-semibold leading-9 tracking-tight" data-testid="run-estimate">{estimate ? `~${fmtUsd(estimate.costUsd)}` : est.error ? 'unavailable' : '…'}</span>
                   {visual && <span className="text-sm text-fg-3">in {mode[0].toUpperCase() + mode.slice(1)} mode</span>}
                 </p>
+                {visual && estimate?.scenes ? <p className="relative mt-0.5 text-xs text-fg-3" data-testid="estimate-shape">{estimate.scenes} scenes · {estimate.seconds} s{estSeconds ? '' : ' (the current storyboard)'}</p> : null}
                 {estimate?.note && <p className="relative mt-0.5 text-xs text-fg-3">{estimate.note}</p>}
                 {p?.budgetCap != null && estimate && (
                   <div className="relative mt-3">

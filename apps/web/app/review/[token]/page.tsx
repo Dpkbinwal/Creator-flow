@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog } from '../../../components/dialog';
 import { Icon } from '../../../components/icons';
 import {
-  APPROVAL_LABEL, ApprovalBadge, CommentComposer, CommentThread, cx, fmtAgo, fmtClock, fmtWhen, initials, ratioLabel, ReviewPlayer, TimeChip, usePlayer, type PlayerApi,
+  APPROVAL_LABEL, ApprovalBadge, Captions, CommentComposer, CommentThread, cx, fmtAgo, fmtClock, fmtWhen, initials, ratioLabel, ReviewPlayer, TimeChip, usePlayer, type PlayerApi,
 } from '../../../components/review-ui';
 import { Button, Field, Input, PLATFORM_LABEL, Textarea } from '../../../components/ui';
 import { ApiError, type ReviewCommentView, type ReviewPortalView } from '../../../lib/api';
@@ -179,6 +179,7 @@ function Portal({ token, v }: { token: string; v: ReviewPortalView }) {
               comments={v.comments}
               activeId={active}
               onMarker={focusComment}
+              scenes={v.scenes}
               globalKeys
             />
             <p className="hidden text-xs text-fg-3 sm:block">Keys: Space play or pause · J and L jump 5 s · arrows 1 s</p>
@@ -416,28 +417,6 @@ function ChangesDialog({ open, onClose, token, v, name, atMs, onDone, onStale }:
 }
 
 // ───────────────────────── side sections ─────────────────────────
-
-function Captions({ captions, player }: { captions: ReviewPortalView['captions']; player: PlayerApi }) {
-  const sorted = useMemo(() => [...captions].sort((a, b) => a.startMs - b.startMs), [captions]);
-  if (!sorted.length) return null;
-  const nowIdx = sorted.findIndex((c) => player.t >= c.startMs && player.t < c.endMs);
-  return (
-    <details className="group rounded-card border border-line bg-surface">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
-        <span className="font-medium">Caption text <span className="font-mono text-sm text-fg-3">{sorted.length}</span></span>
-        <Icon name="down" className="h-4 w-4 text-fg-3 transition-transform group-open:rotate-180" />
-      </summary>
-      <ol aria-label="Captions" className="divide-y divide-line border-t border-line">
-        {sorted.map((c, i) => (
-          <li key={i} className={cx('flex gap-3 px-4 py-2', i === nowIdx && 'bg-accent-soft')}>
-            <TimeChip ms={c.startMs} onSeek={player.seek} />
-            <span className="min-w-0 break-words text-base">{c.text}</span>
-          </li>
-        ))}
-      </ol>
-    </details>
-  );
-}
 
 function Plan({ v }: { v: ReviewPortalView }) {
   return (

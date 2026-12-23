@@ -14,7 +14,7 @@ import { AccountStatusBadge, cx, LimitMeter, PlatformMark } from '../../../compo
 import { fmtAgo } from '../../../components/review-ui';
 import { Badge, Button, Card, Empty, ErrorBanner, Field, PageHeader, Select, Spinner } from '../../../components/ui';
 import { api, atLeast, PLATFORM_RULES, SOCIAL_PLATFORMS, type Client, type Page, type SocialAccountView, type SocialPlatform } from '../../../lib/api';
-import { useMe } from '../../../lib/session';
+import { useIsStaff, useMe } from '../../../lib/session';
 import { connectUrl, fmtTz, platformName, useAccounts, useCheckConnection, useDisconnect, usePublishingLive } from '../../../lib/publishing';
 
 const UNSET_KEYS: Record<SocialPlatform, string> = { youtube: 'YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET', instagram: 'META_APP_ID / META_APP_SECRET', facebook: 'META_APP_ID / META_APP_SECRET', threads: 'THREADS_APP_ID / THREADS_APP_SECRET' };
@@ -223,6 +223,7 @@ function AccountRow({ a, tz, returnTo, canManage, onDisconnect }: { a: SocialAcc
 function NotConnectedRow({ platform, clientId, returnTo, last, mode, canManage }: { platform: SocialPlatform; clientId: string; returnTo: string; last: SocialAccountView | null; mode: Mode; canManage: boolean }) {
   const rules = PLATFORM_RULES[platform];
   const what = { youtube: 'a YouTube channel', instagram: 'an Instagram professional account', facebook: 'a Facebook Page', threads: 'a Threads profile' }[platform];
+  const staff = useIsStaff();
   return (
     <li data-platform={platform} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-4 sm:px-5">
       <PlatformMark platform={platform} size="lg" />
@@ -243,8 +244,14 @@ function NotConnectedRow({ platform, clientId, returnTo, last, mode, canManage }
         <span className="group relative">
           <span tabIndex={0} className={cx(linkCls('secondary'), 'cursor-help opacity-60')} aria-disabled="true" aria-describedby={`unset-${platform}`}><Icon name="info" className="h-3.5 w-3.5" />Not set up</span>
           <span id={`unset-${platform}`} role="tooltip" className="pointer-events-none invisible absolute right-0 top-full z-20 mt-1.5 w-72 rounded-ctl border border-line bg-surface p-3 text-left text-xs leading-relaxed text-fg-2 opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
-            <b className="block font-medium text-fg">Connect is off: {rules.name} isn&apos;t set up on the server.</b>
-            An admin adds the {UNSET_KEYS[platform]} keys to the server&apos;s <code>.env</code> for real sign-in, or sets <code>PUBLISH_SIMULATE=true</code> to try it with test accounts. Then restart the backend.
+            {staff ? (<>
+              <b className="block font-medium text-fg">Connect is off: {rules.name} isn&apos;t set up on the server.</b>
+              Add the {UNSET_KEYS[platform]} keys to the server&apos;s <code>.env</code> for real sign-in, or set <code>PUBLISH_SIMULATE=true</code> to try it with test accounts. Then restart the backend.
+            </>) : (<>
+              {/* docs/35 G29: customers get a plain status, not server setup steps. */}
+              <b className="block font-medium text-fg">{rules.name} isn&apos;t available yet</b>
+              Connecting {rules.name} accounts isn&apos;t switched on for your workspace yet. Contact support to turn it on.
+            </>)}
           </span>
         </span>
       ) : (

@@ -15,11 +15,11 @@ import { ClientOffboardingCard } from '../../../../components/client-offboarding
 import { PlaybookCard } from '../../../../components/playbook-card';
 import { IntelCard } from '../../../../components/intel-card';
 import { SceneLibraryCard } from '../../../../components/scene-library';
-import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Project, type RunSummary } from '../../../../lib/api';
+import { api, ApiError, atLeast, type BrandKit, type Client, type Page, type Project, type RunStats, type RunSummary } from '../../../../lib/api';
 import { useNicheLock } from '../../../../lib/niche-lock';
 import { useMe } from '../../../../lib/session';
 import { fmtUsd, useUnsavedGuard } from '../../../../lib/content';
-import { BRAND_FONTS, CAPTION_STYLES, SCRIPT_LANGUAGES, type CaptionStyle } from '@cf/shared';
+import { BRAND_FONTS, CAPTION_STYLES, opportunityDefaults, SCRIPT_LANGUAGES, type CaptionStyle, type Platform } from '@cf/shared';
 import { CaptionSample } from '../../../../components/caption-style-picker';
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -43,12 +43,15 @@ export default function ClientDetail() {
     },
   });
   const projects = useQuery({ queryKey: ['projects', id], queryFn: async () => (await api<Page<Project>>(`/projects?limit=100&clientId=${id}`)).data });
-  const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>('/runs')).data.items });
+  // docs/35 G24: this client's runs (filtered on the server) and its totals summed over every run.
+  const runs = useQuery({ queryKey: ['runs', 'client', id], queryFn: async () => (await api<{ items: RunSummary[] }>(`/runs?clientId=${id}&limit=200`)).data.items });
+  const stats = useQuery({ queryKey: ['runs', 'stats', 'client', id], queryFn: async () => (await api<RunStats>(`/runs/stats?clientId=${id}`)).data });
 
   const [form, setForm] = useState<DetailsForm>({ name: '', contactEmail: '', language: 'en', timezone: 'UTC', defaultPlatforms: [] });
   const [kitForm, setKitForm] = useState<KitForm>({ primary: '', accent: '', background: '', tone: '', bannedWords: '', defaultVoice: '', musicStyle: '', captionStyle: '', logoAssetId: '', introOutro: false, font: '' });
   const [newOpen, setNewOpen] = useState(false);
-  const [np, setNp] = useState<{ title: string; videoMode: string; topic?: string; opportunityId?: string }>({ title: '', videoMode: '' });
+  // docs/35 G38: from an opportunity, length, platforms and a brief (angle, hooks, sources) are filled in and stay editable.
+  const [np, setNp] = useState<{ title: string; videoMode: string; topic?: string; opportunityId?: string; targetSeconds?: number; platforms?: Platform[]; brief?: string }>({ title: '', videoMode: '' });
 
   const c0 = client.data?.data;
   const baseForm: DetailsForm | null = c0 ? { name: c0.name, contactEmail: c0.contactEmail ?? '', language: c0.language, timezone: c0.timezone, defaultPlatforms: c0.defaultPlatforms } : null;
@@ -83,10 +86,14 @@ export default function ClientDetail() {
     onSuccess: (r) => qc.setQueryData(['brand-kit', id], r),
   });
   const createProject = useMutation({
-    mutationFn: () => api<Project>('/projects', { method: 'POST', body: { clientId: id, title: np.title.trim(), ...(np.videoMode ? { videoMode: np.videoMode } : {}), ...(np.topic ? { topic: np.topic } : {}) } }),
+    mutationFn: () => api<Project>('/projects', { method: 'POST', body: {
+      clientId: id, title: np.title.trim(), ...(np.videoMode ? { videoMode: np.videoMode } : {}), ...(np.topic ? { topic: np.topic } : {}),
+      // The server marks the opportunity used and remembers it, so research reads its sources first.
+      ...(np.opportunityId ? { opportunityId: np.opportunityId } : {}), ...(np.targetSeconds ? { targetSeconds: np.targetSeconds } : {}),
+      ...(np.platforms?.length ? { platforms: np.platforms } : {}), ...(np.brief?.trim() ? { brief: np.brief.trim() } : {}),
+    } }),
     onSuccess: async (r) => {
-      // docs/29 §8: a project started from an idea marks the idea used.
-      if (np.opportunityId) await api(`/intel/opportunities/${np.opportunityId}`, { method: 'PATCH', body: { status: 'used' } }).catch(() => undefined);
+      if (np.opportunityId) void qc.invalidateQueries({ queryKey: ['intel-ops', id] });
       qc.invalidateQueries({ queryKey: ['projects'] });
       router.push(`/projects/${r.data.id}`);
     },
@@ -109,9 +116,9 @@ export default function ClientDetail() {
   const fe = save.error instanceof ApiError ? save.error.fieldErrors() : {};
   const kfe = saveKit.error instanceof ApiError ? saveKit.error.fieldErrors() : {};
   const npfe = createProject.error instanceof ApiError ? createProject.error.fieldErrors() : {};
-  const liveRuns = clientRuns.filter((r) => LIVE.includes(r.status)).length;
-  const done = clientRuns.filter((r) => r.status === 'completed').length;
-  const spend = clientRuns.reduce((t, r) => t + (r.costActual ?? 0), 0);
+  const liveRuns = stats.data?.live ?? clientRuns.filter((r) => LIVE.includes(r.status)).length;
+  const done = stats.data?.completed ?? clientRuns.filter((r) => r.status === 'completed').length;
+  const spend = stats.data?.spendUsd ?? clientRuns.reduce((t, r) => t + (r.costActual ?? 0), 0);
   const langLabel = SCRIPT_LANGUAGES.find((l) => l.id === c.language)?.label ?? c.language;
 
   const toggleArchive = async () => {
@@ -155,7 +162,7 @@ export default function ClientDetail() {
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile icon="folder" label="Projects" value={list.length} hint={`${list.filter((p) => p.status === 'active').length} active`} />
-        <StatTile icon="flow" label="Runs in progress" value={liveRuns} hint={`${clientRuns.length} runs in total`} tone="accent" />
+        <StatTile icon="flow" label="Runs in progress" value={liveRuns} hint={`${stats.data?.runs ?? clientRuns.length} runs in total`} tone="accent" />
         <StatTile icon="check" label="Completed runs" value={done} hint="Finished videos" tone="ok" />
         <StatTile icon="wallet" label="AI spend" value={fmtUsd(spend)} hint="All runs for this client" tone="warn" />
       </div>
@@ -194,7 +201,7 @@ export default function ClientDetail() {
             )}
           </Card>
 
-          <IntelCard clientId={c.id} onUse={(o) => { setNp({ title: o.title.slice(0, 120), videoMode: '', topic: o.title.slice(0, 300), opportunityId: o.id }); setNewOpen(true); }} />
+          <IntelCard clientId={c.id} onUse={(o) => { const d = opportunityDefaults(o); setNp({ title: o.title.slice(0, 120), videoMode: '', topic: d.topic, opportunityId: o.id, targetSeconds: d.targetSeconds, platforms: d.platforms ?? c.defaultPlatforms, brief: d.brief }); setNewOpen(true); }} />
 
           <PlaybookCard clientId={c.id} clientName={c.name} />
 
@@ -302,9 +309,18 @@ export default function ClientDetail() {
       <Dialog open={newOpen} onClose={closeNew} title={`New project for ${c.name}`}
         footer={<><Button variant="secondary" onClick={closeNew}>Cancel</Button><Button type="submit" form="client-new-project" disabled={createProject.isPending || !np.title.trim()}>{createProject.isPending ? 'Creating…' : 'Create project'}</Button></>}>
         <form id="client-new-project" className="grid gap-4" onSubmit={(e) => { e.preventDefault(); createProject.mutate(); }}>
-          {np.opportunityId && <p className="flex gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2 text-sm text-fg-2"><Icon name="compass" className="mt-0.5 h-4 w-4 shrink-0 text-accent" />From an idea in this client’s sources. Its topic goes to the script writer, and the idea is marked used.</p>}
+          {np.opportunityId && <p className="flex gap-2 rounded-ctl border border-line bg-surface-2 px-3 py-2 text-sm text-fg-2"><Icon name="compass" className="mt-0.5 h-4 w-4 shrink-0 text-accent" />From an idea in this client’s sources. Research reads the sources it was found in first, and the idea is marked used.</p>}
           <Field label="Title" error={npfe.title} hint="Usually the video's working title"><Input autoFocus value={np.title} onChange={(e) => setNp({ ...np, title: e.target.value })} placeholder="e.g. 5 AI tools for café owners" required /></Field>
           <Field label="Video mode"><Select value={np.videoMode} onChange={(e) => setNp({ ...np, videoMode: e.target.value })}><option value="">Workspace default</option>{Object.entries(MODE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
+          {np.opportunityId && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-[140px_minmax(0,1fr)]">
+                <Field label="Length (seconds)" error={npfe.targetSeconds}><Input type="number" min={15} max={180} value={np.targetSeconds ?? 60} onChange={(e) => setNp({ ...np, targetSeconds: Number(e.target.value) || undefined })} data-testid="np-length" /></Field>
+                <Field label="Platforms" group><PlatformPicker value={np.platforms ?? []} onChange={(v) => setNp({ ...np, platforms: v as Platform[] })} /></Field>
+              </div>
+              <Field label="Brief" error={npfe.brief} hint="The angle, hooks and sources from the idea. Every video in the project is written for it."><Textarea rows={6} maxLength={4000} value={np.brief ?? ''} onChange={(e) => setNp({ ...np, brief: e.target.value })} data-testid="np-brief" /></Field>
+            </>
+          )}
           {!Object.keys(npfe).length && <ErrorBanner error={createProject.error} />}
         </form>
       </Dialog>

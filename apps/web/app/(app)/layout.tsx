@@ -15,7 +15,9 @@ import { useAccounts, usePublishingLive } from '../../lib/publishing';
 import { useMe } from '../../lib/session';
 import { applyTheme, watchSystemTheme } from '../../lib/theme';
 
-type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; soon?: string; count?: 'approvals' | 'reconnect' };
+// admin: workspace admins and owners. staff: platform staff only (docs/35 G28/G30: operator pages).
+type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; staff?: boolean; soon?: string; count?: 'approvals' | 'reconnect' };
+const navVisible = (n: NavItem, isAdmin: boolean, isStaff: boolean) => (!n.admin || isAdmin) && (!n.staff || isStaff);
 type NavGroup = { title: string; items: NavItem[] };
 
 /** The prototype's navigation (docs/18 §3). Create items open the current project's studio; Deliver arrives in later phases. */
@@ -48,9 +50,10 @@ const NAV: NavGroup[] = [
     { label: 'Ops', icon: 'pulse', href: '/ops', admin: true },
     { label: 'Audit log', icon: 'history', href: '/audit', admin: true },
     { label: 'Billing', icon: 'card', href: '/billing', admin: true },
-    { label: 'Launch', icon: 'zap', href: '/launch', admin: true },
     { label: 'Settings', icon: 'gear', href: '/settings' },
-    { label: 'Platform guide', icon: 'board', href: '/guide' },
+    { label: 'Help', icon: 'info', href: '/help' },
+    { label: 'Launch', icon: 'zap', href: '/launch', staff: true },
+    { label: 'Platform guide', icon: 'board', href: '/guide', staff: true },
   ] },
 ];
 
@@ -177,7 +180,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               {g.title === 'Create' && (
                 <div className={cx(rail && 'md:hidden')}><ProjectSwitcher projects={items} currentId={current} onPick={pickProject} /></div>
               )}
-              {g.items.filter((n) => !n.admin || atLeast(me.role, 'admin')).map((n) =>
+              {g.items.filter((n) => navVisible(n, atLeast(me.role, 'admin'), me.platformRole !== 'none')).map((n) =>
                 n.soon ? (
                   <span key={n.label} aria-disabled="true" title={`${n.label}: coming in ${n.soon}`} className={cx('flex cursor-default items-center gap-2.5 rounded-ctl px-2.5 py-1.5 text-base text-fg-3', rail && 'md:justify-center md:px-0')}>
                     <Icon name={n.icon} className="h-4 w-4 shrink-0 opacity-70" />
@@ -249,7 +252,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           >
             <Icon name="columns" className="h-4 w-4" />
           </button>}
-          <QuickFind projects={items} clients={clients.data?.items ?? []} isAdmin={atLeast(me.role, 'admin')} />
+          <QuickFind projects={items} clients={clients.data?.items ?? []} isAdmin={atLeast(me.role, 'admin')} isStaff={me.platformRole !== 'none'} />
           <div className="flex-1" />
           <button
             type="button"
@@ -286,7 +289,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 }
 
 /** Ctrl K / ⌘K quick find over projects, clients and pages. */
-function QuickFind({ projects, clients, isAdmin }: { projects: Project[]; clients: Client[]; isAdmin: boolean }) {
+function QuickFind({ projects, clients, isAdmin, isStaff }: { projects: Project[]; clients: Client[]; isAdmin: boolean; isStaff: boolean }) {
   const router = useRouter();
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
@@ -304,11 +307,11 @@ function QuickFind({ projects, clients, isAdmin }: { projects: Project[]; client
   const results = useMemo(() => {
     const t = q.trim().toLowerCase();
     if (!t) return [];
-    const pages = NAV.flatMap((g) => g.items).filter((n) => n.href && (!n.admin || isAdmin) && n.label.toLowerCase().includes(t)).map((n) => ({ kind: 'Page', label: n.label, href: n.href! }));
+    const pages = NAV.flatMap((g) => g.items).filter((n) => n.href && navVisible(n, isAdmin, isStaff) && n.label.toLowerCase().includes(t)).map((n) => ({ kind: 'Page', label: n.label, href: n.href! }));
     const ps = projects.filter((p) => p.title.toLowerCase().includes(t)).map((p) => ({ kind: 'Project', label: p.title, href: `/projects/${p.id}` }));
     const cs = clients.filter((c) => c.name.toLowerCase().includes(t)).map((c) => ({ kind: 'Client', label: c.name, href: `/clients/${c.id}` }));
     return [...ps, ...cs, ...pages].slice(0, 8);
-  }, [q, projects, clients, isAdmin]);
+  }, [q, projects, clients, isAdmin, isStaff]);
 
   const go = (href: string) => { setOpen(false); setQ(''); input.current?.blur(); router.push(href); };
 

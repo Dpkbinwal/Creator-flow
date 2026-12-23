@@ -25,7 +25,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
       '- "Waiting for client": click "Send for review" and share the link; the run continues when the client approves. Admins can also "Approve on the client\'s behalf (internal)".',
       '- "Waiting: no AI provider" or "Waiting: budget reached": fix it ("Open AI models", or "Raise the budget" for admins), then click "Continue" on the run, or "Skip step".',
       '- "QC needs review": "Re-run checks", "Open in Video Studio", or give a reason (10+ characters) and "Override and continue".',
-      'You can also "Pause", "Resume" or "Stop" a run; a stopped run cannot be resumed.',
+      'You can also "Pause", "Resume" or "Stop" a run. A stopped run cannot be changed, but "Restart" makes a new run that keeps every finished step and scene.',
     ].join('\n'),
     href: '/runs',
   },
@@ -197,6 +197,19 @@ export const HELP_ARTICLES: HelpArticle[] = [
       '2. Under "Switch workspace" pick another one, or click "Create workspace", enter a "Workspace name" and "Create and open". You become its owner.',
     ].join('\n'),
     href: '/settings',
+  },
+  {
+    id: 'account-security',
+    title: 'How do I change my email or password, or sign out other devices?',
+    keywords: ['email', 'password', 'change', 'security', 'session', 'sessions', 'device', 'devices', 'sign', 'logout', 'leave', 'account'],
+    body: [
+      '1. Open "Settings" and go to "Security".',
+      '2. "Sign-in email": type the new address and your current password, then "Send confirmation link". It changes when you click the link in the new inbox; your old address gets a notice.',
+      '3. "Password": your current password, then the new one twice (12+ characters), then "Change password". Every other device is signed out.',
+      '4. "Where you\'re signed in": "Sign out" one device, or "Sign out other devices".',
+      '5. "Leave workspace" removes you from this workspace (the only owner must transfer ownership first).',
+    ].join('\n'),
+    href: '/settings#security',
   },
   {
     id: 'simulation-mode',

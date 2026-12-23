@@ -14,6 +14,7 @@ import {
 } from '../../../components/review-ui';
 import { Breadcrumbs, Card, Empty, ErrorBanner, Skeleton } from '../../../components/ui';
 import { ApiError, type ApprovalView } from '../../../lib/api';
+import { videoRoot } from '../../../lib/video-scope';
 import { isOpenStatus, lastSent, lastViewed, useApproval, useApprovalCounts, useApprovalQueue, useApprovalsLive, useResolveComment, useTeamComment } from '../../../lib/approvals';
 
 type Chip = 'open' | 'approved' | 'changes_requested' | 'all';
@@ -289,7 +290,7 @@ function ApprovalDetail({ id }: { id: string }) {
           </div>
           <div className="flex flex-wrap gap-2">
             {a.status === 'approved' && (
-              <Link href={`/projects/${a.projectId}/publish?version=${a.mediaVersionId}`} className={linkCls('primary')}>
+              <Link href={`${videoRoot(a.projectId, a.videoId)}/publish?version=${a.mediaVersionId}`} className={linkCls('primary')}>
                 <Icon name="share" className="h-4 w-4" />Publish v{a.version}
               </Link>
             )}
@@ -297,7 +298,7 @@ function ApprovalDetail({ id }: { id: string }) {
               <SendForReviewButton versionId={a.mediaVersionId} version={a.version} title={a.projectTitle} approval={a} variant={a.links.length ? 'secondary' : 'primary'} />
             )}
             {a.runId && <Link href={`/runs/${a.runId}`} className={linkCls('ghost')}>Open the run</Link>}
-            <Link href={`/projects/${a.projectId}/video#edit`} className={linkCls('ghost')}>Video Studio</Link>
+            <Link href={`${videoRoot(a.projectId, a.videoId)}/video#edit`} className={linkCls('ghost')}>Video Studio</Link>
           </div>
         </div>
 
@@ -336,6 +337,7 @@ function ApprovalDetail({ id }: { id: string }) {
             comments={comments}
             activeId={active}
             onMarker={focusComment}
+            scenes={a.scenes}
           />
         </Card>
         <div className="min-w-0 space-y-5">

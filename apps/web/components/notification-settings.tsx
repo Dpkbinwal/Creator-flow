@@ -107,7 +107,7 @@ export function NotificationSettingsCard() {
               <legend className="mb-2 text-sm font-medium text-fg-2">Email</legend>
               <Check checked={f.email.enabled} onChange={(v) => edit({ ...f, email: { ...f.email, enabled: v } })}>Send alerts by email</Check>
               {modes?.email === 'simulated' && f.email.enabled && (
-                <p className="flex gap-2 rounded-ctl border border-info/30 bg-info-soft px-3 py-2 text-sm text-fg-2"><Icon name="info" className="mt-0.5 h-4 w-4 shrink-0 text-info" />No SMTP server is configured: {channelNote('simulated').replace('Not configured yet: m', 'm')}</p>
+                <p className="flex gap-2 rounded-ctl border border-info/30 bg-info-soft px-3 py-2 text-sm text-fg-2"><Icon name="info" className="mt-0.5 h-4 w-4 shrink-0 text-info" />Email delivery isn&apos;t switched on yet: {channelNote('simulated').replace('Not configured yet: m', 'm')}</p>
               )}
               <div className="space-y-2">
                 <div className="flex flex-wrap items-start gap-2">

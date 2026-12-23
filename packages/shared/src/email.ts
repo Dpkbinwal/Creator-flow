@@ -95,6 +95,44 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
     },
   },
   {
+    key: 'auth.change_email', name: 'Confirm new email', category: 'Account', trigger: 'A user changes their sign-in email in Settings → Security', canDisable: false,
+    vars: [firstName, v('newEmail', 'The new address', 'priya@northwind.studio'), v('link', 'One-time confirmation link (24 h)', 'https://app.creatorflow.ai/verify-email?token=…', { required: true, secret: true })],
+    defaults: {
+      subject: 'Confirm your new CreatorFlow email', preheader: 'Your sign-in email changes once you confirm.',
+      blocks: [
+        { type: 'heading', text: 'Confirm your new email' },
+        { type: 'paragraph', text: 'Hi {{firstName}}, confirm that you want to sign in to CreatorFlow with {{newEmail}}.' },
+        { type: 'button', label: 'Confirm new email', url: '{{link}}' },
+        { type: 'small', text: 'The link works for 24 hours. Until you confirm, your old email keeps working. If you did not ask for this, ignore this email.' },
+      ],
+    },
+  },
+  {
+    key: 'auth.email_changed', name: 'Email changed notice', category: 'Account', trigger: 'Sent to the old address after a sign-in email change is confirmed', canDisable: false,
+    vars: [firstName, v('newEmail', 'The new address', 'priya@northwind.studio'), appUrl],
+    defaults: {
+      subject: 'Your CreatorFlow email was changed', preheader: 'You now sign in with a different address.',
+      blocks: [
+        { type: 'heading', text: 'Your sign-in email changed' },
+        { type: 'paragraph', text: 'Hi {{firstName}}, your CreatorFlow account now signs in with {{newEmail}}. This address no longer works for sign-in.' },
+        { type: 'small', text: 'If you did not make this change, reset your password from the sign-in page and contact support right away.' },
+      ],
+    },
+  },
+  {
+    key: 'auth.password_changed', name: 'Password changed notice', category: 'Account', trigger: 'A user changes their password in Settings → Security', canDisable: false,
+    vars: [firstName, appUrl],
+    defaults: {
+      subject: 'Your CreatorFlow password was changed', preheader: 'Other devices were signed out.',
+      blocks: [
+        { type: 'heading', text: 'Your password changed' },
+        { type: 'paragraph', text: 'Hi {{firstName}}, the password for your CreatorFlow account was just changed. Every other device was signed out.' },
+        { type: 'button', label: 'Open CreatorFlow', url: '{{appUrl}}' },
+        { type: 'small', text: 'If you did not make this change, reset your password from the sign-in page and contact support right away.' },
+      ],
+    },
+  },
+  {
     key: 'team.invite', name: 'Team invite', category: 'Team', trigger: 'A workspace owner or admin invites a member', canDisable: false,
     vars: [workspace, v('inviterName', 'Who sent the invite', 'Arjun Mehta'), v('role', 'Role in the workspace', 'editor'),
       v('link', 'Invite link (72 h)', 'https://app.creatorflow.ai/invite/…', { required: true, secret: true })],

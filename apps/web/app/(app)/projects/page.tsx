@@ -1,16 +1,17 @@
 'use client';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useMemo, useState } from 'react';
 import { Dialog } from '../../../components/dialog';
 import { Icon } from '../../../components/icons';
-import { Avatar, cx, EmptyHero, fmtAgo, NoMatches, SearchBox, Segmented, StatTile, useView, ViewToggle } from '../../../components/list-kit';
+import { Avatar, cx, EmptyHero, fmtAgo, NoMatches, SearchBox, SearchPicker, Segmented, StatTile, useView, ViewToggle } from '../../../components/list-kit';
 import { PlatformMark } from '../../../components/publishing';
 import { RunStatusBadge } from '../../../components/run';
 import { TEMPLATE_NAME } from '../../../components/run-kit';
 import { Badge, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PageHeader, PLATFORM_LABEL, Select, Skeleton, Spinner } from '../../../components/ui';
-import { api, ApiError, type Client, type Page, type Project, type RunSummary } from '../../../lib/api';
+import { api, ApiError, type Client, type Page, type Project, type RunStats, type RunSummary } from '../../../lib/api';
+import { fmtUsd } from '../../../lib/content';
 import { useLive } from '../../../lib/live';
 
 type StatusFilter = 'all' | 'active' | 'draft' | 'archived';
@@ -29,12 +30,29 @@ function ProjectsInner() {
   const [form, setForm] = useState({ clientId: clientFilter, title: '', videoMode: '' });
 
   const clients = useQuery({ queryKey: ['clients'], queryFn: async () => (await api<Page<Client>>('/clients?limit=100')).data });
-  const list = useQuery({
-    queryKey: ['projects', clientFilter],
-    queryFn: async () => (await api<Page<Project>>(`/projects?limit=100${clientFilter ? `&clientId=${clientFilter}` : ''}`)).data,
+  // docs/35 G24: every project page by page (Load more), not just the first 100; AI spend summed on the server.
+  const list = useInfiniteQuery({
+    queryKey: ['projects', clientFilter, 'pages'],
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) => (await api<Page<Project>>(`/projects?limit=100${clientFilter ? `&clientId=${clientFilter}` : ''}${pageParam ? `&cursor=${pageParam}` : ''}`)).data,
+    getNextPageParam: (last) => last.nextCursor,
   });
-  const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>('/runs')).data.items });
-  useLive('workspace', [['runs', 'all']]);
+  const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>(`/runs?limit=200${clientFilter ? `&clientId=${clientFilter}` : ''}`)).data.items });
+  const stats = useQuery({ queryKey: ['runs', 'stats', clientFilter || 'all'], queryFn: async () => (await api<RunStats>(`/runs/stats${clientFilter ? `?clientId=${clientFilter}` : ''}`)).data });
+  const spendOf = useMemo(() => new Map((stats.data?.byProject ?? []).map((x) => [x.projectId, x.spendUsd])), [stats.data]);
+  useLive('workspace', [['runs', 'all'], ['runs', 'stats']]);
+  // Multi-select (table view): archive or restore several projects at once.
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const bulk = useMutation({
+    mutationFn: async (to: 'archived' | 'active') => {
+      const items = (list.data?.pages.flatMap((p) => p.items) ?? []).filter((p) => picked.has(p.id) && p.status !== to);
+      const out = await Promise.allSettled(items.map((p) => api<Project>(`/projects/${p.id}`, { method: 'PATCH', body: { status: to }, ifMatch: `"v${p.version}"` })));
+      const failed = out.filter((r) => r.status === 'rejected').length;
+      if (failed) throw new Error(`${failed} of ${items.length} project${items.length === 1 ? '' : 's'} could not be changed (someone may have edited them). Reload and try again.`);
+      return items.length;
+    },
+    onSettled: () => { qc.invalidateQueries({ queryKey: ['projects'] }); setPicked(new Set()); },
+  });
 
   const create = useMutation({
     mutationFn: () => api<Project>('/projects', { method: 'POST', body: { clientId: form.clientId, title: form.title.trim(), ...(form.videoMode ? { videoMode: form.videoMode } : {}) } }),
@@ -51,7 +69,7 @@ function ProjectsInner() {
     return m;
   }, [runs.data]);
 
-  const all = list.data?.items ?? [];
+  const all = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data]);
   const count = (s: StatusFilter) => (s === 'all' ? all.length : all.filter((p) => p.status === s).length);
   const live = all.filter((p) => { const r = latest.get(p.id); return r && LIVE.includes(r.status); }).length;
   const waiting = all.filter((p) => latest.get(p.id)?.status === 'waiting').length;
@@ -102,15 +120,21 @@ function ProjectsInner() {
           <div className="mb-4 flex flex-wrap items-center gap-2">
             <SearchBox value={q} onChange={setQ} placeholder="Search projects or clients" label="Search projects" />
             {!clientFilter && activeClients.length > 1 && (
-              <select aria-label="Filter by client" value="" onChange={(e) => e.target.value && router.push(`/projects?clientId=${e.target.value}`)} className="h-9 rounded-ctl border border-line-2 bg-surface px-2.5 text-sm text-fg-2">
-                <option value="">All clients</option>
-                {activeClients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
+              <SearchPicker label="Filter by client" placeholder="All clients" value="" options={activeClients.map((c) => [c.id, c.name] as [string, string])} onChange={(cid) => cid && router.push(`/projects?clientId=${cid}`)} />
             )}
             <Segmented label="Status" value={status} onChange={setStatus} options={(['all', 'active', 'draft', 'archived'] as const).map((s) => ({ id: s, label: s[0]!.toUpperCase() + s.slice(1), count: count(s) }))} />
             <div className="ml-auto"><ViewToggle view={view} onChange={setView} /></div>
           </div>
 
+          {view === 'list' && picked.size > 0 && (
+            <div role="region" aria-label="Selected projects" data-testid="projects-bulk" className="mb-3 flex flex-wrap items-center gap-2 rounded-card border border-accent/40 bg-accent-soft px-4 py-2.5 text-sm">
+              <b className="mr-auto font-medium">{picked.size} selected</b>
+              <Button variant="secondary" disabled={bulk.isPending} onClick={() => bulk.mutate('active')}>Set active</Button>
+              <Button variant="secondary" disabled={bulk.isPending} onClick={() => bulk.mutate('archived')}><Icon name="folder" className="h-3.5 w-3.5" />Archive</Button>
+              <Button variant="ghost" onClick={() => setPicked(new Set())}>Clear</Button>
+            </div>
+          )}
+          {bulk.error && <ErrorBanner error={bulk.error} />}
           {shown.length === 0 ? <NoMatches query={q.trim()} onClear={() => { setQ(''); setStatus('all'); }} /> : view === 'grid' ? (
             <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
               {shown.map((p) => <li key={p.id}><ProjectCard p={p} run={latest.get(p.id)} /></li>)}
@@ -119,14 +143,20 @@ function ProjectsInner() {
             <Card className="overflow-x-auto">
               <table className="w-full min-w-[820px] text-left text-base">
                 <thead className="border-b border-line text-xs uppercase tracking-[0.04em] text-fg-3">
-                  <tr><th className="px-5 py-2.5 font-medium">Project</th><th className="px-3 py-2.5 font-medium">Latest run</th><th className="px-3 py-2.5 font-medium">Mode</th><th className="px-3 py-2.5 font-medium">Platforms</th><th className="px-3 py-2.5 font-medium">Updated</th><th className="px-5 py-2.5" /></tr>
+                  <tr>
+                    <th className="w-10 py-2.5 pl-5"><input type="checkbox" aria-label="Select all shown projects" className="h-4 w-4 accent-[var(--accent)]" checked={shown.length > 0 && shown.every((p) => picked.has(p.id))} onChange={(e) => setPicked(e.target.checked ? new Set(shown.map((p) => p.id)) : new Set())} /></th>
+                    <th className="px-3 py-2.5 font-medium">Project</th><th className="px-3 py-2.5 font-medium">Latest run</th><th className="px-3 py-2.5 font-medium">Mode</th><th className="px-3 py-2.5 font-medium">Platforms</th><th className="px-3 py-2.5 text-right font-medium">AI spend</th><th className="px-3 py-2.5 font-medium">Updated</th><th className="px-5 py-2.5" />
+                  </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
                   {shown.map((p) => {
                     const r = latest.get(p.id);
                     return (
-                      <tr key={p.id} className="cursor-pointer hover:bg-surface-2" onClick={() => router.push(`/projects/${p.id}`)}>
-                        <td className="px-5 py-3">
+                      <tr key={p.id} className={cx('cursor-pointer hover:bg-surface-2', picked.has(p.id) && 'bg-accent-soft/40')} onClick={() => router.push(`/projects/${p.id}`)}>
+                        <td className="py-3 pl-5" onClick={(e) => e.stopPropagation()}>
+                          <input type="checkbox" aria-label={`Select ${p.title}`} className="h-4 w-4 accent-[var(--accent)]" checked={picked.has(p.id)} onChange={(e) => { const n = new Set(picked); if (e.target.checked) n.add(p.id); else n.delete(p.id); setPicked(n); }} />
+                        </td>
+                        <td className="px-3 py-3">
                           <Link href={`/projects/${p.id}`} onClick={(e) => e.stopPropagation()} className="flex items-center gap-3">
                             <Avatar name={p.client?.name ?? p.title} size="sm" />
                             <span className="min-w-0"><span className="block max-w-[320px] truncate font-medium">{p.title}</span><span className="block truncate text-xs text-fg-3">{p.client?.name}</span></span>
@@ -135,6 +165,7 @@ function ProjectsInner() {
                         <td className="px-3 py-3">{r ? <RunStatusBadge status={r.status} gateReason={r.gateReason} /> : <span className="text-sm text-fg-3">No runs</span>}</td>
                         <td className="px-3 py-3 text-sm">{MODE_LABEL[p.videoMode]}</td>
                         <td className="px-3 py-3"><span className="flex gap-1">{p.platforms.map((x) => <PlatformMark key={x} platform={x as never} size="xs" />)}{!p.platforms.length && <span className="text-sm text-fg-3">None</span>}</span></td>
+                        <td className="px-3 py-3 text-right font-mono text-sm" data-testid="project-spend">{spendOf.has(p.id) ? fmtUsd(spendOf.get(p.id)!) : <span className="text-fg-3">—</span>}</td>
                         <td className="px-3 py-3 text-sm text-fg-2">{fmtAgo(p.updatedAt)}</td>
                         <td className="px-5 py-3 text-right"><Badge tone={STATUS_TONE[p.status]}><span className="capitalize">{p.status}</span></Badge></td>
                       </tr>
@@ -143,6 +174,11 @@ function ProjectsInner() {
                 </tbody>
               </table>
             </Card>
+          )}
+          {list.hasNextPage && (
+            <div className="mt-4 flex justify-center">
+              <Button variant="secondary" onClick={() => list.fetchNextPage()} disabled={list.isFetchingNextPage} data-testid="projects-more">{list.isFetchingNextPage ? 'Loading…' : 'Load more projects'}</Button>
+            </div>
           )}
         </>
       ))}

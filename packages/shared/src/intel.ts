@@ -1,5 +1,6 @@
 // Content intelligence (docs/29 §8): per-client sources, the items fetched from them, and ranked, cited opportunities.
 import { z } from 'zod';
+import { PLATFORMS, type Platform } from './api';
 import type { HookType } from './content';
 import type { SocialPlatform } from './publishing';
 
@@ -59,6 +60,28 @@ export interface OpportunityView {
   citations: OpportunityCitation[];
   status: 'new' | 'used' | 'dismissed';
   firstSeenAt: string; lastSeenAt: string;
+}
+
+/**
+ * docs/35 G38: what an opportunity fills in on a new project when the form leaves it unset. The brief carries the angle,
+ * hooks and the sources it was found in, so the script writer works from the same idea the card showed. The web form
+ * shows the same values (editable) before the project is made.
+ */
+export function opportunityDefaults(o: { title: string; angle: string; hooks: unknown; lengthSeconds: number; platform: string | null; citations: unknown }) {
+  const hooks = (Array.isArray(o.hooks) ? o.hooks : [])
+    .map((h) => (h && typeof h === 'object' ? String((h as { text?: unknown }).text ?? '') : String(h ?? '')))
+    .filter(Boolean)
+    .slice(0, 4);
+  const cites = (Array.isArray(o.citations) ? o.citations : []) as { title?: string; url?: string }[];
+  const sources = [...new Map(cites.filter((c) => c?.url).map((c) => [c.url, c] as const)).values()].slice(0, 5);
+  const brief = [
+    `Idea: ${o.title}`,
+    o.angle ? `Angle: ${o.angle}` : '',
+    hooks.length ? `Hooks to try:\n${hooks.map((h) => `- ${h}`).join('\n')}` : '',
+    sources.length ? `Found in:\n${sources.map((s) => `- ${s.title || s.url} (${s.url})`).join('\n')}` : '',
+  ].filter(Boolean).join('\n\n').slice(0, 4000);
+  const platforms = o.platform && (PLATFORMS as readonly string[]).includes(o.platform) ? [o.platform as Platform] : undefined;
+  return { topic: o.title.trim().slice(0, 300), brief, targetSeconds: Math.max(15, Math.min(180, Math.round(o.lengthSeconds || 60))), platforms };
 }
 
 export const OpportunityQuery = z.object({

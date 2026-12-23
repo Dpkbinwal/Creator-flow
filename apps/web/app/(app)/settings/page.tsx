@@ -8,10 +8,11 @@ import { WebhooksCard } from '../../../components/webhooks-card';
 import { ConnectedAppsCard } from '../../../components/connected-apps-card';
 import { AppearanceSettings } from '../../../components/appearance-settings';
 import { HelpCard } from '../../../components/help-card';
+import { SecurityCard } from '../../../components/security-card';
 import { NotificationSettingsCard } from '../../../components/notification-settings';
 import { initials } from '../../../components/shell';
 import { Badge, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PageHeader, Select, Skeleton } from '../../../components/ui';
-import { api, ApiError, type Me, type ThemePref, type Workspace, atLeast } from '../../../lib/api';
+import { api, ApiError, type AiRoutesView, type Me, type ThemePref, type Workspace, atLeast } from '../../../lib/api';
 import { useUnsavedGuard } from '../../../lib/content';
 import { useMe } from '../../../lib/session';
 
@@ -19,6 +20,8 @@ const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).jo
 
 const SECTIONS: { id: string; label: string; icon: IconName; admin?: boolean }[] = [
   { id: 'profile', label: 'Profile', icon: 'user' },
+  // docs/35 G27: email, password, sessions, leave workspace.
+  { id: 'security', label: 'Security', icon: 'lock' },
   { id: 'appearance', label: 'Appearance', icon: 'palette' },
   { id: 'workspace', label: 'Workspace', icon: 'building' },
   { id: 'notifications', label: 'Notifications', icon: 'bell', admin: true },
@@ -30,6 +33,8 @@ const SECTIONS: { id: string; label: string; icon: IconName; admin?: boolean }[]
 
 export default function SettingsPage() {
   const { data: me } = useMe();
+  // docs/35 G29: "All local" is offered only where local engines can run.
+  const localEngines = useQuery({ queryKey: ['ai-routes'], queryFn: async () => (await api<AiRoutesView>('/ai/routes')).data, staleTime: 60_000 }).data?.machine.gpu ?? false;
   const qc = useQueryClient();
   const isAdmin = atLeast(me?.role, 'admin');
   const ws = useQuery({ queryKey: ['workspace'], queryFn: () => api<Workspace>('/workspace') });
@@ -113,7 +118,7 @@ export default function SettingsPage() {
             <Card className="p-5">
               <form className="grid gap-4 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); saveProfile.mutate(); }}>
                 <Field label="Full name"><Input value={profileName} onChange={(e) => { setProfileName(e.target.value); saveProfile.reset(); }} maxLength={120} /></Field>
-                <Field label="Email" hint="Ask an admin to change your sign-in email"><Input value={me.email} disabled className="opacity-70" /></Field>
+                <Field label="Email" hint="Change it under Security below"><Input value={me.email} disabled className="opacity-70" /></Field>
                 <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
                   <Button type="submit" disabled={!profileDirty || !profileName.trim() || saveProfile.isPending}>{saveProfile.isPending ? 'Saving…' : 'Save profile'}</Button>
                   {profileDirty && <Button type="button" variant="ghost" onClick={() => setProfileName(me.name)}>Reset</Button>}
@@ -122,6 +127,12 @@ export default function SettingsPage() {
                 <div className="sm:col-span-2 empty:hidden"><ErrorBanner error={saveProfile.error} /></div>
               </form>
             </Card>
+          </Section>
+
+          <Section id="security" title="Security" desc="Your sign-in email and password, the devices you're signed in on, and leaving this workspace.">
+            {me.impersonation
+              ? <Card className="p-5 text-sm text-fg-2">Account security is not available in support mode.</Card>
+              : <SecurityCard me={me} />}
           </Section>
 
           <Section id="appearance" title="Appearance" desc="Theme, palettes, glass, font and size. Saved to your account, so it follows you to any device.">
@@ -145,7 +156,7 @@ export default function SettingsPage() {
                     </Field>
                     <Field label="Default AI run mode" hint="Hybrid: free cloud tiers + local voice">
                       <Select value={w.defaultRunMode} onChange={(e) => setW({ ...w, defaultRunMode: e.target.value })}>
-                        <option value="hybrid">Hybrid</option><option value="all_cloud">All cloud</option><option value="all_local">All local (needs a GPU)</option>
+                        <option value="hybrid">Hybrid</option><option value="all_cloud">All cloud</option>{(localEngines || w.defaultRunMode === 'all_local') && <option value="all_local">All local</option>}
                       </Select>
                     </Field>
                     <Field label="Missed publish grace (minutes)" error={fe.publishGraceMin} hint="How late a scheduled post may still go out">

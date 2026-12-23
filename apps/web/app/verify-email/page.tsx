@@ -19,13 +19,14 @@ function Verify() {
   const qc = useQueryClient();
   const [state, setState] = useState<'working' | 'ok' | 'bad'>('working');
   const [message, setMessage] = useState('');
+  const [changedTo, setChangedTo] = useState<string | null>(null);
   const once = useRef(false);
   useEffect(() => {
     if (token === null || once.current) return;
     if (!token) { setState('bad'); return; }
     once.current = true; // StrictMode runs effects twice; the token is single-use
-    api('/auth/verify-email', { method: 'POST', body: { token } })
-      .then(() => { setState('ok'); void qc.invalidateQueries({ queryKey: ['me'] }); })
+    api<{ verified: boolean; emailChanged?: boolean; email?: string }>('/auth/verify-email', { method: 'POST', body: { token } })
+      .then((r) => { setState('ok'); if (r.data.emailChanged && r.data.email) setChangedTo(r.data.email); void qc.invalidateQueries({ queryKey: ['me'] }); })
       .catch((e: Error) => { setState('bad'); setMessage(e.message); });
   }, [token, qc]);
 
@@ -35,8 +36,8 @@ function Verify() {
       {state === 'ok' && (
         <>
           <span className="grid h-10 w-10 place-items-center rounded-[10px] bg-ok-soft text-ok"><Icon name="check" className="h-5 w-5" /></span>
-          <h1 className="text-xl font-semibold tracking-tight">Email confirmed</h1>
-          <p className="text-base text-fg-2">You can now start runs, invite your team and connect social accounts.</p>
+          <h1 className="text-xl font-semibold tracking-tight">{changedTo ? 'Sign-in email changed' : 'Email confirmed'}</h1>
+          <p className="text-base text-fg-2">{changedTo ? <>You now sign in with <span className="font-medium text-fg">{changedTo}</span>. We let your old address know.</> : 'You can now start runs, invite your team and connect social accounts.'}</p>
           <Link href="/" className="inline-flex h-10 w-full items-center justify-center rounded-ctl bg-ink text-md font-medium text-ink-fg hover:opacity-90">Open CreatorFlow</Link>
         </>
       )}

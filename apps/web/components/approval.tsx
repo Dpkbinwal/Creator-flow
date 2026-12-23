@@ -381,6 +381,13 @@ export function ClientApprovalGate({ step, run, isAdmin, busy, onInternalApprove
   );
 }
 
+/** docs/35 G11: " on scenes 2 and 5" for comments that map to scenes. */
+function sceneList(comments: { sceneNo?: number | null }[]) {
+  const ns = [...new Set(comments.map((c) => c.sceneNo).filter((n): n is number => !!n))].sort((a, b) => a - b);
+  if (!ns.length) return '';
+  return ` (on scene${ns.length > 1 ? 's' : ''} ${ns.length > 1 ? `${ns.slice(0, -1).join(', ')} and ${ns[ns.length - 1]}` : ns[0]})`;
+}
+
 /** Run gate `changes_requested`: what the client asked for, and how to make the next version. */
 export function ChangesRequestedGate({ step, run, busy, onRerender }: { step: RunStep; run: Run; busy: boolean; onRerender: () => void }) {
   const { approval, version, loading } = useStepApproval(step, run);
@@ -404,7 +411,7 @@ export function ChangesRequestedGate({ step, run, busy, onRerender }: { step: Ru
             {approval.decidedAt && <span>· <time dateTime={approval.decidedAt}>{fmtWhen(approval.decidedAt)}</time></span>}
             {decision && decision.atMs > 0 && <span>· at <span className="font-mono text-fg-2">{fmtClock(decision.atMs)}</span> in the video</span>}
           </footer>
-          {others.length > 0 && <p className="mt-2 text-sm text-fg-2">Plus {others.length} other open comment{others.length > 1 ? 's' : ''} pinned to the video.</p>}
+          {others.length > 0 && <p className="mt-2 text-sm text-fg-2">Plus {others.length} other open comment{others.length > 1 ? 's' : ''} pinned to the video{sceneList(others)}.</p>}
         </blockquote>
       )}
       <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-fg-2">

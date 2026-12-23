@@ -62,6 +62,19 @@ export const SignupBody = z.object({ name, email, password: newPassword, workspa
 export const TokenBody = z.object({ token: z.string().min(10).max(200) }).strict();
 export const ForgotPasswordBody = z.object({ email }).strict();
 export const ResetPasswordBody = z.object({ token: z.string().min(10).max(200), password: newPassword }).strict();
+/** Settings → Security (G27). Both need the current password, so a borrowed signed-in tab cannot take the account over. */
+export const ChangeEmailBody = z.object({ newEmail: email, password: z.string().min(1).max(200) }).strict();
+export const ChangePasswordBody = z.object({ currentPassword: z.string().min(1).max(200), newPassword }).strict();
+export interface SessionView {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  ip: string | null;
+  userAgent: string | null;
+  workspaceName: string | null;
+  current: boolean;
+  support: boolean;
+}
 /** Accepting an invite: a new account sends name + password; an existing account sends its password (or is signed in). */
 export const AcceptInviteBody = z.object({ name: name.optional(), password: z.string().min(1).max(200).optional() }).strict();
 export const SwitchWorkspaceBody = z.object({ workspaceId: z.string().uuid() }).strict();
@@ -162,6 +175,8 @@ export const CreateProjectBody = z
     noFreeTiers: z.boolean().default(false),
     budgetCap: z.number().positive().max(100000).nullish(),
     topic: z.string().trim().min(3).max(300).nullish(), // used when the run has no research step
+    // docs/35 G38: made from a client's intel opportunity: unset length/platforms/topic/brief come from it, and it is marked used
+    opportunityId: z.string().uuid().optional(),
     targetSeconds: z.number().int().min(15).max(180).optional(), // video length (default 60)
     // docs/23: the shared brief every video and idea in the project is generated for (brand, product, offer, audience)
     brief: z.string().trim().max(4000).nullish(),
@@ -177,7 +192,7 @@ export const CreateProjectBody = z
     motionTemplateKey: z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}$/).nullish(),
   })
   .strict();
-export const UpdateProjectBody = CreateProjectBody.omit({ clientId: true })
+export const UpdateProjectBody = CreateProjectBody.omit({ clientId: true, opportunityId: true })
   .partial()
   .extend({ status: z.enum(PROJECT_STATUSES).optional() })
   .strict();

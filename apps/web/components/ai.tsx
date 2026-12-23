@@ -24,7 +24,7 @@ export const MODE_HELP: Record<Mode, string> = {
 };
 
 export const PRESET_INFO: Record<Preset, { label: string; body: string }> = {
-  all_local: { label: 'All Local', body: 'Every job runs on this machine. Free and private; needs an NVIDIA GPU.' },
+  all_local: { label: 'All Local', body: 'Every job runs on local engines. Free and private: nothing leaves the installation.' },
   hybrid: { label: 'Hybrid', body: 'Free cloud tiers and local voice first; paid only where quality matters. Recommended.' },
   all_cloud: { label: 'All Cloud', body: 'Cloud providers for every job. Fastest without a GPU; paid fallbacks allowed.' },
 };

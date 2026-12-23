@@ -22,8 +22,8 @@ import { Badge, Button, Card, ErrorBanner, PageHeader, Select, Textarea } from '
 import {
   Hash, MODE_INFO, ModeBadge, ModePicker, unavailableByMode, MotionPlayer, OverrideNote, QcBadge, QcChecks, qcCounts, QcOverrideForm, SceneMedia, StageBadge, Tabs, Timeline,
 } from '../../../../../../components/video';
-import { useApprovals } from '../../../../../../lib/approvals';
-import { api, type ApprovalView, type MediaVersionView, type Run, type StoryboardView, type VideoSceneView, type VideoView } from '../../../../../../lib/api';
+import { useApproval, useApprovals } from '../../../../../../lib/approvals';
+import { api, type ApprovalView, type MediaVersionView, type ReviewCommentView, type Run, type StoryboardView, type VideoSceneView, type VideoView } from '../../../../../../lib/api';
 import {
   BUSY_STEP, ck, fmtBytes, fmtClock, fmtSec, fmtUsd, fmtWhen, regenerateState, useModeEstimates, useProject, useRun, useSetVideoMode, useStepCommand,
   useStoryboard, useVideo, useVoiceTrack,
@@ -71,7 +71,9 @@ export default function VideoStudio() {
   const [tab, setTab] = useHashTab();
 
   const [picked, setPicked] = useState<VideoMode | null>(null); // shown at once; the save follows
-  const mode: VideoMode = picked ?? project.data?.data.videoMode ?? v?.videoMode ?? 'cheap';
+  // On a video route the picker shows that video's own mode (its override, else the project default, as the server merges it).
+  const onVideo = !!useScope(id).videoId;
+  const mode: VideoMode = picked ?? (onVideo ? v?.videoMode ?? project.data?.data.videoMode : project.data?.data.videoMode ?? v?.videoMode) ?? 'cheap';
   const runNodes = run?.steps.filter((s) => s.status !== 'disabled').map((s) => s.node);
   const est = useModeEstimates({ projectId: id, templateKey: run?.templateKey ?? 'full', nodes: runNodes, enabled: !!project.data });
 
@@ -212,6 +214,17 @@ function ScenesTab({ projectId, v, run, storyboard, projectMode }: { projectId: 
   const remake = withImage.length ? 'image' : 'video'; // new pictures also remake those clips; Motion scenes only need the clip
   const remakeState = regenerateState(run, remake);
   const remakeOutdated = () => run && cmd.mutate({ runId: run.id, node: remake, command: 'regenerate', sceneNos: (remake === 'image' ? withImage : outdated).map((s) => s.sceneNo), ...(remake === 'image' ? { withClips: true } : {}) });
+  // docs/35 G11: the client's open comments on the version under review, by the scene they were made on.
+  const approvals = useApprovals('all', projectId, { enabled: !!v.final });
+  const review = useApproval(approvals.data?.find((a) => a.mediaVersionId === v.final?.id && a.status !== 'void')?.id);
+  const byScene = useMemo(() => {
+    const m = new Map<number, ReviewCommentView[]>();
+    for (const c of review.data?.comments ?? []) {
+      if (c.authorKind !== 'client' || c.parentId || c.resolvedAt || !c.sceneNo) continue;
+      m.set(c.sceneNo, [...(m.get(c.sceneNo) ?? []), c]);
+    }
+    return m;
+  }, [review.data]);
 
   return (
     <>
@@ -251,6 +264,8 @@ function ScenesTab({ projectId, v, run, storyboard, projectMode }: { projectId: 
             onRetry={(node) => run && cmd.mutate({ runId: run.id, node, command: 'retry', sceneNo: s.sceneNo })}
             onPlay={() => setPlaying(s)}
             onRegenerate={() => setRegen(s)}
+            comments={byScene.get(s.sceneNo)}
+            reviewId={review.data?.id}
           />
         ))}
       </ul>
@@ -272,14 +287,16 @@ function ScenesTab({ projectId, v, run, storyboard, projectMode }: { projectId: 
           </div>
         )}
       </Dialog>
-      <RegenerateSceneDialog projectId={projectId} scene={regen} run={run} onClose={() => setRegen(null)} />
+      <RegenerateSceneDialog projectId={projectId} scene={regen} run={run} onClose={() => setRegen(null)} comments={regen ? byScene.get(regen.sceneNo) : undefined} />
     </>
   );
 }
 
-function SceneCard({ projectId, scene: s, run, storyScene, projectMode, busy, onRetry, onPlay, onRegenerate }: {
+function SceneCard({ projectId, scene: s, run, storyScene, projectMode, busy, onRetry, onPlay, onRegenerate, comments, reviewId }: {
   projectId: string; scene: VideoSceneView; run: Run | undefined; storyScene: StoryboardView['scenes'][number] | null; projectMode: VideoMode; busy: boolean;
   onRetry: (node: 'image' | 'video') => void; onPlay: () => void; onRegenerate: () => void;
+  /** docs/35 G11: the client's open comments on this scene. */
+  comments?: ReviewCommentView[]; reviewId?: string;
 }) {
   const qc = useQueryClient();
   const scope = useScope(projectId);
@@ -313,6 +330,12 @@ function SceneCard({ projectId, scene: s, run, storyScene, projectMode, busy, on
             <span className="font-mono text-xs text-fg-3">{fmtSec(s.durationMs)}</span>
             <ModeBadge mode={s.mode} overridden={s.modeOverridden} />
             {s.outdated && <span title="Edited in the storyboard after this picture or clip was made"><Badge tone="warn">Out of date</Badge></span>}
+            {!!comments?.length && (
+              <Link href={reviewId ? `/approvals?id=${reviewId}` : '/approvals'} data-testid="scene-comments" title={comments.map((c) => `${c.authorName}: ${c.body}`).join('\n')}
+                className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn-soft px-2 text-xs text-fg hover:underline">
+                <Icon name="pen" className="h-3 w-3 text-warn" />{comments.length} client comment{comments.length === 1 ? '' : 's'}
+              </Link>
+            )}
             {s.clip.mode && s.clip.mode !== s.mode && (
               <span className="text-xs text-fg-3" title="This clip was made before the mode changed. Regenerate the scene to use the new mode.">clip made in {MODE_INFO[s.clip.mode].name}</span>
             )}
@@ -381,9 +404,12 @@ function SceneCard({ projectId, scene: s, run, storyScene, projectMode, busy, on
 }
 
 /** Regenerate one scene in its run (FR-VID-03; for Motion scenes FR-MOT-07: edit the text or colours, then regenerate). */
-function RegenerateSceneDialog({ projectId, scene, run, onClose }: { projectId: string; scene: VideoSceneView | null; run: Run | undefined; onClose: () => void }) {
+function RegenerateSceneDialog({ projectId, scene, run, onClose, comments }: { projectId: string; scene: VideoSceneView | null; run: Run | undefined; onClose: () => void; comments?: ReviewCommentView[] }) {
   const cmd = useStepCommand(projectId);
   const [guidance, setGuidance] = useState('');
+  // docs/35 G11: start from what the client said about this scene (editable).
+  const prefill = comments?.length ? `Client feedback on this scene:\n${comments.map((c) => `- ${c.body.replace(/\s+/g, ' ').trim()}`).join('\n')}`.slice(0, 1000) : '';
+  useEffect(() => { if (scene) setGuidance(prefill); }, [scene?.sceneNo]); // eslint-disable-line react-hooks/exhaustive-deps
   const state = regenerateState(run, 'video');
   const motion = scene?.mode === 'motion';
   const close = () => { onClose(); cmd.reset(); setGuidance(''); };
@@ -422,7 +448,10 @@ function RegenerateSceneDialog({ projectId, scene, run, onClose }: { projectId: 
               onChange={(e) => setGuidance(e.target.value)}
               placeholder={motion ? 'e.g. Headline “10 hours back”, brand orange background, slower fade-in' : 'e.g. Brighter, closer on the barista'}
             />
-            <span className="mt-1 block text-right text-xs text-fg-3">{guidance.length} / 1000</span>
+            <span className="mt-1 flex justify-between gap-2 text-xs text-fg-3">
+              <span data-testid="regen-prefill">{prefill ? `Filled in from ${comments!.length} open client comment${comments!.length === 1 ? '' : 's'} on this scene.` : ''}</span>
+              <span>{guidance.length} / 1000</span>
+            </span>
           </label>
           {!state.ok && <Note tone="neutral" icon="info">{state.reason}</Note>}
           <ErrorBanner error={cmd.error} />

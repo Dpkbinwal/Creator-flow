@@ -1,16 +1,16 @@
 'use client';
 // Automation Studio list: what is running now, what needs a person, how runs went lately, and the full history.
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { Icon } from '../../../components/icons';
-import { Avatar, EmptyHero, fmtAgo, NoMatches, SearchBox, Segmented, StatTile } from '../../../components/list-kit';
+import { Avatar, EmptyHero, fmtAgo, NoMatches, SearchBox, SearchPicker, Segmented, StatTile } from '../../../components/list-kit';
 import { RunStatusBadge } from '../../../components/run';
 import { fmtElapsed, isLive, LiveRunRow, RunActivityChart, runDuration, runNeed, StepSegments, TEMPLATE_NAME, useTick } from '../../../components/run-kit';
 import { NODE_LABEL } from '../../../components/runs-list';
 import { openNewAutomation } from '../../../components/shell';
-import { Button, Card, ErrorBanner, Select, Skeleton } from '../../../components/ui';
-import { api, type Page, type Project, type RunSummary } from '../../../lib/api';
+import { Button, Card, ErrorBanner, Skeleton } from '../../../components/ui';
+import { api, type Client, type Page, type Project, type RunStats, type RunSummary } from '../../../lib/api';
 import { fmtUsd } from '../../../lib/content';
 import { useLive } from '../../../lib/live';
 
@@ -19,38 +19,54 @@ type StatusFilter = 'all' | 'completed' | 'failed' | 'cancelled';
 export default function RunsPage() {
   const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>('/runs')).data.items });
   const projects = useQuery({ queryKey: ['projects'], queryFn: async () => (await api<Page<Project>>('/projects?limit=100')).data });
-  useLive('workspace', [['runs', 'all'], ['runs', 'active']]); // run.status events for the whole workspace
+  useLive('workspace', [['runs', 'all'], ['runs', 'active'], ['runs', 'history'], ['runs', 'stats']]); // run.status events for the whole workspace
 
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [clientId, setClientId] = useState('');
+  // docs/35 G24: totals over every run, and the history filtered and paged on the server (no 50-run cap).
+  const stats = useQuery({ queryKey: ['runs', 'stats', 'all'], queryFn: async () => (await api<RunStats>('/runs/stats')).data });
+  const scoped = useQuery({ queryKey: ['runs', 'stats', clientId], enabled: !!clientId, queryFn: async () => (await api<RunStats>(`/runs/stats?clientId=${clientId}`)).data });
+  const clientList = useQuery({ queryKey: ['clients'], queryFn: async () => (await api<Page<Client>>('/clients?limit=100')).data });
+  const term = useDeferredValue(q.trim());
+  const hist = useInfiniteQuery({
+    queryKey: ['runs', 'history', status, clientId, term],
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) => {
+      const qs = new URLSearchParams({ status: status === 'all' ? 'finished' : status, limit: '50' });
+      if (clientId) qs.set('clientId', clientId);
+      if (term) qs.set('q', term);
+      if (pageParam) qs.set('cursor', pageParam);
+      return (await api<{ items: RunSummary[]; nextCursor: string | null }>(`/runs?${qs}`)).data;
+    },
+    getNextPageParam: (last) => last.nextCursor,
+    placeholderData: (prev) => prev,
+  });
 
   const all = runs.data ?? [];
   const live = all.filter(isLive);
   const now = useTick(live.length > 0, 1000);
   const byProject = useMemo(() => new Map((projects.data?.items ?? []).map((p) => [p.id, p])), [projects.data]);
-  const clients = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const p of projects.data?.items ?? []) if (p.client?.name) m.set(p.clientId, p.client.name);
-    return [...m].sort((a, b) => a[1].localeCompare(b[1]));
-  }, [projects.data]);
-  const clientOf = (r: RunSummary) => byProject.get(r.projectId)?.client?.name;
+  const clients = useMemo(() => (clientList.data?.items ?? []).map((c) => [c.id, c.name] as [string, string]).sort((a, b) => a[1].localeCompare(b[1])), [clientList.data]);
+  const clientName = useMemo(() => new Map(clients), [clients]);
+  const clientOf = (r: RunSummary) => byProject.get(r.projectId)?.client?.name ?? (clientId ? clientName.get(clientId) : undefined);
 
   const past = all.filter((r) => !isLive(r));
   const needYou = all.filter((r) => runNeed(r)?.yours && (isLive(r) || Date.now() - new Date(r.startedAt).getTime() < 7 * 86_400_000));
-  const completed = all.filter((r) => r.status === 'completed').length;
-  const finished = all.filter((r) => ['completed', 'failed'].includes(r.status)).length;
-  const spend = all.reduce((t, r) => t + r.costActual, 0);
+  const completed = stats.data?.completed ?? all.filter((r) => r.status === 'completed').length;
+  const finished = stats.data ? stats.data.completed + stats.data.failed : all.filter((r) => ['completed', 'failed'].includes(r.status)).length;
+  const spend = stats.data?.spendUsd ?? all.reduce((t, r) => t + r.costActual, 0);
   const done = all.filter((r) => r.status === 'completed');
   const avgDur = done.length ? done.reduce((t, r) => t + runDuration(r), 0) / done.length : null;
   const templates = Object.entries(all.reduce<Record<string, number>>((m, r) => ({ ...m, [r.templateKey]: (m[r.templateKey] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
 
-  const term = q.trim().toLowerCase();
-  const history = past.filter((r) =>
-    (status === 'all' || r.status === status)
-    && (!clientId || byProject.get(r.projectId)?.clientId === clientId)
-    && (!term || `${r.projectTitle ?? ''} ${clientOf(r) ?? ''} ${TEMPLATE_NAME[r.templateKey] ?? ''}`.toLowerCase().includes(term)));
-  const count = (s: StatusFilter) => (s === 'all' ? past.length : past.filter((r) => r.status === s).length);
+  const history = hist.data?.pages.flatMap((p) => p.items) ?? [];
+  const st = clientId ? scoped.data : stats.data;
+  const count = (s: StatusFilter) => {
+    if (!st) return s === 'all' ? past.length : past.filter((r) => r.status === s).length;
+    const ended = st.runs - st.live;
+    return s === 'all' ? ended : s === 'completed' ? st.completed : s === 'failed' ? st.failed : ended - st.completed - st.failed;
+  };
 
   return (
     <>
@@ -78,7 +94,7 @@ export default function RunsPage() {
             <StatTile icon="flow" label="Running now" value={live.length} hint={live.length ? `${live.filter((r) => r.status === 'running').length} working · ${live.filter((r) => r.status !== 'running').length} on hold` : 'Nothing in progress'} />
             <StatTile icon="alert" tone={needYou.length ? 'warn' : 'ok'} label="Needs you" value={needYou.length} hint={needYou.length ? 'Gates and failures to resolve' : 'All clear'} />
             <StatTile icon="check" tone="ok" label="Completed" value={completed} hint={finished ? `${Math.round((completed / finished) * 100)}% success${avgDur ? ` · avg ${fmtElapsed(avgDur)}` : ''}` : '—'} />
-            <StatTile icon="wallet" label="AI spend" value={fmtUsd(spend)} hint={`across the last ${all.length} runs`} />
+            <StatTile icon="wallet" label="AI spend" value={fmtUsd(spend)} hint={stats.data ? `across all ${stats.data.runs} runs` : `across the last ${all.length} runs`} />
           </div>
 
           {/* Live + needs you */}
@@ -127,20 +143,16 @@ export default function RunsPage() {
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <h2 id="hist-h" className="mr-auto font-semibold tracking-tight">History</h2>
               <SearchBox value={q} onChange={setQ} placeholder="Search project, client or template" label="Search runs" />
-              {clients.length > 1 && (
-                <div className="w-full sm:w-[200px]"><Select aria-label="Filter by client" value={clientId} onChange={(e) => setClientId(e.target.value)} className="h-9">
-                  <option value="">All clients</option>
-                  {clients.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-                </Select></div>
-              )}
+              {clients.length > 1 && <SearchPicker label="Filter by client" placeholder="All clients" value={clientId} onChange={setClientId} options={clients} />}
               <Segmented label="Show runs" value={status} onChange={setStatus} options={[
                 { id: 'all', label: 'All', count: count('all') }, { id: 'completed', label: 'Completed', count: count('completed') },
                 { id: 'failed', label: 'Failed', count: count('failed') }, { id: 'cancelled', label: 'Stopped', count: count('cancelled') },
               ]} />
             </div>
-            {past.length === 0 ? (
+            {hist.error && <ErrorBanner error={hist.error} />}
+            {past.length === 0 && !history.length && !term && !clientId && status === 'all' ? (
               <Card className="px-6 py-10 text-center text-sm text-fg-3">No finished runs yet. They show here with their outcome, duration and cost.</Card>
-            ) : history.length === 0 ? <NoMatches query={q} onClear={() => { setQ(''); setStatus('all'); setClientId(''); }} /> : (
+            ) : history.length === 0 ? (hist.isLoading ? <Skeleton className="h-[200px] rounded-card" /> : <NoMatches query={q} onClear={() => { setQ(''); setStatus('all'); setClientId(''); }} />) : (
               <Card className="overflow-hidden">
                 <div className="hidden grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_140px_minmax(0,1.3fr)_110px_90px_80px] gap-4 border-b border-line bg-surface-2/50 px-5 py-2.5 text-xs font-medium text-fg-3 lg:grid">
                   <span>Project</span><span>Template</span><span>Status</span><span>Progress</span><span>Started</span><span className="text-right">Duration</span><span className="text-right">Cost</span>
@@ -177,7 +189,11 @@ export default function RunsPage() {
                 </ul>
               </Card>
             )}
-            {all.length >= 50 && <p className="mt-2 text-xs text-fg-3">Showing the latest 50 runs.</p>}
+            {hist.hasNextPage && (
+              <div className="mt-3 flex justify-center">
+                <Button variant="secondary" onClick={() => hist.fetchNextPage()} disabled={hist.isFetchingNextPage} data-testid="runs-more">{hist.isFetchingNextPage ? 'Loading…' : 'Load more runs'}</Button>
+              </div>
+            )}
           </section>
         </div>
       )}

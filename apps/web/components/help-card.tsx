@@ -3,6 +3,7 @@
 // admins) a live system status summary from the Ops data, with a link to the full Ops page.
 import Link from 'next/link';
 import { useOpsSummary } from '../lib/ops';
+import { useIsStaff } from '../lib/session';
 import { docsUrl } from '../lib/public-config';
 import { Icon, type IconName } from './icons';
 import { Badge, Card } from './ui';
@@ -20,6 +21,7 @@ const ago = (s: number) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.r
 
 export function HelpCard({ isAdmin }: { isAdmin: boolean }) {
   const ops = useOpsSummary({ enabled: isAdmin });
+  const isStaff = useIsStaff();
   const s = ops.data;
   const health = s?.health;
   const down = health ? (['db', 'redis', 'storage'] as const).filter((k) => health[k] !== 'up') : [];
@@ -27,9 +29,14 @@ export function HelpCard({ isAdmin }: { isAdmin: boolean }) {
     <div className="space-y-4">
       <Card className="p-4 sm:p-5">
         <h3 className="font-medium">Guides and links</h3>
-        <Link href="/guide" className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline">
-          <Icon name="board" className="h-4 w-4" />Platform guide: the pipeline, AI models, skills and connectors (API keys, MCP, webhooks)
+        <Link href="/help" className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline">
+          <Icon name="info" className="h-4 w-4" />Help centre: step-by-step answers for runs, approvals, publishing and your account
         </Link>
+        {isStaff && (
+          <Link href="/guide" className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline">
+            <Icon name="board" className="h-4 w-4" />Platform guide (staff): the pipeline, AI models, skills and connectors
+          </Link>
+        )}
         {docsUrl ? (
           <a href={docsUrl} target="_blank" rel="noreferrer" className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline">
             <Icon name="board" className="h-4 w-4" />Documentation: how the pipeline, approvals and publishing work

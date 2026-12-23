@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
-import { BatchDecisionBody, BatchLateBody, CreateBatchLinkBody } from '@cf/shared';
+import { BatchCommentBody, BatchDecisionBody, BatchLateBody, CreateBatchLinkBody } from '@cf/shared';
 import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth, Public } from '../../auth/public';
 import { BatchReviewService } from './batch.service';
@@ -44,6 +44,13 @@ export class BatchReviewController {
   @HttpCode(200)
   decide(@Headers('authorization') auth: string | undefined, @Param('approvalId', ParseUUIDPipe) approvalId: string, @Body() body: unknown, @Req() req: Request) {
     return this.batch.decide(auth, approvalId, parse(BatchDecisionBody, body), req.ip ?? null);
+  }
+
+  /** docs/35 G13: a time-pinned comment on one video of the project. */
+  @Post('approvals/:approvalId/comments')
+  @HttpCode(201)
+  comment(@Headers('authorization') auth: string | undefined, @Param('approvalId', ParseUUIDPipe) approvalId: string, @Body() body: unknown, @Req() req: Request) {
+    return this.batch.comment(auth, approvalId, parse(BatchCommentBody, body), req.ip ?? null);
   }
 
   @Post('videos/:videoId/late-decision')

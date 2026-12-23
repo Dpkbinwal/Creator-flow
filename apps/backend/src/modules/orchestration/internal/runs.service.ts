@@ -7,7 +7,7 @@ import { AppError, Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
 import { resolveVideo, touchVideo, videoTitle } from '../../../platform/videos';
-import { AiGateway } from '../../ai-gateway/public';
+import { AiGateway, type EstimateShape } from '../../ai-gateway/public';
 import { ApprovalService, type ApprovalDecisionEvent } from '../../approval/public';
 import { AuditService } from '../../audit/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
@@ -77,14 +77,19 @@ export class RunsService implements OnModuleInit {
   }
 
   /** Expected cost with the workspace's current AI routes and prices (Phase 3: from the gateway). */
-  async estimate(a: AuthContext, nodes: NodeId[], projectId?: string, videoMode?: 'cheap' | 'motion' | 'premium', videoId?: string) {
-    if (videoId) {
+  async estimate(a: AuthContext, nodes: NodeId[], projectId?: string, videoMode?: 'cheap' | 'motion' | 'premium', videoId?: string, targetSeconds?: number) {
+    let shape: EstimateShape | undefined = targetSeconds ? { targetSeconds } : undefined;
+    if (videoId || projectId) {
       // docs/23: a video's estimate uses its own mode unless the caller asks for another.
-      const { project, settings } = await resolveVideo(this.prisma, a.workspaceId, { videoId });
+      const { project, video, settings } = await resolveVideo(this.prisma, a.workspaceId, videoId ? { videoId } : { projectId: projectId! });
       projectId = project.id;
-      videoMode = videoMode ?? settings.videoMode;
+      if (videoId) videoMode = videoMode ?? settings.videoMode;
+      // docs/35 G22: sized by the video. A length the caller chose (Start run) means a new storyboard; otherwise the
+      // video's newest storyboard, each scene in its own mode; no storyboard yet = the scene count for its length.
+      const sb = targetSeconds ? null : await this.prisma.storyboard.findFirst({ where: { videoId: video.id }, orderBy: { version: 'desc' }, select: { scenes: { select: { durationMs: true, videoModeOverride: true, assetId: true }, orderBy: { sceneNo: 'asc' } } } });
+      shape = { targetSeconds: targetSeconds ?? settings.targetSeconds, scenes: sb?.scenes };
     }
-    const e = await this.gateway.estimate(a.workspaceId, nodes, projectId, videoMode);
+    const e = await this.gateway.estimate(a.workspaceId, nodes, projectId, videoMode, shape);
     return { ...e, note: e.simulated ? 'Simulation mode: realistic prices, no real AI calls yet.' : 'Based on current routes and provider prices.' };
   }
 
@@ -132,6 +137,66 @@ export class RunsService implements OnModuleInit {
       return { runId: run.id, videoId: video.id };
     } catch (e) {
       // The partial unique index allows only one active run per video (TC-ORC-05; per video since docs/23).
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        throw conflict('RUN_ALREADY_ACTIVE', 'This video already has an active run. Pause, finish or stop it first.');
+      }
+      throw e;
+    }
+  }
+
+  // ───────────── restart (POST /runs/:id/restart, docs/35 G21) ─────────────
+
+  /**
+   * A stopped run cannot be resumed (its jobs were aborted and its review closed). Restart makes a new run for the same
+   * video with the same steps: steps that finished keep their outputs (and a person's choices at gates), scenes that
+   * finished keep their pictures and clips, and the run continues from the first unfinished step.
+   */
+  async restart(a: AuthContext, runId: string) {
+    const old = await this.findRun(a, runId);
+    if (old.status !== 'cancelled') throw conflict('INVALID_TRANSITION', old.status === 'failed' ? 'This run failed: retry or skip the failed step instead.' : `Only a stopped run can be restarted (this one is ${old.status}).`);
+    const { project, video, settings } = await resolveVideo(this.prisma, a.workspaceId, { videoId: old.videoId });
+    if (project.status === 'archived') throw conflict('INVALID_TRANSITION', 'This project is archived.');
+    if (video.status === 'cancelled' || video.status === 'skipped') throw conflict('INVALID_TRANSITION', `This video is ${video.status}.`);
+    const steps = await this.prisma.workflowStep.findMany({ where: { runId }, orderBy: { position: 'asc' }, include: { tasks: true } });
+    const opts: Record<string, unknown> = { ...((old.options ?? {}) as Record<string, unknown>), restartedFrom: old.id };
+    if (!aiSimulation) delete opts.simulate; // docs/35 G8
+    const kept = steps.filter((s) => s.status === 'succeeded' || s.status === 'skipped');
+    try {
+      const run = await this.prisma.$transaction(async (tx) => {
+        await this.entitlements.assert(a.workspaceId, 'video', { projectId: project.id, videoId: video.id }, tx);
+        const r = await tx.workflowRun.create({
+          data: { workspaceId: a.workspaceId, projectId: project.id, videoId: video.id, templateKey: old.templateKey, runMode: old.runMode, videoMode: settings.videoMode, createdBy: a.userId, options: opts as Prisma.InputJsonValue },
+        });
+        for (const s of steps) {
+          const keep = s.status === 'succeeded' || s.status === 'skipped';
+          const ns = await tx.workflowStep.create({
+            data: {
+              runId: r.id, workspaceId: a.workspaceId, node: s.node, position: s.position,
+              status: s.status === 'disabled' ? 'disabled' : keep ? s.status : 'pending',
+              ...(keep ? { outputId: s.outputId, selection: s.selection ?? undefined, guidance: s.guidance, regen: s.regen, attempt: s.attempt, startedAt: s.startedAt, finishedAt: s.finishedAt } : {}),
+            },
+          });
+          // Scenes: finished pictures and clips are kept, the rest run again (fanOut finds the tasks and queues the pending ones).
+          if (s.tasks.length && s.status !== 'disabled') {
+            await tx.stepTask.createMany({
+              data: s.tasks.map((t) => ({
+                stepId: ns.id, runId: r.id, workspaceId: a.workspaceId, sceneNo: t.sceneNo, regen: t.regen,
+                ...(t.status === 'succeeded' ? { status: 'succeeded' as const, output: t.output ?? undefined, attempt: t.attempt } : { status: 'pending' as const }),
+              })),
+            });
+          }
+        }
+        await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'run.restart', targetType: 'run', targetId: r.id, after: { restartedFrom: old.id, videoId: video.id, kept: kept.map((s) => s.node) }, ip: a.ip }, tx);
+        return r;
+      });
+      await this.engine.tx(run.id, a.workspaceId, async (tx, emit) => {
+        const next = steps.find((s) => s.status !== 'disabled' && s.status !== 'succeeded' && s.status !== 'skipped');
+        await this.engine.event(tx, emit, { runId: run.id, workspaceId: a.workspaceId, type: 'run.started', message: `Restarted from a stopped run: ${kept.length} finished step${kept.length === 1 ? '' : 's'} kept${next ? `, continuing at ${nodeDef(next.node)?.label}` : ''}` });
+        await this.engine.advance(tx, emit, run.id);
+      });
+      await touchVideo(this.prisma, video.id);
+      return { runId: run.id, videoId: video.id, restartedFrom: old.id };
+    } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw conflict('RUN_ALREADY_ACTIVE', 'This video already has an active run. Pause, finish or stop it first.');
       }
@@ -202,12 +267,15 @@ export class RunsService implements OnModuleInit {
     const def = nodeDef(node);
     if (!def) throw Errors.notFound('Step');
     let withdrawn: Awaited<ReturnType<ApprovalService['withdrawForVideo']>> = [];
+    // docs/35 G21: a stopped run cannot be changed; say how to go on instead of "resume" (a stopped run cannot resume).
+    if (run.status === 'cancelled') throw conflict('INVALID_TRANSITION', 'This run was stopped. Restart it to continue: finished steps are kept.');
     if (command === 'regenerate') await this.assertRegenLimit(a.workspaceId, runId, node, def.label);
     await this.prisma.runCommand.create({ data: { runId, workspaceId: a.workspaceId, command, targetNode: node, sceneNo: sceneNo ?? null, actorId: a.userId, handledAt: new Date() } });
 
     await this.engine.tx(runId, a.workspaceId, async (tx, emit) => {
       const runStatus = await this.engine.lockRun(tx, runId);
-      if (runStatus === 'paused' || runStatus === 'cancelled') throw conflict('INVALID_TRANSITION', `Resume the run first (it is ${runStatus}).`);
+      if (runStatus === 'cancelled') throw conflict('INVALID_TRANSITION', 'This run was stopped. Restart it to continue: finished steps are kept.');
+      if (runStatus === 'paused') throw conflict('INVALID_TRANSITION', 'Resume the run first (it is paused).');
       const step = await tx.workflowStep.findUniqueOrThrow({ where: { runId_node: { runId, node } } });
       const steps = await tx.workflowStep.findMany({ where: { runId } });
       const label = def.label;
@@ -458,13 +526,33 @@ export class RunsService implements OnModuleInit {
     return { items, nextCursor: rows.length > limit ? items[items.length - 1].id : null };
   }
 
-  async list(a: AuthContext, where: { projectId?: string; videoId?: string; active?: boolean }) {
-    const runs = await this.prisma.workflowRun.findMany({
-      where: { workspaceId: a.workspaceId, ...(where.projectId ? { projectId: where.projectId } : {}), ...(where.videoId ? { videoId: where.videoId } : {}), ...(where.active ? { status: { in: ['running', 'paused', 'waiting'] } } : {}) },
+  async list(a: AuthContext, where: { projectId?: string; videoId?: string; clientId?: string; status?: 'active' | 'finished' | 'completed' | 'failed' | 'cancelled'; q?: string; cursor?: string; limit?: number }) {
+    const LIVE = ['running', 'paused', 'waiting'] as const;
+    const limit = where.limit ?? 50;
+    // docs/35 G24: client and title search narrow by project first (runs carry no client).
+    let projectIds: string[] | undefined;
+    if (where.clientId || where.q) {
+      projectIds = (await this.prisma.project.findMany({
+        where: { workspaceId: a.workspaceId, ...(where.clientId ? { clientId: where.clientId } : {}), ...(where.q ? { OR: [{ title: { contains: where.q, mode: 'insensitive' } }, { client: { name: { contains: where.q, mode: 'insensitive' } } }] } : {}) },
+        select: { id: true },
+      })).map((p) => p.id);
+      if (!projectIds.length) return { items: [], nextCursor: null };
+    }
+    const status = where.status === 'active' ? { in: [...LIVE] } : where.status === 'finished' ? { notIn: [...LIVE] } : where.status ? where.status : undefined;
+    const rows = await this.prisma.workflowRun.findMany({
+      where: {
+        workspaceId: a.workspaceId,
+        ...(where.projectId ? { projectId: where.projectId } : projectIds ? { projectId: { in: projectIds } } : {}),
+        ...(where.videoId ? { videoId: where.videoId } : {}),
+        ...(status ? { status: status as never } : {}),
+        ...(where.cursor ? { id: { lt: where.cursor } } : {}),
+      },
       orderBy: { id: 'desc' },
-      take: 50,
+      take: limit + 1,
       include: { steps: { select: { node: true, status: true }, orderBy: { position: 'asc' } } },
     });
+    const runs = rows.slice(0, limit);
+    const nextCursor = rows.length > limit ? runs[runs.length - 1]!.id : null;
     const titles = new Map((await this.prisma.project.findMany({ where: { id: { in: runs.map((r) => r.projectId) } }, select: { id: true, title: true } })).map((p) => [p.id, p.title]));
     return {
       items: runs.map((r) => {
@@ -477,6 +565,24 @@ export class RunsService implements OnModuleInit {
           currentNode: current?.node ?? null,
         };
       }),
+      nextCursor,
     };
+  }
+
+  /** docs/35 G24: counts and spend over every run (not a page), per project and in total; optionally one client or project. */
+  async stats(a: AuthContext, f: { clientId?: string; projectId?: string }) {
+    const rows = await this.prisma.$queryRaw<{ project_id: string; runs: number; completed: number; failed: number; live: number; spend: number | null; last: Date | null }[]>(Prisma.sql`
+      SELECT r.project_id, count(*)::int AS runs,
+        count(*) FILTER (WHERE r.status = 'completed')::int AS completed, count(*) FILTER (WHERE r.status = 'failed')::int AS failed,
+        count(*) FILTER (WHERE r.status IN ('running', 'paused', 'waiting'))::int AS live,
+        sum(r.cost_actual)::float AS spend, max(r.started_at) AS last
+      FROM workflow_runs r JOIN projects p ON p.id = r.project_id
+      WHERE r.workspace_id = ${a.workspaceId}::uuid
+        ${f.clientId ? Prisma.sql`AND p.client_id = ${f.clientId}::uuid` : Prisma.empty}
+        ${f.projectId ? Prisma.sql`AND r.project_id = ${f.projectId}::uuid` : Prisma.empty}
+      GROUP BY r.project_id`);
+    const byProject = rows.map((r) => ({ projectId: r.project_id, runs: r.runs, completed: r.completed, failed: r.failed, live: r.live, spendUsd: Math.round((r.spend ?? 0) * 1e6) / 1e6, lastRunAt: r.last?.toISOString() ?? null }));
+    const sum = (k: 'runs' | 'completed' | 'failed' | 'live' | 'spendUsd') => byProject.reduce((t, r) => t + r[k], 0);
+    return { runs: sum('runs'), completed: sum('completed'), failed: sum('failed'), live: sum('live'), spendUsd: Math.round(sum('spendUsd') * 1e6) / 1e6, byProject };
   }
 }

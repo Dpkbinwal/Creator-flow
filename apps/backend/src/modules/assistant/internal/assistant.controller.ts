@@ -1,13 +1,20 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { AssistantAskBody, SUPPORT_TICKET_STATUSES, SupportTicketBody, SupportTicketPatch, type SupportTicketStatus } from '@cf/shared';
 import { parse } from '../../../platform/http';
-import { AuthContext, CurrentAuth, PlatformAdmin } from '../../auth/public';
+import { AuthContext, CurrentAuth, PlatformAdmin, roleAtLeast } from '../../auth/public';
 import { AssistantService } from './assistant.service';
+import { helpLibrary } from './knowledge';
 
 /** "Ask CreatorFlow": every workspace member can ask; each sees only their own conversations and tickets. */
 @Controller('assistant')
 export class AssistantController {
   constructor(private readonly assistant: AssistantService) {}
+
+  /** Help centre (docs/35 G30): the same articles the assistant answers from, filtered by role; ?q searches. */
+  @Get('help')
+  help(@CurrentAuth() a: AuthContext, @Query('q') q?: string) {
+    return { items: helpLibrary(roleAtLeast(a.role, 'admin'), typeof q === 'string' ? q.slice(0, 200) : undefined) };
+  }
 
   @Get('status')
   status(@CurrentAuth() a: AuthContext) { return this.assistant.status(a); }

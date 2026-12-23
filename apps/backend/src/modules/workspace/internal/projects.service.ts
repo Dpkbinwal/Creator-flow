@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Project } from '@prisma/client';
-import type { CreateProjectBody, ListQuery, UpdateProjectBody } from '@cf/shared';
+import { opportunityDefaults, type CreateProjectBody, type ListQuery, type UpdateProjectBody } from '@cf/shared';
 import type { z } from 'zod';
 import { Errors } from '../../../platform/errors';
 import { page } from '../../../platform/http';
@@ -64,6 +64,11 @@ export class ProjectsService {
     if (client.archivedAt) throw Errors.conflict('This client is archived.');
     const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: a.workspaceId } });
     if (input.motionTemplateKey) await this.assertTemplate(a.workspaceId, input.motionTemplateKey);
+    const opp = input.opportunityId
+      ? await this.prisma.intelOpportunity.findFirst({ where: { id: input.opportunityId, workspaceId: a.workspaceId, clientId: client.id } })
+      : null;
+    if (input.opportunityId && !opp) throw Errors.notFound('Opportunity');
+    const fromOpp = opp ? opportunityDefaults({ ...opp, lengthSeconds: opp.lengthS }) : null;
 
     const p = await db.$transaction(async (tx) => {
       const created = await tx.project.create({
@@ -72,24 +77,26 @@ export class ProjectsService {
           clientId: client.id,
           title: input.title,
           videoMode: input.videoMode ?? ws.defaultVideoMode,
-          platforms: input.platforms ?? client.defaultPlatforms,
+          platforms: input.platforms ?? fromOpp?.platforms ?? client.defaultPlatforms,
           language: input.language ?? client.language,
           publishAt: input.publishAt ? new Date(input.publishAt) : null,
           noFreeTiers: input.noFreeTiers,
           budgetCap: input.budgetCap ?? null,
-          topic: input.topic ?? null,
-          brief: input.brief ?? null,
+          topic: input.topic ?? fromOpp?.topic ?? null,
+          brief: input.brief ?? fromOpp?.brief ?? null,
+          opportunityId: opp?.id ?? null,
           motionWriter: input.motionWriter ?? null,
           stockFootage: input.stockFootage ?? false,
           extraFormats: input.extraFormats ?? [],
           aspectRatio: input.aspectRatio ?? '9x16',
           motionTemplateKey: input.motionTemplateKey ?? null,
-          ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}),
+          ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : fromOpp ? { targetSeconds: fromOpp.targetSeconds } : {}),
         },
         include: { client: { select: { name: true } } },
       });
       // docs/23: every project starts with Video #1; its settings are the project's until the video overrides them.
       await tx.video.create({ data: { workspaceId: a.workspaceId, projectId: created.id, clientId: client.id, seq: 1, createdBy: a.userId } });
+      if (opp) await tx.intelOpportunity.update({ where: { id: opp.id }, data: { status: 'used', statusBy: a.userId } });
       await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'project.create', targetType: 'project', targetId: created.id, after: projectView(created), ip: a.ip }, plainTx(tx));
       return created;
     });

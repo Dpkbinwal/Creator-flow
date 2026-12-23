@@ -151,6 +151,8 @@ export function regenerateState(run: Run | undefined, node: ContentNode | 'image
   const s = run.steps.find((x) => x.node === node);
   if (!s || s.status === 'disabled') return { ok: false, reason: 'The run that made this does not include the step.' };
   if (run.status === 'paused') return { ok: false, reason: 'The run is paused. Resume it in the Automation Studio first.' };
+  // docs/35 G21: a stopped run cannot be changed; Restart (on the run page) continues it with the finished steps kept.
+  if (run.status === 'cancelled') return { ok: false, reason: 'This run was stopped. Restart it on the run page to continue (finished steps are kept), or start a new run.' };
   const busy = run.steps.find((x) => BUSY_STEP.includes(x.status));
   if (busy) return { ok: false, reason: busy.node === node ? `${s.label} is running now.` : `${busy.label} is running. Try again when it finishes.` };
   const limit = run.regenLimit ?? 0;
@@ -244,16 +246,16 @@ export function useSetVideoMode(projectId: string) {
  * Cost estimate for each video mode (GET /runs/estimate?videoMode=…), all three fetched up front so switching
  * the mode updates the number instantly (FR-VID-01/04).
  */
-export function useModeEstimates(opts: { projectId: string; templateKey: string; nodes?: string[]; enabled?: boolean }) {
+export function useModeEstimates(opts: { projectId: string; templateKey: string; nodes?: string[]; enabled?: boolean; /** docs/35 G22: the length a new storyboard will have (Start run); omitted = the video's storyboard or length */ targetSeconds?: number }) {
   const nodes = opts.templateKey === 'custom' ? (opts.nodes ?? []).join(',') : '';
   const { sid } = useScope(opts.projectId);
   const results = useQueries({
     queries: VIDEO_MODES.map((m) => ({
-      queryKey: ['estimate', 'mode', sid, opts.templateKey, nodes, m],
+      queryKey: ['estimate', 'mode', sid, opts.templateKey, nodes, m, opts.targetSeconds ?? null],
       enabled: opts.enabled !== false && (opts.templateKey !== 'custom' || !!nodes),
       staleTime: 60_000,
       queryFn: async () =>
-        (await api<RunEstimate>(`/runs/estimate?templateKey=${opts.templateKey}${nodes ? `&nodes=${nodes}` : ''}&projectId=${opts.projectId}${sid.startsWith('v:') ? `&videoId=${sid.slice(2)}` : ''}&videoMode=${m}`)).data,
+        (await api<RunEstimate>(`/runs/estimate?templateKey=${opts.templateKey}${nodes ? `&nodes=${nodes}` : ''}&projectId=${opts.projectId}${sid.startsWith('v:') ? `&videoId=${sid.slice(2)}` : ''}&videoMode=${m}${opts.targetSeconds ? `&targetSeconds=${opts.targetSeconds}` : ''}`)).data,
     })),
   });
   const out = {} as Record<VideoMode, RunEstimate | undefined>;

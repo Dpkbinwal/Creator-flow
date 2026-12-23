@@ -10,6 +10,8 @@ import { Badge, Button, Card, Select } from './ui';
 
 export function PresetSwitch({ routes, isAdmin, busy, onApply }: { routes: AiRoutesView; isAdmin: boolean; busy: boolean; onApply: (p: Preset) => void }) {
   const customized = routes.routes.filter((r) => r.customized);
+  // docs/35 G29: All Local only where local engines can run (a GPU), or while it is the active preset.
+  const presets = PRESETS.filter((p) => p !== 'all_local' || routes.machine.gpu || routes.preset === 'all_local');
   const choose = async (p: Preset) => {
     if (p === routes.preset && !customized.length) return;
     if (customized.length) {
@@ -20,8 +22,8 @@ export function PresetSwitch({ routes, isAdmin, busy, onApply }: { routes: AiRou
   };
   return (
     <div>
-      <div role="radiogroup" aria-label="Run mode preset" className="grid gap-2 sm:grid-cols-3">
-        {PRESETS.map((p) => {
+      <div role="radiogroup" aria-label="Run mode preset" className={cx('grid gap-2', presets.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2')}>
+        {presets.map((p) => {
           const on = routes.preset === p;
           const noGpu = p === 'all_local' && !routes.machine.gpu;
           const disabled = !isAdmin || busy || noGpu;
@@ -52,7 +54,7 @@ export function PresetSwitch({ routes, isAdmin, busy, onApply }: { routes: AiRou
                 {on && <span className="text-xs text-accent">{customized.length ? `Active · ${customized.length} customized` : 'Active'}</span>}
               </span>
               <span id={`preset-${p}-desc`} className="mt-1 text-sm text-fg-2">
-                {noGpu ? <><span className="text-warn">Unavailable: this machine has no NVIDIA GPU.</span> {PRESET_INFO[p].body}</> : PRESET_INFO[p].body}
+                {noGpu ? <><span className="text-warn">Unavailable: no local engines are running.</span> {PRESET_INFO[p].body}</> : PRESET_INFO[p].body}
               </span>
             </button>
           );

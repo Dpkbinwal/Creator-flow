@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import {
   CAPABILITY_LABEL, languageDef, NODE_CAPABILITY, nodeDef, PermanentError, PROVIDERS, providerDef, StepError, tierAllowed, TransientError,
-  type AiProviderView, type Capability, type HealthStatus, type KeyTestResult, type NodeId, type ProviderDef, type SimFault,
+  type AiProviderView, type Capability, type HealthStatus, type KeyTestResult, type NodeId, type ProviderDef, type SimFault, type VideoMode,
 } from '@cf/shared';
 import { aiSimulation, config, localGpu } from '../../../platform/config';
 import { addLogContext } from '../../../platform/log-context';
@@ -18,6 +18,21 @@ import { BreakerService, costOf, KeysService, OverridesService, QuotaService, ro
 import { GateRequired, markExhausted, type CallRequest, type CallResult, type CallScope, type NodeRequest, type NodeResult } from './types';
 import { localVoiceBacklog, voiceEngines } from './engines/voice';
 import { RenderService } from '../../render/public';
+
+/** What the estimate prices the visual steps on (docs/35 G22). */
+export interface EstimateShape {
+  /** The video's length (default: the project's). */
+  targetSeconds?: number;
+  /** The video's storyboard scenes, when it has one. */
+  scenes?: { durationMs: number; videoModeOverride: string | null; assetId: string | null }[];
+}
+
+/** Scenes to price: the storyboard's, each in its own mode; else the story step's count for the length (3–12, ~7.5 s each). */
+export function estimateScenes(mode: VideoMode, targetSeconds: number, scenes?: EstimateShape['scenes']) {
+  if (scenes?.length) return scenes.map((s) => ({ mode: (s.videoModeOverride as VideoMode | null) ?? mode, seconds: s.durationMs / 1000, asset: !!s.assetId }));
+  const n = Math.max(3, Math.min(12, Math.round(targetSeconds / 7.5)));
+  return Array.from({ length: n }, () => ({ mode, seconds: targetSeconds / n, asset: false }));
+}
 
 function sleep(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
@@ -370,29 +385,25 @@ export class AiGatewayService {
 
   // ───────────────────────── estimates ─────────────────────────
 
-  /** Expected cost of a run: the first provider each capability would use, ignoring transient health. */
-  async estimate(ws: string, nodes: NodeId[], projectId?: string, videoMode?: 'cheap' | 'motion' | 'premium') {
+  /**
+   * Expected cost of a run: the first provider each capability would use, ignoring transient health (docs/35 G22).
+   * `shape` sizes the visual steps: the video's storyboard scenes (each in its own mode, with its own length), or a
+   * scene count from the video length when there is no storyboard yet (the same rule the story step uses).
+   */
+  async estimate(ws: string, nodes: NodeId[], projectId?: string, videoMode?: VideoMode, shape?: EstimateShape) {
     const { routes } = await this.routes.all(ws);
     const overrides = await this.overrides.all(ws);
-    const project = projectId ? await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: ws }, select: { noFreeTiers: true, videoMode: true, motionWriter: true } }) : null;
-    const mode = videoMode ?? project?.videoMode ?? (await this.prisma.workspace.findUniqueOrThrow({ where: { id: ws }, select: { defaultVideoMode: true } })).defaultVideoMode;
+    const project = projectId ? await this.prisma.project.findFirst({ where: { id: projectId, workspaceId: ws }, select: { noFreeTiers: true, videoMode: true, motionWriter: true, targetSeconds: true } }) : null;
+    const mode = videoMode ?? project?.videoMode as VideoMode | undefined ?? (await this.prisma.workspace.findUniqueOrThrow({ where: { id: ws }, select: { defaultVideoMode: true } })).defaultVideoMode as VideoMode;
+    const seconds = shape?.targetSeconds ?? project?.targetSeconds ?? 60;
+    const scenes = estimateScenes(mode, seconds, shape?.scenes);
+    const totalSeconds = scenes.reduce((n, s) => n + s.seconds, 0);
     let total = 0;
     // A line with providerId null means the step cannot run right now; `reason` says why (shown in the mode picker
     // instead of a misleading $0.00).
-    const lines: { node: NodeId; providerId: string | null; costUsd: number; reason?: string }[] = [];
-    for (const node of nodes) {
-      // Visual steps depend on the video mode (FR-VID-04): Cheap = image + local Ken Burns, Motion = HTML writer
-      // (no image), Premium = image + AI video.
-      let cap = NODE_CAPABILITY[node];
-      let units = USAGE[node] ?? {};
-      if (node === 'image' && mode === 'motion') cap = null;
-      if (node === 'video') {
-        if (mode === 'cheap') cap = null;
-        if (mode === 'motion') { cap = 'motion_html'; units = { tokensIn: 3000, tokensOut: 6000 }; }
-      }
-      if (!cap) continue;
+    const lines: { node: NodeId; providerId: string | null; costUsd: number; reason?: string; scenes?: number }[] = [];
+    const pick = async (cap: Capability) => {
       const route = routes.find((r) => r.capability === cap)!;
-      let chosen: ProviderDef | undefined;
       const skipped: string[] = [];
       const prefer = cap === 'motion_html' ? project?.motionWriter : null;
       const order = prefer ? [prefer, ...route.order.filter((id) => id !== prefer)] : route.order;
@@ -403,17 +414,41 @@ export class AiGatewayService {
         if (!tierAllowed(def.tier, route.mode)) { skipped.push(`${def.label}: tier not allowed by the route`); continue; }
         if (project?.noFreeTiers && def.tier === 'cloud_free') { skipped.push(`${def.label}: free tiers are off for this project`); continue; }
         const av = await this.availability(ws, def, undefined, 'none');
-        if (av.ok) { chosen = def; break; }
+        if (av.ok) return { def, skipped };
         skipped.push(`${def.label}: ${av.reason ?? av.status}`);
       }
-      const per = chosen ? costOf(chosen.price, units) : 0;
-      const cost = per * (nodeDef(node)?.fanOut ? 8 : 1);
-      total += cost;
-      lines.push(chosen
-        ? { node, providerId: chosen.id, costUsd: round6(cost) }
-        : { node, providerId: null, costUsd: 0, reason: skipped.length ? skipped.join('; ') : 'no provider supports this step' });
+      return { def: undefined, skipped };
+    };
+    // One priced line per capability a step uses. Visual steps depend on each scene's mode (FR-VID-04): Cheap = image +
+    // local Ken Burns, Motion = HTML writer (no image), Premium = image + AI video. A library asset needs no picture.
+    const jobs: { node: NodeId; cap: Capability; units: Record<string, number>; count: number; scenes?: number }[] = [];
+    for (const node of nodes) {
+      const cap = NODE_CAPABILITY[node];
+      if (node === 'image') {
+        const n = scenes.filter((s) => s.mode !== 'motion' && !s.asset).length;
+        if (cap && n) jobs.push({ node, cap, units: USAGE.image ?? { images: 1 }, count: n, scenes: n });
+      } else if (node === 'video') {
+        const premium = scenes.filter((s) => s.mode === 'premium');
+        const motion = scenes.filter((s) => s.mode === 'motion').length;
+        if (cap && premium.length) jobs.push({ node, cap, units: { seconds: premium.reduce((x, s) => x + s.seconds, 0) }, count: 1, scenes: premium.length });
+        if (motion) jobs.push({ node, cap: 'motion_html', units: { tokensIn: 3000, tokensOut: 6000 }, count: motion, scenes: motion });
+      } else if (cap) {
+        // Length-dependent steps scale from the 60 s baseline in USAGE (voice characters, caption minutes).
+        const base = USAGE[node] ?? {};
+        const units = node === 'voice' || node === 'edit' ? Object.fromEntries(Object.entries(base).map(([k, v]) => [k, (v * totalSeconds) / 60])) : base;
+        jobs.push({ node, cap, units, count: 1 });
+      }
     }
-    return { costUsd: Number(total.toFixed(2)), lines, simulated: aiSimulation };
+    for (const j of jobs) {
+      const { def, skipped } = await pick(j.cap);
+      const cost = def ? costOf(def.price, j.units) * j.count : 0;
+      total += cost;
+      const many = j.scenes ? { scenes: j.scenes } : {};
+      lines.push(def
+        ? { node: j.node, providerId: def.id, costUsd: round6(cost), ...many }
+        : { node: j.node, providerId: null, costUsd: 0, reason: skipped.length ? skipped.join('; ') : 'no provider supports this step', ...many });
+    }
+    return { costUsd: Number(total.toFixed(2)), lines, simulated: aiSimulation, scenes: scenes.length, seconds: Math.round(totalSeconds) };
   }
 
   // ───────────────────────── views & admin ─────────────────────────

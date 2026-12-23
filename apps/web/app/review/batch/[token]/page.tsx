@@ -7,10 +7,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Icon } from '../../../../components/icons';
-import { cx, fmtWhen } from '../../../../components/review-ui';
+import { Captions, CommentComposer, CommentThread, cx, fmtWhen, ReviewPlayer, usePlayer } from '../../../../components/review-ui';
 import { Button, Input, PLATFORM_LABEL, Textarea } from '../../../../components/ui';
 import { ApiError } from '../../../../lib/api';
-import { getBatch, postBatchDecision, postBatchLate, readReviewerName, saveReviewerName } from '../../../../lib/review';
+import { getBatch, postBatchComment, postBatchDecision, postBatchLate, readReviewerName, saveReviewerName } from '../../../../lib/review';
 
 const errStatus = (e: unknown) => (e instanceof ApiError ? e.status : 0);
 
@@ -96,6 +96,7 @@ function Batch({ token, v }: { token: string; v: BatchPortalView }) {
             {rest.map((x) => (
               <li key={x.videoId} className="flex flex-wrap items-center gap-2 px-4 py-2.5 text-sm">
                 <span className="font-mono text-xs text-fg-3">#{x.seq}</span><span className="min-w-0 flex-1 truncate">{x.title}</span>
+                <LiveLinks x={x} compact />
                 <span className="text-fg-2">{x.lateDecision === 'skip' || x.videoStatus === 'skipped' ? 'Skipped' : x.approval?.status === 'approved' || ['approved', 'scheduled', 'published'].includes(x.videoStatus) ? 'Approved' : x.approval?.status === 'changes_requested' ? 'Changes requested' : x.videoStatus.replace('_', ' ')}</span>
               </li>
             ))}
@@ -115,15 +116,20 @@ function Item({ token, x, name }: { token: string; x: BatchPortalItem; name: str
   const late = useMutation({ mutationFn: (decision: 'post_late' | 'skip') => postBatchLate(token, x.videoId, { decision, authorName: name }), onSuccess: done });
   const isLate = x.videoStatus === 'late' && !x.lateDecision;
   const needName = !name;
+  // docs/35 G13: the same player, time-pinned comments and caption text as the single-video review page.
+  const player = usePlayer(x.approval?.durationMs);
+  const [active, setActive] = useState<string | null>(null);
+  const comment = (body: string, parent?: { id: string; atMs: number }) => postBatchComment(token, x.approval!.id, { atMs: parent?.atMs ?? player.t, body, ...(parent ? { parentId: parent.id } : {}), authorName: name }).then(done);
+  const canComment = x.approval?.status === 'pending';
   return (
     <article className={cx('overflow-hidden rounded-card border bg-surface', isLate ? 'border-bad/40' : 'border-line')} aria-labelledby={`v-${x.videoId}`}>
-      <div className="grid gap-4 p-4 sm:grid-cols-[200px_minmax(0,1fr)]">
-        <div className="mx-auto w-full max-w-[220px] overflow-hidden rounded-[10px] bg-black sm:max-w-none">
+      <div className="grid gap-4 p-4 sm:grid-cols-[240px_minmax(0,1fr)]">
+        <div className="mx-auto w-full max-w-[260px] sm:max-w-none">
           {x.approval ? (
-            // eslint-disable-next-line jsx-a11y/media-has-caption
-            <video src={x.approval.videoUrl} poster={x.approval.posterUrl ?? undefined} controls playsInline preload="metadata" className="aspect-[9/16] w-full object-contain" aria-label={`Video #${x.seq}`} />
+            <ReviewPlayer player={player} src={x.approval.videoUrl} poster={x.approval.posterUrl} size={x.approval} label={`Video #${x.seq}`}
+              comments={x.approval.comments ?? []} scenes={x.approval.scenes} activeId={active} onMarker={setActive} />
           ) : (
-            <div className="grid aspect-[9/16] place-items-center text-sm text-white/70">Still being made</div>
+            <div className="grid aspect-[9/16] place-items-center overflow-hidden rounded-[10px] bg-black text-sm text-white/70">Still being made</div>
           )}
         </div>
         <div className="flex min-w-0 flex-col gap-2">
@@ -137,6 +143,7 @@ function Item({ token, x, name }: { token: string; x: BatchPortalItem; name: str
             <span className="inline-flex items-center gap-1"><Icon name="calendar" className="h-3.5 w-3.5" />{x.slotAt ? fmtWhen(x.slotAt) : 'No posting time'}</span>
             {x.platforms.length > 0 && <span>{x.platforms.map((p) => PLATFORM_LABEL[p] ?? p).join(', ')}</span>}
           </p>
+          <LiveLinks x={x} />
           {isLate && (
             <div role="alert" className="mt-1 rounded-ctl bg-bad/10 px-3 py-2 text-sm">
               <p className="font-medium text-bad">This video missed its posting time.</p>
@@ -163,10 +170,51 @@ function Item({ token, x, name }: { token: string; x: BatchPortalItem; name: str
               )}
             </div>
           )}
-          {needName && (x.approval?.status === 'pending' || isLate) && <p className="text-xs text-fg-3">Enter your name above to decide.</p>}
+          {needName && (x.approval?.status === 'pending' || isLate) && <p className="text-xs text-fg-3">Enter your name above to decide or comment.</p>}
           {[decide.error, late.error].filter(Boolean).map((e, i) => <p key={i} role="alert" className="rounded-ctl bg-bad/10 px-3 py-2 text-sm text-bad">{e instanceof Error ? e.message : 'Something went wrong.'}</p>)}
         </div>
       </div>
+      {x.approval && (canComment || (x.approval.comments?.length ?? 0) > 0) && (
+        <details className="group border-t border-line" open={(x.approval.comments?.length ?? 0) > 0} data-testid="batch-comments">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
+            <span className="font-medium">Comments <span className="font-mono text-sm text-fg-3">{x.approval.comments?.length ?? 0}</span></span>
+            <span className="text-sm text-fg-3">Pinned to moments in the video</span>
+          </summary>
+          <div className="space-y-3 px-4 pb-4">
+            {canComment && !needName && (
+              <CommentComposer atMs={player.t} label="Your comment" action="Comment" onFocus={player.pause} onSubmit={(body) => comment(body)} />
+            )}
+            <CommentThread
+              comments={x.approval.comments ?? []}
+              viewer="client"
+              activeId={active}
+              empty="No comments yet. Pause the video at a moment and write what should change."
+              onSeek={(ms, id) => { player.seek(ms); setActive(id); }}
+              onReply={canComment && !needName ? async (parent, body) => { await comment(body, parent); } : undefined}
+            />
+          </div>
+        </details>
+      )}
+      {x.approval && x.approval.captions?.length > 0 && <div className="border-t border-line p-4"><Captions captions={x.approval.captions} player={player} /></div>}
     </article>
+  );
+}
+
+/** docs/35 G13: where the video is live (with its link) or when it is scheduled. */
+function LiveLinks({ x, compact }: { x: BatchPortalItem; compact?: boolean }) {
+  const posts = x.posts ?? [];
+  if (!posts.length) return null;
+  return (
+    <span className={cx('flex flex-wrap items-center gap-1.5', compact ? '' : 'text-sm')} data-testid="batch-live">
+      {posts.map((p, i) => p.status === 'published' && p.permalink ? (
+        <a key={i} href={p.permalink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-full bg-ok/15 px-2 py-0.5 text-xs font-medium text-ok hover:underline">
+          <Icon name="link" className="h-3 w-3" />Live on {PLATFORM_LABEL[p.platform] ?? p.platform}
+        </a>
+      ) : p.status === 'published' ? (
+        <span key={i} className="rounded-full bg-ok/15 px-2 py-0.5 text-xs font-medium text-ok">Published on {PLATFORM_LABEL[p.platform] ?? p.platform}</span>
+      ) : (
+        <span key={i} className="rounded-full bg-surface-2 px-2 py-0.5 text-xs text-fg-2">{PLATFORM_LABEL[p.platform] ?? p.platform}{p.publishAt ? ` · ${fmtWhen(p.publishAt)}` : ''}</span>
+      ))}
+    </span>
   );
 }

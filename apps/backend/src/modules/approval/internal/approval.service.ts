@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'crypto';
 import {
   REVIEW_TTL_DAYS_DEFAULT,
   type ApprovalCounts, type ApprovalPage, type ApprovalStatus, type ApprovalView, type ReviewCommentBody, type ReviewCommentView, type ReviewDecisionBody, type ReviewLinkView,
-  type ReviewPortalView, type SendForReviewBody, type SendForReviewResult,
+  type ReviewPortalView, type SceneSpan, type SendForReviewBody, type SendForReviewResult, sceneAt,
 } from '@cf/shared';
 import { config, runsWorker, webPublicUrl } from '../../../platform/config';
 import { PeriodicJobs } from '../../../platform/scheduler';
@@ -179,8 +179,17 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const status = l.revokedAt ? 'revoked' : l.expiresAt <= new Date() ? 'expired' : 'active';
     return { id: l.id, expiresAt: l.expiresAt.toISOString(), revokedAt: l.revokedAt?.toISOString() ?? null, createdAt: l.createdAt.toISOString(), lastUsedAt: l.lastUsedAt?.toISOString() ?? null, createdByName: l.createdBy ? names.get(l.createdBy) ?? null : null, status };
   }
-  commentView(c: ReviewComment): ReviewCommentView {
-    return { id: c.id, atMs: c.atMs, authorKind: c.authorKind as 'client' | 'team', authorName: c.authorName, body: c.body, parentId: c.parentId, resolvedAt: c.resolvedAt?.toISOString() ?? null, createdAt: c.createdAt.toISOString(), isDecision: c.isDecision };
+  commentView(c: ReviewComment, timeline?: SceneSpan[]): ReviewCommentView {
+    // docs/35 G11: a decision without a time (atMs 0) is about the whole video, not scene 1.
+    const sceneNo = timeline && !(c.isDecision && c.atMs === 0) ? sceneAt(timeline, c.atMs) : undefined;
+    return { id: c.id, atMs: c.atMs, authorKind: c.authorKind as 'client' | 'team', authorName: c.authorName, body: c.body, parentId: c.parentId, resolvedAt: c.resolvedAt?.toISOString() ?? null, createdAt: c.createdAt.toISOString(), isDecision: c.isDecision, ...(timeline ? { sceneNo: sceneNo ?? null } : {}) };
+  }
+
+  /** docs/35 G11: where each scene sits in a rendered version (the render step records it; older renders have none). */
+  async sceneTimeline(runId: string | null, versionId: string): Promise<SceneSpan[]> {
+    if (!runId) return [];
+    const out = await this.prisma.stepOutput.findFirst({ where: { runId, node: 'edit', data: { path: ['mediaVersionId'], equals: versionId } }, orderBy: { version: 'desc' }, select: { data: true } });
+    return ((out?.data as { sceneTimeline?: SceneSpan[] } | null)?.sceneTimeline ?? []).filter((s) => s.endMs > s.startMs);
   }
 
   private async views(rows: ApprovalFull[], withComments: boolean): Promise<ApprovalView[]> {
@@ -193,8 +202,10 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const users = userIds.length ? await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [];
     const names = new Map(users.map((u) => [u.id, u.name]));
     const now = new Date();
-    return rows.map((r) => {
+    const timelines = withComments ? await Promise.all(rows.map((r) => { const v = versions.find((x) => x.id === r.mediaVersionId)!; return this.sceneTimeline(r.runId ?? v.runId, v.id); })) : [];
+    return rows.map((r, i) => {
       const v = versions.find((x) => x.id === r.mediaVersionId)!;
+      const timeline = timelines[i];
       const p = projects.find((x) => x.id === r.projectId)!;
       const newest = latest.find((x) => x.videoId === r.videoId)?._max.version ?? v.version;
       const vid = videos.find((x) => x.id === r.videoId);
@@ -207,7 +218,8 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
         message: r.message, clientEmail: r.clientEmail, decidedAt: r.decidedAt?.toISOString() ?? null, decidedByName: r.decidedByName, decisionComment: r.decisionComment,
         createdAt: r.createdAt.toISOString(), commentCount: r.comments.length, openCommentCount: r.comments.filter((c) => !c.resolvedAt).length,
         links: r.links.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).map((l) => this.linkView(l, names)),
-        comments: withComments ? r.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.commentView(c)) : undefined,
+        comments: withComments ? r.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.commentView(c, timeline)) : undefined,
+        ...(timeline ? { scenes: timeline } : {}),
         newerVersion: r.status === 'void' && newest > v.version ? newest : null,
       };
     });
@@ -452,7 +464,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     return link;
   }
 
-  private async captions(runId: string | null, versionId: string) {
+  async captions(runId: string | null, versionId: string) {
     if (!runId) return [];
     const out = await this.prisma.stepOutput.findFirst({ where: { runId, node: 'edit', data: { path: ['mediaVersionId'], equals: versionId } }, orderBy: { version: 'desc' } });
     const assetId = (out?.data as { captionsAssetId?: string | null } | null)?.captionsAssetId;
@@ -485,6 +497,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const settings = settingsOf(p, await this.prisma.video.findUniqueOrThrow({ where: { id: r.videoId } }));
     const versions = await this.prisma.mediaVersion.findMany({ where: { videoId: r.videoId, master: true }, orderBy: { version: 'desc' }, include: { approvals: { orderBy: { createdAt: 'desc' }, take: 1 } } });
     const colors = (p.client.brandKit?.colors ?? {}) as Record<string, string>;
+    const timeline = await this.sceneTimeline(r.runId ?? v.runId, v.id);
     return {
       approvalId: r.id, status: r.status as ApprovalStatus, workspaceName: p.workspace.name, clientName: p.client.name, projectTitle: settings.title,
       brandColor: colors.primary ?? colors.accent ?? null,
@@ -493,10 +506,11 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
       videoUrl: await this.media.signedUrl(v.assetId, 3600), posterUrl: v.thumbAssetId ? await this.media.signedUrl(v.thumbAssetId, 3600) : null,
       durationMs: v.durationMs, width: v.width, height: v.height,
       captions: await this.captions(r.runId ?? v.runId, v.id),
+      scenes: timeline,
       platforms: settings.platforms, publishAt: settings.publishAt?.toISOString() ?? null,
       dueAt: r.dueAt?.toISOString() ?? null, message: r.message, expiresAt: expiresAt.toISOString(),
       decidedAt: r.decidedAt?.toISOString() ?? null, decidedByName: r.decidedByName, decisionComment: r.decisionComment,
-      comments: r.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.commentView(c)),
+      comments: r.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.commentView(c, timeline)),
       history: versions.map((x) => ({ version: x.version, createdAt: x.createdAt.toISOString(), status: (x.approvals[0]?.status as ApprovalStatus | undefined) ?? null, current: x.id === v.id })),
       newerVersion: r.status === 'void' && versions[0] && versions[0].version > v.version ? versions[0].version : null,
     };
@@ -511,11 +525,16 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
 
   async clientComment(header: string | undefined, body: ReviewCommentBody, ip: string | null) {
     const link = await this.resolveToken(header, ip);
-    const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: link.approvalId }, include: { comments: { select: { id: true } } } });
+    return this.clientCommentOn(link.approvalId, body, { linkId: link.id }, ip);
+  }
+
+  /** A client's time-pinned comment, from the video's review link or the project's batch link (docs/35 G13). */
+  async clientCommentOn(approvalId: string, body: ReviewCommentBody, via: { linkId: string } | { projectLinkId: string }, ip: string | null) {
+    const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: approvalId }, include: { comments: { select: { id: true } } } });
     if (r.status === 'void') throw await this.voidConflict(this.prisma, r, 'This version was replaced by a newer one, so it can no longer be commented on.');
     if (body.parentId && !r.comments.some((c) => c.id === body.parentId)) throw Errors.notFound('Comment');
     const c = await this.prisma.reviewComment.create({ data: { workspaceId: r.workspaceId, approvalId: r.id, atMs: body.atMs, authorKind: 'client', authorName: body.authorName, body: body.body, parentId: body.parentId ?? null } });
-    await this.audit.record({ workspaceId: r.workspaceId, actorKind: 'client', action: 'review.comment', targetType: 'approval', targetId: r.id, after: { commentId: c.id, atMs: body.atMs, by: body.authorName, linkId: link.id }, ip });
+    await this.audit.record({ workspaceId: r.workspaceId, actorKind: 'client', action: 'review.comment', targetType: 'approval', targetId: r.id, after: { commentId: c.id, atMs: body.atMs, by: body.authorName, ...via }, ip });
     this.changed(r.workspaceId, r);
     await this.commentNotice(r, body.authorName).catch((err) => logger.warn({ err: (err as Error).message, approvalId: r.id }, 'comment notice failed'));
     return this.commentView(c);

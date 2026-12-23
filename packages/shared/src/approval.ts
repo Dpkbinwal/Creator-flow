@@ -84,6 +84,17 @@ export interface ApprovalPage { items: ApprovalView[]; nextCursor: string | null
 export interface ReviewCommentView {
   id: string; atMs: number; authorKind: 'client' | 'team'; authorName: string; body: string; parentId: string | null;
   resolvedAt: string | null; createdAt: string; isDecision: boolean; // the comment that came with "Request changes"
+  /** docs/35 G11: the scene playing at atMs in the reviewed version (null: logo intro/outro, a general note, or unknown). */
+  sceneNo?: number | null;
+}
+
+/** docs/35 G11: where a scene sits in a rendered version (after the logo intro and any trims). */
+export interface SceneSpan { sceneNo: number; startMs: number; endMs: number }
+
+/** The scene playing at `atMs` in a version, or null (intro, outro, or no timeline). */
+export function sceneAt(timeline: SceneSpan[] | null | undefined, atMs: number): number | null {
+  if (!timeline?.length) return null;
+  return timeline.find((s) => atMs >= s.startMs && atMs < s.endMs)?.sceneNo ?? null;
 }
 
 export interface ReviewLinkView {
@@ -105,6 +116,8 @@ export interface ApprovalView {
   createdAt: string; commentCount: number; openCommentCount: number;
   links: ReviewLinkView[];
   comments?: ReviewCommentView[]; // detail only
+  /** docs/35 G11: the reviewed version's scene timeline (detail only). */
+  scenes?: SceneSpan[];
   newerVersion: number | null; // set when voided by a newer render
 }
 
@@ -121,6 +134,8 @@ export interface ReviewPortalView {
   dueAt: string | null; message: string | null; expiresAt: string;
   decidedAt: string | null; decidedByName: string | null; decisionComment: string | null;
   comments: ReviewCommentView[];
+  /** docs/35 G11: the scenes on the player's timeline. */
+  scenes?: SceneSpan[];
   /** Other versions of this video (metadata only, no files: the token covers this version alone). */
   history: { version: number; createdAt: string; status: ApprovalStatus | null; current: boolean }[];
   newerVersion: number | null; // this version was replaced; the team will send a new link
@@ -147,6 +162,9 @@ export const BatchDecisionBody = z
   .strict();
 export type BatchDecisionBody = z.infer<typeof BatchDecisionBody>;
 
+/** POST /review/batch/approvals/:id/comments (docs/35 G13): same rules as the single-video portal. */
+export const BatchCommentBody = ReviewCommentBody;
+
 export const BatchLateBody = z.object({ decision: z.enum(['post_late', 'skip']), authorName: z.string().trim().min(1).max(80) }).strict();
 export type BatchLateBody = z.infer<typeof BatchLateBody>;
 
@@ -161,7 +179,14 @@ export interface BatchPortalItem {
   /** The video's state: in_review (decide), late (post late / skip; maybe also decide), approved / scheduled / published (done). */
   videoStatus: string; slotAt: string | null; platforms: string[]; lateDecision: 'post_late' | 'skip' | null;
   /** The version waiting for a decision, if any (approve / request changes). */
-  approval: { id: string; status: ApprovalStatus; version: number; sha256: string; videoUrl: string; posterUrl: string | null; durationMs: number | null; decidedByName: string | null; decisionComment: string | null } | null;
+  approval: {
+    id: string; status: ApprovalStatus; version: number; sha256: string; videoUrl: string; posterUrl: string | null; durationMs: number | null; decidedByName: string | null; decisionComment: string | null;
+    /** docs/35 G13: time-pinned comments, captions and the scene timeline, as on the single-video review page. */
+    width?: number | null; height?: number | null;
+    comments: ReviewCommentView[]; captions: { startMs: number; endMs: number; text: string }[]; scenes: SceneSpan[];
+  } | null;
+  /** docs/35 G13: where the video is live (published posts with their links) or scheduled. */
+  posts: { platform: string; status: string; permalink: string | null; publishAt: string | null; publishedAt: string | null }[];
 }
 export interface BatchPortalView {
   workspaceName: string; clientName: string; projectTitle: string; brandColor: string | null; message: string | null; expiresAt: string;

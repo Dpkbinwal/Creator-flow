@@ -7,6 +7,7 @@ import { CAPABILITIES, SIM_FAULTS } from '@cf/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { api, ApiError, type AiProviderView, type Capability, type KeySaved, type KeyTestResult, type SimFault } from '../lib/api';
+import { useIsStaff } from '../lib/session';
 import {
   BREAKER_LABEL, CAP_SHORT, clockTime, cx, ERROR_WORDS, FAULT_LABEL, HEALTH, HealthDot, HealthLabel, Meter, quotaLeft, Segmented, shortDate, TierBadge,
 } from './ai';
@@ -49,6 +50,7 @@ export function ProviderList({ providers, isAdmin }: { providers: AiProviderView
 
 function ProviderRow({ p, isAdmin }: { p: AiProviderView; isAdmin: boolean }) {
   const qc = useQueryClient();
+  const staff = useIsStaff();
   const inputId = useId();
   const [editing, setEditing] = useState(false);
   const [keyValue, setKeyValue] = useState('');
@@ -117,9 +119,14 @@ function ProviderRow({ p, isAdmin }: { p: AiProviderView; isAdmin: boolean }) {
         <p className="text-xs text-fg-3">Health</p>
         <p className="flex flex-wrap items-center gap-x-2"><HealthLabel status={h.status} />{h.latencyMs !== null && <span className="font-mono text-xs text-fg-2">{h.latencyMs} ms</span>}</p>
         {h.reason && <p className={cx('text-sm', HEALTH[h.status].tone === 'bad' ? 'text-bad' : 'text-fg-2')}>{h.reason}</p>}
-        <p className="text-xs text-fg-3">
-          Circuit breaker: <span className={cx(p.breaker === 'open' ? 'text-bad' : p.breaker === 'half_open' ? 'text-warn' : 'text-fg-2')}>{BREAKER_LABEL[p.breaker]}</span>
-        </p>
+        {/* docs/35 G29: breaker states are for platform staff; customers only hear about a pause, in plain words. */}
+        {staff ? (
+          <p className="text-xs text-fg-3">
+            Circuit breaker: <span className={cx(p.breaker === 'open' ? 'text-bad' : p.breaker === 'half_open' ? 'text-warn' : 'text-fg-2')}>{BREAKER_LABEL[p.breaker]}</span>
+          </p>
+        ) : p.breaker !== 'closed' ? (
+          <p className="text-xs text-warn">Paused after repeated errors: we try it again shortly and use a backup meanwhile.</p>
+        ) : null}
         <p className="text-xs text-fg-3">Checked {clockTime(h.checkedAt)}</p>
       </div>
 

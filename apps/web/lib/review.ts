@@ -48,5 +48,8 @@ export function saveReviewerName(name: string) {
 export const getBatch = (token: string) => reviewApi<BatchPortalView>(token, '/review/batch');
 export const postBatchDecision = (token: string, approvalId: string, body: { decision: 'approve' | 'request_changes'; comment?: string; authorName: string }) =>
   reviewApi<BatchPortalView>(token, `/review/batch/approvals/${approvalId}/decision`, { method: 'POST', body });
+/** docs/35 G13: a time-pinned comment on one video of the project. */
+export const postBatchComment = (token: string, approvalId: string, body: { atMs: number; body: string; parentId?: string; authorName: string }) =>
+  reviewApi<BatchPortalView>(token, `/review/batch/approvals/${approvalId}/comments`, { method: 'POST', body });
 export const postBatchLate = (token: string, videoId: string, body: { decision: 'post_late' | 'skip'; authorName: string }) =>
   reviewApi<BatchPortalView>(token, `/review/batch/videos/${videoId}/late-decision`, { method: 'POST', body });

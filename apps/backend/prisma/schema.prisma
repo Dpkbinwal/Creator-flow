@@ -204,6 +204,7 @@ model AuthToken {
   tokenHash String    @unique @map("token_hash")
   expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
   usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  newEmail  String?   @map("new_email") // purpose change_email: the address the link confirms (G27)
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -270,6 +271,7 @@ model Project {
   budgetCap         Decimal?      @map("budget_cap") @db.Decimal(12, 6)
   topic             String?
   brief             String? // docs/23: the shared brief every video and idea in the project is generated for
+  opportunityId     String?       @map("opportunity_id") @db.Uuid // G38: the intel opportunity it was made from (research reads its sources first)
   targetSeconds     Int           @default(60) @map("target_seconds")
   voice             String?
   voiceSpeed        Decimal       @default(1) @map("voice_speed") @db.Decimal(3, 2)
@@ -1578,7 +1580,8 @@ model CheckoutSession {
   @@map("checkout_sessions")
 }
 
-/// GA: go-live checklist sign-offs (manual items) and the go-live decision (key "go_live"), per workspace.
+/// GA: go-live checklist sign-offs (manual items) and the go-live decision (key "go_live").
+/// docs/35 G28: installation-wide; workspaceId is always INSTALLATION_ID (nil UUID), kept for the primary key.
 model LaunchItem {
   workspaceId String   @map("workspace_id") @db.Uuid
   key         String

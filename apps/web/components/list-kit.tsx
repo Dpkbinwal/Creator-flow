@@ -1,6 +1,6 @@
 'use client';
 // Building blocks for the directory pages (Clients, Projects, Team): avatars, stat tiles, toolbar controls.
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Icon, type IconName } from './icons';
 import { Card } from './ui';
 
@@ -41,6 +41,31 @@ export function SearchBox({ value, onChange, placeholder, label }: { value: stri
       <Icon name="search" className="h-4 w-4 shrink-0 text-fg-3" />
       <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={label} className="min-w-0 flex-1 bg-transparent text-base text-fg placeholder:text-fg-3 focus:outline-none" />
       {value && <button type="button" onClick={() => onChange('')} aria-label="Clear search" className="rounded p-0.5 text-fg-3 hover:text-fg"><Icon name="x" className="h-3.5 w-3.5" /></button>}
+    </label>
+  );
+}
+
+/**
+ * docs/35 G24: a type-to-search picker (for long lists such as clients), instead of a select that scrolls forever.
+ * Picking a name sets its id; clearing the text goes back to "all".
+ */
+export function SearchPicker({ value, onChange, options, label, placeholder, icon = 'users' }: { value: string; onChange: (id: string) => void; options: [string, string][]; label: string; placeholder: string; icon?: IconName }) {
+  const listId = useId();
+  const current = options.find(([id]) => id === value)?.[1] ?? '';
+  const [text, setText] = useState(current);
+  useEffect(() => setText(current), [current]);
+  return (
+    <label className="flex h-9 w-full min-w-0 items-center gap-2 rounded-ctl border border-line-2 bg-surface px-2.5 focus-within:border-accent sm:w-[220px]">
+      <Icon name={icon} className="h-4 w-4 shrink-0 text-fg-3" />
+      <input list={listId} value={text} placeholder={placeholder} aria-label={label} className="min-w-0 flex-1 bg-transparent text-base text-fg placeholder:text-fg-3 focus:outline-none"
+        onChange={(e) => {
+          const t = e.target.value;
+          setText(t);
+          const hit = options.find(([, n]) => n.toLowerCase() === t.trim().toLowerCase());
+          if (hit) onChange(hit[0]); else if (!t.trim()) onChange('');
+        }} />
+      {value && <button type="button" onClick={() => { setText(''); onChange(''); }} aria-label={`Clear ${label.toLowerCase()}`} className="rounded p-0.5 text-fg-3 hover:text-fg"><Icon name="x" className="h-3.5 w-3.5" /></button>}
+      <datalist id={listId}>{options.map(([id, n]) => <option key={id} value={n} />)}</datalist>
     </label>
   );
 }

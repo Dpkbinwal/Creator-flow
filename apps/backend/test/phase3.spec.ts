@@ -288,11 +288,11 @@ describe('routes API', () => {
     expect(cloud.body.routes.find((r: { capability: string }) => r.capability === 'text').order).toEqual(['gemini-flash', 'claude-haiku-5-5']);
   });
 
-  it('the run estimate follows the routes (Hybrid full run ≈ $2.00: 8 × 5 s of Wan at $0.05/s)', async () => {
+  it('the run estimate follows the routes and the length (Hybrid full run ≈ $3.00: a 60 s video is 60 s of Wan at $0.05/s; docs/35 G22)', async () => {
     const s = await workspace('estimate');
     const e = (await s.agent.get(`${API}/runs/estimate?templateKey=full&videoMode=premium`)).body;
-    expect(e.costUsd).toBe(2);
-    expect(e.lines.find((l: { node: string }) => l.node === 'video')).toMatchObject({ providerId: 'replicate-wan', costUsd: 2 });
+    expect(e.costUsd).toBe(3);
+    expect(e.lines.find((l: { node: string }) => l.node === 'video')).toMatchObject({ providerId: 'replicate-wan', costUsd: 3 });
     expect(e.simulated).toBe(true);
   });
 });

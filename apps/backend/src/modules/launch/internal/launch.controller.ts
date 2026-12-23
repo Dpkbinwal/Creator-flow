@@ -1,35 +1,35 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Put } from '@nestjs/common';
 import { GoLiveBody, LaunchItemBody, UatFeedbackBody } from '@cf/shared';
 import { parse } from '../../../platform/http';
-import { AuthContext, CurrentAuth, Roles } from '../../auth/public';
+import { AllowNoWorkspace, AuthContext, CurrentAuth } from '../../auth/public';
 import { LaunchService } from './launch.service';
 
-/** Go-live readiness (admins) and UAT feedback per video (any workspace member). */
+/** Go-live readiness (platform staff, installation-wide: docs/35 G28; checked in the service) and UAT feedback per video (any workspace member). */
 @Controller()
 export class LaunchController {
   constructor(private readonly launch: LaunchService) {}
 
   @Get('launch')
-  @Roles('admin')
+  @AllowNoWorkspace()
   view(@CurrentAuth() a: AuthContext) {
     return this.launch.view(a);
   }
 
   @Put('launch/items/:key')
-  @Roles('admin')
+  @AllowNoWorkspace()
   sign(@CurrentAuth() a: AuthContext, @Param('key') key: string, @Body() body: unknown) {
     return this.launch.sign(a, key, parse(LaunchItemBody, body));
   }
 
   @Post('launch/decision')
-  @Roles('admin')
+  @AllowNoWorkspace()
   @HttpCode(200)
   decide(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
     return this.launch.decide(a, parse(GoLiveBody, body));
   }
 
   @Delete('launch/decision')
-  @Roles('admin')
+  @AllowNoWorkspace()
   withdraw(@CurrentAuth() a: AuthContext) {
     return this.launch.withdraw(a);
   }
