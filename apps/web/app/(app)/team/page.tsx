@@ -7,6 +7,7 @@ import { Icon, type IconName } from '../../../components/icons';
 import { Avatar, cx, fmtAgo, fmtIn, NoMatches, SearchBox, Segmented, StatTile } from '../../../components/list-kit';
 import { Badge, Button, Card, ErrorBanner, Field, Input, PageHeader, Skeleton } from '../../../components/ui';
 import { api, ApiError, atLeast, type InviteCreated, type InviteView, type Member, type Me, type Role } from '../../../lib/api';
+import { useLimits } from '../../../lib/billing';
 import { useMe } from '../../../lib/session';
 
 type Filter = 'all' | 'admin' | 'editor' | 'deactivated';
@@ -49,6 +50,10 @@ export default function TeamPage() {
   const isAdmin = atLeast(me?.role, 'admin');
   const team = useQuery({ queryKey: ['team'], queryFn: async () => (await api<{ items: Member[]; invites: InviteView[] }>('/team')).data, enabled: isAdmin });
   const refresh = () => qc.invalidateQueries({ queryKey: ['team'] });
+  // docs/35 G31: seats used against the plan, next to who holds them.
+  const limits = useLimits(isAdmin).data;
+  const seatCap = limits?.limits.seats ?? null;
+  const seatsUsed = limits?.usage.seat ?? 0;
 
   const invite = useMutation({
     mutationFn: async () => (await api<InviteCreated>('/team/invites', { method: 'POST', body: { email: form.email, role: form.role, ...(form.name.trim() ? { name: form.name.trim() } : {}) } })).data,
@@ -104,9 +109,14 @@ export default function TeamPage() {
           <Button onClick={() => setOpen(true)} disabled={!me.emailVerified} title={me.emailVerified ? undefined : 'Verify your email first'}><Icon name="plus" className="h-4 w-4" />Invite member</Button>
         </>} />
 
-      <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {team.isLoading ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-[76px] rounded-card" />) : <>
+      <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        {team.isLoading ? Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-[76px] rounded-card" />) : <>
           <StatTile icon="users" label="Members" value={active.length} hint={n.deactivated ? `${n.deactivated} deactivated` : 'All active'} />
+          <div data-testid="team-seats">
+            <StatTile icon="card" label="Seats" value={seatCap === null ? `${seatsUsed}` : `${seatsUsed} / ${seatCap}`}
+              hint={seatCap === null ? 'No seat limit on your plan' : seatsUsed >= seatCap ? 'All used: upgrade in Billing' : `${seatCap - seatsUsed} free`}
+              tone={seatCap !== null && seatsUsed >= seatCap ? 'bad' : 'accent'} />
+          </div>
           <StatTile icon="shield" label="Owners & admins" value={n.admin} hint="Full access" tone="warn" />
           <StatTile icon="pen" label="Editors" value={n.editor} hint="Produce videos" tone="ok" />
           <StatTile icon="mail" label="Pending invites" value={invites.filter((i) => i.status === 'pending').length} hint={invites.some((i) => i.status === 'expired') ? 'Some expired: resend' : 'Links valid 72 h'} tone={invites.some((i) => i.status === 'expired') ? 'bad' : 'accent'} />

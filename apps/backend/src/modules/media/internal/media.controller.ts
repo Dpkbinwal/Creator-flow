@@ -1,6 +1,6 @@
-import { Controller, Get, HttpCode, Param, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { MediaQuery, UPLOAD_MAX_BYTES, UPLOAD_MIME, UploadQuery, type MediaItemView } from '@cf/shared';
+import { MediaPatchBody, MediaQuery, UPLOAD_MAX_BYTES, UPLOAD_MIME, UploadQuery, type MediaItemView } from '@cf/shared';
 import { AppError, Errors } from '../../../platform/errors';
 import { parse } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
@@ -44,6 +44,7 @@ export class MediaController {
         ...(f.projectId ? { projectId: f.projectId } : projectIds ? { projectId: { in: projectIds } } : {}),
         ...(f.from || f.to ? { createdAt: { ...(f.from ? { gte: new Date(f.from) } : {}), ...(f.to ? { lte: new Date(f.to) } : {}) } } : {}),
         ...(f.cursor ? { id: { lt: f.cursor } } : {}),
+        ...(f.archived === 'no' ? { archivedAt: null } : f.archived === 'yes' ? { archivedAt: { not: null } } : {}),
       },
       orderBy: { id: 'desc' },
       take: f.limit + 1,
@@ -59,9 +60,39 @@ export class MediaController {
       return {
         id: r.id, kind: r.kind, mime: r.mime, bytes: r.bytes, durationMs: r.durationMs, projectId: r.projectId, projectTitle: p?.title ?? null, clientName: p?.client.name ?? null,
         providerId: r.providerId, createdAt: r.createdAt.toISOString(), url: this.media.fileUrl(r.id), thumbUrl: thumb ? this.media.fileUrl(thumb) : null, name: r.name,
+        archivedAt: r.archivedAt?.toISOString() ?? null,
       };
     });
     return { items, nextCursor: rows.length > f.limit ? page[page.length - 1].id : null };
+  }
+
+  /** docs/35 G33: rename (the download name) and archive / restore. Any member; audited. */
+  @Patch(':id')
+  async patch(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const b = parse(MediaPatchBody, body);
+    const asset = await this.media.findInWorkspace(id, a.workspaceId);
+    if (!asset) throw Errors.notFound('Media asset');
+    const row = await this.prisma.mediaAsset.update({
+      where: { id, workspaceId: a.workspaceId },
+      data: { ...(b.name !== undefined ? { name: b.name } : {}), ...(b.archived !== undefined ? { archivedAt: b.archived ? asset.archivedAt ?? new Date() : null } : {}) },
+    });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: b.archived === undefined ? 'media.rename' : b.archived ? 'media.archive' : 'media.restore', targetType: 'media', targetId: id, before: { name: asset.name, archived: !!asset.archivedAt }, after: { name: row.name, archived: !!row.archivedAt }, ip: a.ip });
+    return { id, name: row.name, archivedAt: row.archivedAt?.toISOString() ?? null };
+  }
+
+  /** docs/35 G33: refused (409, with where it is used) while anything still points at it; the stored file goes too. */
+  @Delete(':id')
+  @HttpCode(204)
+  async remove(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    const asset = await this.media.findInWorkspace(id, a.workspaceId);
+    if (!asset) throw Errors.notFound('Media asset');
+    const uses = await this.media.usage(id);
+    if (uses.length) {
+      throw Errors.conflict(`This file is still used by ${uses.map((u) => (u.count > 1 ? `${u.count}× ${u.what.replace(/^an? /, '')}` : u.what)).join(', ')}. Archive it instead, or remove it there first.`, { uses });
+    }
+    await this.prisma.mediaAsset.delete({ where: { id, workspaceId: a.workspaceId } });
+    await this.media.deleteUnreferencedObjects(a.workspaceId, [asset.storageKey]).catch(() => 0); // retention sweeps any leftover
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'media.delete', targetType: 'media', targetId: id, before: { kind: asset.kind, name: asset.name, mime: asset.mime, bytes: asset.bytes, sha256: asset.sha256 }, ip: a.ip });
   }
 
   /**

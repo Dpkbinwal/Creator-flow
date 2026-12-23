@@ -133,6 +133,50 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
     },
   },
   {
+    key: 'support.reply', name: 'Support reply', category: 'Account', trigger: 'CreatorFlow support answers a request sent from Ask CreatorFlow', canDisable: false,
+    vars: [firstName, v('ticket', 'Request number and subject', '#42 Render stuck at 80%'), v('reply', 'The reply (first 600 characters)', 'We restarted the render worker; try Retry render now.'), appUrl],
+    defaults: {
+      subject: 'CreatorFlow support replied: {{ticket}}', preheader: 'Open Ask CreatorFlow to read it and answer.',
+      blocks: [
+        { type: 'heading', text: 'Support replied' },
+        { type: 'paragraph', text: 'Hi {{firstName}}, the CreatorFlow team answered your request {{ticket}}:' },
+        { type: 'paragraph', text: '{{reply}}' },
+        { type: 'button', label: 'Open CreatorFlow', url: '{{appUrl}}' },
+        { type: 'small', text: 'Reply from Ask CreatorFlow → Your requests. Answering by email is not supported yet.' },
+      ],
+    },
+  },
+  {
+    key: 'social.connect_request', name: 'Connect social accounts', category: 'Team', trigger: 'The team sends a client their connect link, or asks them to reconnect an account', canDisable: false,
+    vars: [v('clientName', 'Client name', 'Brewline Coffee'), workspace, v('senderName', 'Who sent it', 'Arjun Mehta'),
+      v('reason', 'Why they are asked', 'Connect your social accounts so we can publish the videos you approve.'),
+      v('link', 'Connect link (7 days)', 'https://app.creatorflow.ai/connect/…', { required: true, secret: true }), v('expiresAt', 'When the link stops working', 'Wed, 31 Dec 2026')],
+    defaults: {
+      subject: '{{workspaceName}}: please connect your social accounts', preheader: 'A private link, no account needed.',
+      blocks: [
+        { type: 'heading', text: 'Connect your social accounts' },
+        { type: 'paragraph', text: 'Hi {{clientName}}, {{senderName}} at {{workspaceName}} sent you this. {{reason}}' },
+        { type: 'button', label: 'Connect accounts', url: '{{link}}' },
+        { type: 'small', text: 'You sign in on each platform yourself; we never see your password. The link works until {{expiresAt}} and only for your accounts.' },
+      ],
+    },
+  },
+  {
+    key: 'client.report', name: 'Client results report', category: 'Team', trigger: 'A report link with "email it monthly" is due (start of each month)', canDisable: true,
+    vars: [v('clientName', 'Client name', 'Brewline Coffee'), workspace, v('period', 'The period covered', 'the last 30 days'),
+      v('views', 'Views in the period', '48,210'), v('posts', 'Posts in the period', '12'),
+      v('link', 'Report link', 'https://app.creatorflow.ai/report/…', { required: true, secret: true }), v('expiresAt', 'When the link stops working', 'Wed, 31 Dec 2027')],
+    defaults: {
+      subject: '{{workspaceName}}: your results for {{period}}', preheader: '{{views}} views across {{posts}} posts.',
+      blocks: [
+        { type: 'heading', text: 'Your results' },
+        { type: 'paragraph', text: 'Hi {{clientName}}, here is how your videos did over {{period}}: {{views}} views across {{posts}} posts.' },
+        { type: 'button', label: 'Open the report', url: '{{link}}' },
+        { type: 'small', text: 'A private link from {{workspaceName}}, no account needed. It works until {{expiresAt}}.' },
+      ],
+    },
+  },
+  {
     key: 'team.invite', name: 'Team invite', category: 'Team', trigger: 'A workspace owner or admin invites a member', canDisable: false,
     vars: [workspace, v('inviterName', 'Who sent the invite', 'Arjun Mehta'), v('role', 'Role in the workspace', 'editor'),
       v('link', 'Invite link (72 h)', 'https://app.creatorflow.ai/invite/…', { required: true, secret: true })],

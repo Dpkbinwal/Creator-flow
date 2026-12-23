@@ -8,7 +8,7 @@ import { useEffect, useRef } from 'react';
 import { confirmDialog } from '../components/confirm';
 import {
   api, getOrNull,
-  type AiRoutesView, type ApiResult, type IdeasView, type NichesView, type Project, type Run, type RunEstimate, type RunSummary, type ScriptsView, type ScriptView,
+  type AiRoutesView, type ApiResult, type IdeasView, type NichesView, type Project, type Run, type RunEstimate, type RunStep, type RunSummary, type ScriptsView, type ScriptView,
   type StoryboardView, type VideoView, type VoiceView,
 } from './api';
 import { useLive } from './live';
@@ -415,3 +415,17 @@ export const fmtBytes = (n: number) =>
   n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB` : n < 1024 ** 3 ? `${(n / 1024 ** 2).toFixed(1)} MB` : `${(n / 1024 ** 3).toFixed(2)} GB`;
 /** Dollars; sub-cent amounts keep enough digits to not read as zero. */
 export const fmtUsd = (n: number) => (n === 0 ? '$0.00' : n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`);
+
+/**
+ * docs/35 G25: how far a running step has got and roughly how long is left. Uses the stored encode progress when there is
+ * some (the final render), else how long the step usually takes here (median of its recent runs). null = no basis yet.
+ */
+export function stepEta(s: Pick<RunStep, 'status' | 'startedAt' | 'progress' | 'expectedMs'>, now = Date.now()): { fraction: number | null; leftMs: number | null } {
+  if (s.status !== 'running' || !s.startedAt) return { fraction: null, leftMs: null };
+  const spent = Math.max(0, now - Date.parse(s.startedAt));
+  if (s.progress != null && s.progress >= 0.03) return { fraction: Math.min(1, s.progress), leftMs: Math.max(0, spent / s.progress - spent) };
+  if (s.expectedMs) return { fraction: Math.min(0.95, spent / s.expectedMs), leftMs: Math.max(0, s.expectedMs - spent) };
+  return { fraction: null, leftMs: null };
+}
+/** 95 000 → "about 2 min left". */
+export const fmtLeft = (ms: number) => (ms < 45_000 ? 'less than a minute left' : `about ${Math.max(1, Math.round(ms / 60_000))} min left`);

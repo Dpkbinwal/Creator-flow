@@ -7,7 +7,35 @@ export const ak = {
   status: ['assistant', 'status'] as const,
   tickets: ['assistant', 'tickets'] as const,
   conversation: (id: string) => ['assistant', 'conversation', id] as const,
+  conversations: ['assistant', 'conversations'] as const,
+  ticket: (id: string) => ['assistant', 'ticket', id] as const,
 };
+
+/** docs/35 G32: the person's recent conversations (any tab, any device). */
+export const useConversations = (enabled: boolean) =>
+  useQuery({ queryKey: ak.conversations, queryFn: async () => (await api<{ id: string; title: string; updatedAt: string }[]>('/assistant/conversations')).data, enabled });
+
+/** docs/35 G32: one request's thread; opening it marks the team's replies read. */
+export function useTicket(id: string | null) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ak.ticket(id ?? ''),
+    enabled: !!id,
+    queryFn: async () => {
+      const t = (await api<SupportTicketView>(`/assistant/tickets/${id}`)).data;
+      void qc.invalidateQueries({ queryKey: ak.status });
+      void qc.invalidateQueries({ queryKey: ak.tickets });
+      return t;
+    },
+  });
+}
+export function useTicketReply(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: string) => (await api<SupportTicketView>(`/assistant/tickets/${id}/replies`, { method: 'POST', body: { body } })).data,
+    onSuccess: (t) => { qc.setQueryData(ak.ticket(id), t); void qc.invalidateQueries({ queryKey: ak.tickets }); void qc.invalidateQueries({ queryKey: ak.status }); },
+  });
+}
 
 /** Open the panel from anywhere, optionally about a specific problem and with a question ready to send. */
 export interface OpenAssistant { context?: AssistantContext; question?: string }

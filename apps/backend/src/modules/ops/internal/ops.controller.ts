@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { AlertsQuery, AuditQuery, NotificationSettingsBody } from '@cf/shared';
+import { AlertsQuery, AuditQuery, LimitRequestBody, NotificationSettingsBody } from '@cf/shared';
 import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth, PlatformAdmin, Roles } from '../../auth/public';
 import { MessagesService } from '../../notifications/public';
@@ -20,6 +20,11 @@ export class AlertsController {
   @Roles('admin')
   @HttpCode(200)
   test(@CurrentAuth() a: AuthContext) { return this.alerts.test(a); }
+
+  /** docs/35 G31: anyone who hits a plan limit can ask the owners and admins (bell, and email by their alert settings). */
+  @Post('limit-request')
+  @HttpCode(200)
+  limitRequest(@CurrentAuth() a: AuthContext, @Body() body: unknown) { return this.alerts.limitRequest(a, parse(LimitRequestBody, body)); }
 
   @Post(':id/ack')
   @HttpCode(200)

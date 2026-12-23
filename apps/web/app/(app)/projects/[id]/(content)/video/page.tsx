@@ -25,7 +25,7 @@ import {
 import { useApproval, useApprovals } from '../../../../../../lib/approvals';
 import { api, type ApprovalView, type MediaVersionView, type ReviewCommentView, type Run, type StoryboardView, type VideoSceneView, type VideoView } from '../../../../../../lib/api';
 import {
-  BUSY_STEP, ck, fmtBytes, fmtClock, fmtSec, fmtUsd, fmtWhen, regenerateState, useModeEstimates, useProject, useRun, useSetVideoMode, useStepCommand,
+  BUSY_STEP, ck, fmtBytes, fmtClock, fmtLeft, stepEta, fmtSec, fmtUsd, fmtWhen, regenerateState, useModeEstimates, useProject, useRun, useSetVideoMode, useStepCommand,
   useStoryboard, useVideo, useVoiceTrack,
 } from '../../../../../../lib/content';
 import { useScope } from '../../../../../../lib/video-scope';
@@ -614,8 +614,23 @@ function EditTab({ projectId, v, run, voice }: { projectId: string; v: VideoView
           <div className="p-4 sm:p-5">
             {rendering && (
               <div role="status" className="mb-4 space-y-1.5">
-                <div className="flex justify-between text-sm"><span>Rendering the final video with FFmpeg…</span><span className="text-fg-3">{STATUS_LABEL[editStep!.status]}</span></div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-surface-3"><div className="h-full w-1/3 animate-indeterminate rounded-full bg-accent" /></div>
+                {(() => {
+                  // docs/35 G25: a real bar and a time estimate once there is a basis for one.
+                  const eta = stepEta(editStep!);
+                  return (
+                    <>
+                      <div className="flex justify-between gap-3 text-sm">
+                        <span>Rendering the final video with FFmpeg…</span>
+                        <span className="text-fg-3" data-testid="render-eta">{eta.leftMs !== null ? `${eta.fraction !== null ? `${Math.round(eta.fraction * 100)}% · ` : ''}${fmtLeft(eta.leftMs)}` : STATUS_LABEL[editStep!.status]}</span>
+                      </div>
+                      <div className="h-1.5 overflow-hidden rounded-full bg-surface-3" role="progressbar" aria-label="Render progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={eta.fraction !== null ? Math.round(eta.fraction * 100) : undefined}>
+                        {eta.fraction !== null
+                          ? <div className="h-full rounded-full bg-accent transition-[width] duration-700" style={{ width: `${Math.max(3, eta.fraction * 100)}%` }} />
+                          : <div className="h-full w-1/3 animate-indeterminate rounded-full bg-accent" />}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             )}
             {editStep?.status === 'failed' && (

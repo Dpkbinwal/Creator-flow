@@ -115,7 +115,7 @@ export class AuthService {
       include: {
         memberships: {
           where: { deactivatedAt: null, workspace: { status: { not: 'deleted' } } },
-          include: { workspace: { select: { id: true, name: true, status: true, suspendReason: true, subscription: { select: { planId: true, status: true } } } } },
+          include: { workspace: { select: { id: true, name: true, status: true, suspendReason: true, deletionDueAt: true, subscription: { select: { planId: true, status: true } } } } },
           orderBy: { createdAt: 'asc' },
         },
       },
@@ -129,8 +129,9 @@ export class AuthService {
     }));
     let current = u.memberships.find((m) => m.workspaceId === workspaceId);
     let impersonation: { by: string; readOnly: boolean; expiresAt: string; reason: string | null } | null = null;
-    let currentWs: { id: string; name: string; status: string; suspendReason: string | null } | null = current
-      ? { id: current.workspace.id, name: current.workspace.name, status: current.workspace.status, suspendReason: current.workspace.suspendReason }
+    // docs/35 G36: deletionDueAt = the owner asked to delete the workspace (every page shows a banner until then).
+    let currentWs: { id: string; name: string; status: string; suspendReason: string | null; deletionDueAt?: string | null } | null = current
+      ? { id: current.workspace.id, name: current.workspace.name, status: current.workspace.status, suspendReason: current.workspace.suspendReason, deletionDueAt: current.workspace.deletionDueAt?.toISOString() ?? null }
       : null;
     let role = current?.role ?? null;
     if (a?.impersonatorUserId && workspaceId) {

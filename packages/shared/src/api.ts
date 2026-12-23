@@ -234,4 +234,15 @@ export interface ClientOffboardingView {
   /** Rows per table (export: what the zip holds; after delete: what was removed). */
   counts: Record<string, number> | null;
   error: string | null;
+  /** docs/35 G36: "Export data" only: no deletion follows, so no due date applies. */
+  exportOnly?: boolean;
 }
+
+/** docs/35 G36: a records-only export of the whole workspace (files come with each client's export). */
+export interface WorkspaceExportView {
+  id: string; status: 'exporting' | 'ready' | 'failed'; requestedAt: string; finishedAt: string | null;
+  export: { url: string; bytes: number } | null; counts: Record<string, number> | null; error: string | null;
+}
+/** docs/35 G36: the owner's pending "Delete workspace" (null = none). */
+export interface WorkspaceDeletionView { requestedAt: string; dueAt: string; requestedByName: string | null }
+export const DeleteWorkspaceBody = z.object({ confirmName: z.string().min(1).max(200) }).strict();

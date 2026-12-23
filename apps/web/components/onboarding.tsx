@@ -12,6 +12,23 @@ import { Button, Card } from './ui';
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
 const KEY = ['onboarding'];
 
+/** Settings → Help: bring the Get started checklist back to the dashboard (docs/35 G34). Admins and owners. */
+export function ShowChecklistButton() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: KEY, queryFn: async () => (await api<OnboardingView>('/onboarding')).data });
+  const show = useMutation({
+    mutationFn: async () => (await api<OnboardingView>('/onboarding/dismissed', { method: 'PUT', body: { dismissed: false } })).data,
+    onSuccess: (d) => qc.setQueryData(KEY, d),
+  });
+  if (!q.data?.dismissed) return null;
+  return (
+    <button type="button" onClick={() => show.mutate()} disabled={show.isPending} data-testid="checklist-restore"
+      className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline disabled:opacity-60">
+      <Icon name="spark" className="h-4 w-4" />{show.isSuccess ? 'The setup checklist is back on the dashboard' : 'Show the setup checklist on the dashboard again'}
+    </button>
+  );
+}
+
 export function GetStartedCard() {
   const { data: me } = useMe();
   const isAdmin = atLeast(me?.role, 'admin');
@@ -24,7 +41,18 @@ export function GetStartedCard() {
   const resend = useMutation({ mutationFn: async () => (await api<{ sent: boolean }>('/auth/verify-email/resend', { method: 'POST' })).data });
 
   const v = q.data;
-  if (!isAdmin || !v || v.dismissed) return null;
+  if (!isAdmin || !v) return null;
+  // docs/35 G34: a hidden checklist with steps left leaves a one-line way back.
+  if (v.dismissed) {
+    if (v.complete) return null;
+    return (
+      <p className="flex items-center gap-2 text-sm text-fg-2" data-testid="get-started-hidden">
+        <Icon name="spark" className="h-4 w-4 text-accent" />
+        Setup checklist hidden ({v.done} of {v.total} done).
+        <button type="button" className="font-medium text-accent hover:underline disabled:opacity-60" onClick={() => hide.mutate(false)} disabled={hide.isPending} data-testid="get-started-show">Show it</button>
+      </p>
+    );
+  }
   const required = v.steps.filter((s) => !s.optional);
   const reqDone = required.filter((s) => s.done).length;
   const next = v.steps.find((s) => !s.done && !s.optional) ?? v.steps.find((s) => !s.done);

@@ -493,6 +493,7 @@ export class RunsService implements OnModuleInit {
     const regens = await this.prisma.runCommand.groupBy({ by: ['targetNode'], where: { runId, command: 'regenerate' }, _count: { _all: true } });
     const regensByNode = new Map(regens.map((x) => [x.targetNode, x._count._all]));
     const ws = await this.prisma.workspace.findUnique({ where: { id: run.workspaceId }, select: { maxRegenerations: true } });
+    const expected = await this.expectedMs(run.workspaceId, run.steps.filter((s) => s.status === 'running' || s.status === 'queued').map((s) => s.node));
     return {
       ...run,
       projectTitle: project?.title,
@@ -509,10 +510,37 @@ export class RunsService implements OnModuleInit {
           outputVersions: versionsByStep.get(s.id) ?? 0,
           costUsd: Number((costByStep.get(s.id) ?? 0).toFixed(6)),
           regenerations: regensByNode.get(s.node) ?? 0,
+          expectedMs: expected.get(s.node) ?? null,
           tasks: s.tasks.map(({ output, ...t }) => ({ ...t, hasOutput: !!output })),
         };
       }),
     };
+  }
+
+  /**
+   * docs/35 G25: how long each of these steps usually takes: the median of its last 20 successful runs in this workspace
+   * (or across all workspaces while this one has fewer than 3). Gives the "about N min left" estimate.
+   */
+  private async expectedMs(workspaceId: string, nodes: string[]): Promise<Map<string, number>> {
+    if (!nodes.length) return new Map();
+    const rows = await this.prisma.$queryRaw<{ node: string; scope: string; n: number; ms: number }[]>`
+      SELECT node, scope, COUNT(*)::int n, (PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ms))::float8 ms FROM (
+        SELECT node, 'ws' scope, EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000 ms,
+               ROW_NUMBER() OVER (PARTITION BY node ORDER BY finished_at DESC) rn
+          FROM workflow_steps WHERE workspace_id = ${workspaceId}::uuid AND node = ANY(${nodes}) AND status = 'succeeded' AND started_at IS NOT NULL AND finished_at IS NOT NULL
+        UNION ALL
+        SELECT node, 'all' scope, EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000 ms,
+               ROW_NUMBER() OVER (PARTITION BY node ORDER BY finished_at DESC) rn
+          FROM workflow_steps WHERE node = ANY(${nodes}) AND status = 'succeeded' AND started_at IS NOT NULL AND finished_at IS NOT NULL
+      ) x WHERE rn <= 20 GROUP BY node, scope`;
+    const out = new Map<string, number>();
+    for (const node of nodes) {
+      const mine = rows.find((r) => r.node === node && r.scope === 'ws');
+      const any = rows.find((r) => r.node === node && r.scope === 'all');
+      const pick = mine && mine.n >= 3 ? mine : any;
+      if (pick && pick.ms > 0) out.set(node, Math.round(pick.ms));
+    }
+    return out;
   }
 
   async events(a: AuthContext, runId: string, cursor?: string, limit = 100) {

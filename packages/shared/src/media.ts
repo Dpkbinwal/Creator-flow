@@ -50,7 +50,14 @@ export type MediaKind = (typeof MEDIA_KINDS)[number];
 export interface MediaItemView {
   id: string; kind: string; mime: string; bytes: number; durationMs: number | null; projectId: string | null; projectTitle: string | null;
   clientName: string | null; providerId: string | null; createdAt: string; url: string; thumbUrl: string | null; name: string | null;
+  /** docs/35 G33 */
+  archivedAt?: string | null;
 }
+/** PATCH /media/:id (docs/35 G33): rename and archive. */
+export const MediaPatchBody = z.object({ name: z.string().trim().min(1).max(200).optional(), archived: z.boolean().optional() })
+  .strict().refine((v) => v.name !== undefined || v.archived !== undefined, { message: 'Change the name or the archive state.' });
+/** Where a file is still used (DELETE /media/:id answers 409 with this list). */
+export interface MediaUse { what: string; count: number }
 export const MediaQuery = z.object({
   kind: z.enum(MEDIA_KINDS).optional(),
   projectId: z.string().uuid().optional(),
@@ -59,6 +66,8 @@ export const MediaQuery = z.object({
   to: z.string().datetime().optional(),
   cursor: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(40),
+  /** docs/35 G33: archived files are hidden unless asked for. */
+  archived: z.enum(['no', 'yes', 'all']).default('no'),
 });
 export const UPLOAD_MAX_BYTES = 500 * 1024 * 1024;
 export const UPLOAD_MIME = ['image/png', 'image/jpeg', 'image/webp', 'video/mp4', 'video/quicktime', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/mp4'] as const;

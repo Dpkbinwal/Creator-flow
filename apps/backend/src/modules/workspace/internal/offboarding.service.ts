@@ -12,7 +12,7 @@
 // The client is found through the link columns every table already has (client_id, project_id, video_id, run_id…),
 // so a table added later is covered without changes here; the schema lint (NFR-SCL-04) keeps workspace_id everywhere.
 import { Inject, Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
-import { ACTIVE_RUN_STATUSES, type ClientOffboardingView } from '@cf/shared';
+import { ACTIVE_RUN_STATUSES, type ClientOffboardingView, type WorkspaceExportView } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
 import { PeriodicJobs } from '../../../platform/scheduler';
 import { AppError, Errors } from '../../../platform/errors';
@@ -72,39 +72,109 @@ export class OffboardingService implements OnApplicationBootstrap, OnModuleDestr
 
   // ───────────────────────── request, view, cancel ─────────────────────────
 
-  async request(a: AuthContext, clientId: string): Promise<ClientOffboardingView> {
+  /** `exportOnly` (docs/35 G36): "Export data" for a client you keep: the same zip, no deletion and no due date. */
+  async request(a: AuthContext, clientId: string, exportOnly = false): Promise<ClientOffboardingView> {
     const client = await this.prisma.client.findFirst({ where: { id: clientId, workspaceId: a.workspaceId } });
     if (!client) throw Errors.notFound('Client');
-    const open = await this.prisma.clientOffboarding.findFirst({ where: { clientId, status: { in: ['exporting', 'ready'] } } });
+    const open = await this.prisma.clientOffboarding.findFirst({ where: { clientId, exportOnly, status: exportOnly ? 'exporting' : { in: ['exporting', 'ready'] } } });
     if (open) return this.view(open);
     const now = new Date();
     const row = await this.prisma.clientOffboarding.create({
-      data: { workspaceId: a.workspaceId, clientId, clientName: client.name, requestedBy: a.userId, requestedAt: now, dueAt: new Date(now.getTime() + config.OFFBOARDING_DAYS * DAY) },
+      data: { workspaceId: a.workspaceId, clientId, clientName: client.name, requestedBy: a.userId, requestedAt: now, dueAt: new Date(now.getTime() + config.OFFBOARDING_DAYS * DAY), exportOnly },
     });
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.offboarding_requested', targetType: 'client', targetId: clientId, after: { dueAt: row.dueAt.toISOString() }, ip: a.ip });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: exportOnly ? 'client.export_requested' : 'client.offboarding_requested', targetType: 'client', targetId: clientId, after: exportOnly ? {} : { dueAt: row.dueAt.toISOString() }, ip: a.ip });
     return this.view(row);
   }
 
+  // ───────────────────────── workspace-wide export (docs/35 G36) ─────────────────────────
+
+  async requestWorkspaceExport(a: AuthContext): Promise<WorkspaceExportView> {
+    const open = await this.prisma.workspaceExport.findFirst({ where: { workspaceId: a.workspaceId, status: 'exporting' } });
+    if (open) return this.workspaceExportView(open);
+    const row = await this.prisma.workspaceExport.create({ data: { workspaceId: a.workspaceId, requestedBy: a.userId } });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'workspace.export_requested', targetType: 'workspace', targetId: a.workspaceId, ip: a.ip });
+    return this.workspaceExportView(row);
+  }
+
+  async latestWorkspaceExport(a: AuthContext): Promise<WorkspaceExportView | null> {
+    const row = await this.prisma.workspaceExport.findFirst({ where: { workspaceId: a.workspaceId }, orderBy: { requestedAt: 'desc' } });
+    return row ? this.workspaceExportView(row) : null;
+  }
+
+  private async workspaceExportView(r: { id: string; status: string; requestedAt: Date; finishedAt: Date | null; assetId: string | null; bytes: number | null; counts: unknown; error: string | null }): Promise<WorkspaceExportView> {
+    const asset = r.assetId && r.status === 'ready' ? await this.prisma.mediaAsset.findUnique({ where: { id: r.assetId }, select: { id: true } }) : null;
+    return {
+      id: r.id, status: r.status as WorkspaceExportView['status'], requestedAt: r.requestedAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
+      export: asset ? { url: this.media.fileUrl(asset.id), bytes: r.bytes ?? 0 } : null, counts: (r.counts as Record<string, number> | null) ?? null, error: r.error,
+    };
+  }
+
+  /**
+   * Every record of the workspace (each table with a workspace_id), secret columns left out, plus a list of the stored
+   * files. The files themselves come with each client's export: a whole workspace of video would not fit in one zip.
+   */
+  async exportWorkspace(id: string) {
+    const r = await this.prisma.workspaceExport.findUniqueOrThrow({ where: { id } });
+    const tables = await this.prisma.$queryRaw<{ table_name: string }[]>`
+      SELECT c.table_name FROM information_schema.columns c
+      JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND t.table_type = 'BASE TABLE'
+      WHERE c.table_schema = current_schema() AND c.column_name = 'workspace_id'
+        AND NOT EXISTS (SELECT 1 FROM pg_class pc JOIN pg_namespace pn ON pn.oid = pc.relnamespace WHERE pn.nspname = c.table_schema AND pc.relname = c.table_name AND pc.relispartition)
+      ORDER BY c.table_name`;
+    const entries: ZipEntry[] = [];
+    const counts: Record<string, number> = {};
+    for (const { table_name: t } of tables) {
+      if (t === '_prisma_migrations' || t === 'workspace_exports' || t === 'sessions') continue;
+      const rows = (await this.prisma.$queryRawUnsafe<{ j: Record<string, unknown> }[]>(`SELECT row_to_json(x) AS j FROM "${t}" x WHERE workspace_id = $1::uuid`, r.workspaceId)).map((x) => x.j);
+      if (!rows.length) continue;
+      const clean = rows.map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => !SECRET.test(k))));
+      entries.push({ name: `records/${t}.json`, data: Buffer.from(JSON.stringify(clean, null, 2), 'utf8'), compress: true });
+      counts[t] = rows.length;
+    }
+    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: r.workspaceId }, select: { name: true } });
+    entries.unshift({ name: 'README.txt', compress: true, data: Buffer.from([
+      `CreatorFlow export of workspace "${ws.name}" (${r.workspaceId})`,
+      `Made ${new Date().toISOString()}.`,
+      '',
+      'records/<table>.json  every record of the workspace, one JSON array per table.',
+      '                      Encrypted tokens, hashes and keys are left out on purpose.',
+      'Files (renders, clips, images, voice, uploads) are listed in records/media_assets.json. To download them,',
+      'use "Export data" on each client: that zip carries the client\'s files.',
+      '',
+      `Rows: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}.`,
+    ].join('\n'), 'utf8') });
+    const zip = buildZip(entries);
+    const asset = await this.media.put({ workspaceId: r.workspaceId, kind: 'export', body: zip, mime: 'application/zip', idempotencyKey: `workspace-export:${r.id}` });
+    await this.prisma.workspaceExport.update({ where: { id: r.id }, data: { status: 'ready', finishedAt: new Date(), assetId: asset.id, bytes: zip.length, counts, error: null } });
+    await this.audit.record({ workspaceId: r.workspaceId, actorKind: 'system', action: 'workspace.exported', targetType: 'workspace', targetId: r.workspaceId, after: { bytes: zip.length, counts } });
+  }
+
   async latest(a: AuthContext, clientId: string): Promise<ClientOffboardingView | null> {
-    const row = await this.prisma.clientOffboarding.findFirst({ where: { clientId, workspaceId: a.workspaceId }, orderBy: { requestedAt: 'desc' } });
+    const row = await this.prisma.clientOffboarding.findFirst({ where: { clientId, workspaceId: a.workspaceId, exportOnly: false }, orderBy: { requestedAt: 'desc' } });
+    return row ? this.view(row) : null;
+  }
+
+  /** docs/35 G36: the client's latest "Export data" (no deletion). */
+  async latestExport(a: AuthContext, clientId: string): Promise<ClientOffboardingView | null> {
+    const row = await this.prisma.clientOffboarding.findFirst({ where: { clientId, workspaceId: a.workspaceId, exportOnly: true }, orderBy: { requestedAt: 'desc' } });
     return row ? this.view(row) : null;
   }
 
   async cancel(a: AuthContext, clientId: string): Promise<ClientOffboardingView> {
-    const row = await this.prisma.clientOffboarding.findFirst({ where: { clientId, workspaceId: a.workspaceId, status: { in: ['exporting', 'ready', 'failed'] } }, orderBy: { requestedAt: 'desc' } });
+    const row = await this.prisma.clientOffboarding.findFirst({ where: { clientId, workspaceId: a.workspaceId, exportOnly: false, status: { in: ['exporting', 'ready', 'failed'] } }, orderBy: { requestedAt: 'desc' } });
     if (!row) throw Errors.notFound('Open offboarding');
     const done = await this.prisma.clientOffboarding.update({ where: { id: row.id }, data: { status: 'cancelled' } });
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'client.offboarding_cancelled', targetType: 'client', targetId: clientId, ip: a.ip });
     return this.view(done);
   }
 
-  private async view(r: { id: string; clientId: string; clientName: string; status: string; requestedAt: Date; dueAt: Date; exportedAt: Date | null; deletedAt: Date | null; exportAssetId: string | null; exportBytes: number | null; counts: unknown; error: string | null }): Promise<ClientOffboardingView> {
+  private async view(r: { id: string; clientId: string; clientName: string; status: string; requestedAt: Date; dueAt: Date; exportedAt: Date | null; deletedAt: Date | null; exportAssetId: string | null; exportBytes: number | null; counts: unknown; error: string | null; exportOnly?: boolean }): Promise<ClientOffboardingView> {
     const asset = r.exportAssetId && (r.status === 'ready' || r.status === 'deleted') ? await this.prisma.mediaAsset.findUnique({ where: { id: r.exportAssetId }, select: { id: true } }) : null;
     return {
       id: r.id, clientId: r.clientId, clientName: r.clientName, status: r.status as ClientOffboardingView['status'],
       requestedAt: r.requestedAt.toISOString(), dueAt: r.dueAt.toISOString(), exportedAt: r.exportedAt?.toISOString() ?? null, deletedAt: r.deletedAt?.toISOString() ?? null,
       export: asset ? { url: this.media.fileUrl(asset.id), bytes: r.exportBytes ?? 0 } : null,
-      counts: (r.counts as Record<string, number> | null) ?? null, error: r.error,
+      counts: (r.counts as Record<string, number> | null) ?? null, error: r.error, exportOnly: r.exportOnly,
     };
   }
 
@@ -208,6 +278,15 @@ export class OffboardingService implements OnApplicationBootstrap, OnModuleDestr
         await this.prisma.clientOffboarding.update({ where: { id: r.id }, data: { status: 'failed', error: (e as Error).message.slice(0, 500) } });
       }
     }
+    for (const w of await this.prisma.workspaceExport.findMany({ where: { status: 'exporting' }, orderBy: { requestedAt: 'asc' }, take: 2 })) {
+      try {
+        await this.exportWorkspace(w.id);
+        n++;
+      } catch (e) {
+        logger.warn({ err: (e as Error).message, workspaceExportId: w.id }, 'workspace export failed');
+        await this.prisma.workspaceExport.update({ where: { id: w.id }, data: { status: 'failed', error: (e as Error).message.slice(0, 500) } });
+      }
+    }
     return n;
   }
 
@@ -252,8 +331,8 @@ export class OffboardingService implements OnApplicationBootstrap, OnModuleDestr
   // ───────────────────────── delete ─────────────────────────
 
   async deleteData(a: AuthContext, clientId: string, confirmName: string): Promise<ClientOffboardingView> {
-    const r = await this.prisma.clientOffboarding.findFirst({ where: { clientId, workspaceId: a.workspaceId, status: 'ready' }, orderBy: { requestedAt: 'desc' } });
-    if (!r) throw new AppError(409, 'CONFLICT', 'Export the client first: deleting is only possible once its export is ready.');
+    const r = await this.prisma.clientOffboarding.findFirst({ where: { clientId, workspaceId: a.workspaceId, status: 'ready', exportOnly: false }, orderBy: { requestedAt: 'desc' } });
+    if (!r) throw new AppError(409, 'CONFLICT', 'Start "Export and remove" first: deleting is only possible once that export is ready.');
     const client = await this.prisma.client.findFirst({ where: { id: clientId, workspaceId: a.workspaceId } });
     if (!client) throw Errors.notFound('Client');
     if (confirmName.trim() !== client.name.trim()) throw new AppError(400, 'VALIDATION_FAILED', 'Type the client\'s name exactly to confirm.');

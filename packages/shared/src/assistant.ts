@@ -69,6 +69,8 @@ export interface AssistantStatus {
   dailyLimit: number;
   usedToday: number;
   openTickets: number;
+  /** docs/35 G32: staff replies the user has not opened yet. */
+  unreadReplies?: number;
 }
 
 /** Questions per workspace per UTC day. The platform pays for the AI, so the cap keeps the cost bounded. */
@@ -112,4 +114,12 @@ export interface SupportTicketView {
   user?: { id: string; email: string; name: string | null };
   /** Admin Panel only: the conversation that led to the ticket. */
   transcript?: { role: 'user' | 'assistant'; text: string; at: string }[];
+  /** docs/35 G32: the thread (oldest first); in lists only the count and unread staff replies. */
+  thread?: SupportTicketMessageView[];
+  replies?: number;
+  unread?: number;
+  lastReplyAt?: string | null;
 }
+export interface SupportTicketMessageView { id: string; author: 'user' | 'staff'; authorName: string | null; body: string; at: string }
+/** POST /assistant/tickets/:id/replies and /platform/support-tickets/:id/replies (docs/35 G32). */
+export const TicketReplyBody = z.object({ body: z.string().trim().min(1).max(4000), resolve: z.boolean().optional() }).strict();

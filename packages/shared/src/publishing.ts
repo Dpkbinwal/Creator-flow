@@ -12,9 +12,10 @@ export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
  * scheduled → queued → uploading → processing → published | failed;
  * held = waiting for a daily limit or a reconnect (has holdReason + the next try time);
  * needs_decision = the slot was missed by more than the grace window (FR-PUB-04): publish now or reschedule;
- * cancelled = removed before it started.
+ * cancelled = removed before it started;
+ * removed = it went live, then was taken down (by us, or found gone on the platform: docs/35 G18).
  */
-export const POST_STATUSES = ['scheduled', 'queued', 'uploading', 'processing', 'published', 'failed', 'held', 'needs_decision', 'cancelled'] as const;
+export const POST_STATUSES = ['scheduled', 'queued', 'uploading', 'processing', 'published', 'failed', 'held', 'needs_decision', 'cancelled', 'removed'] as const;
 export type PostStatus = (typeof POST_STATUSES)[number];
 
 export const ATTEMPT_STATES = ['initiated', 'uploading', 'processing', 'published', 'failed'] as const;
@@ -69,6 +70,15 @@ export const CreatePostsBody = z.object({ targets: z.array(PostTarget).min(1).ma
 export type CreatePostsBody = z.infer<typeof CreatePostsBody>;
 
 /** PATCH /posts/:id: edit or reschedule before it starts (FR-CAL-02). */
+/**
+ * Taking a live post down (docs/35 G18). `delete` asks the platform to delete it; `mark` only records that someone already
+ * deleted it on the platform (the only way for Instagram, whose API cannot delete posts).
+ */
+export const UnpublishPostBody = z.object({ mode: z.enum(['delete', 'mark']).default('delete') });
+export type UnpublishPostBody = z.infer<typeof UnpublishPostBody>;
+/** Platforms whose API lets an app delete a post it published. */
+export const PLATFORM_CAN_DELETE: Record<SocialPlatform, boolean> = { youtube: true, instagram: false, facebook: true, threads: true };
+
 export const UpdatePostBody = z
   .object({
     title: z.string().trim().max(255).optional(),

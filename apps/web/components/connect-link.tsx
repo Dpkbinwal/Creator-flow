@@ -38,6 +38,12 @@ function Body({ clientId, clientName }: { clientId: string; clientName: string }
     mutationFn: async () => { await api(`/social-accounts/connect-links?clientId=${clientId}`, { method: 'DELETE' }); },
     onSuccess: () => qc.setQueryData(key(clientId), null),
   });
+  // docs/35 G17: email it (the client's contact email unless another address is typed).
+  const [sendTo, setSendTo] = useState('');
+  const email = useMutation({
+    mutationFn: async () => (await api<ConnectLinkView & { sentTo: string }>('/social-accounts/connect-links/send', { method: 'POST', body: { clientId, ...(sendTo.trim() ? { sendTo: sendTo.trim() } : {}) } })).data,
+    onSuccess: (l) => qc.setQueryData(key(clientId), { url: l.url, createdAt: l.createdAt, expiresAt: l.expiresAt }),
+  });
   const link = cur.data;
   const copy = async () => { if (!link) return; try { await navigator.clipboard.writeText(link.url); setCopied(true); } catch { /* clipboard blocked: the field is selectable */ } };
 
@@ -65,7 +71,15 @@ function Body({ clientId, clientName }: { clientId: string; clientName: string }
           <Button className="mt-3" disabled={create.isPending} onClick={() => create.mutate()}><Icon name="link" className="h-3.5 w-3.5" />{create.isPending ? 'Making…' : 'Create link'}</Button>
         </div>
       )}
-      <ErrorBanner error={cur.error ?? create.error ?? revoke.error} />
+      <form className="space-y-2 rounded-card border border-line p-4" onSubmit={(e) => { e.preventDefault(); email.mutate(); }} data-testid="connect-link-email">
+        <p className="text-sm font-medium">Email it to {clientName}</p>
+        <div className="flex flex-wrap gap-2">
+          <Input type="email" value={sendTo} onChange={(e) => { setSendTo(e.target.value); email.reset(); }} placeholder="Their contact email (leave empty to use the one on file)" aria-label="Send to" className="min-w-0 flex-1" />
+          <Button type="submit" disabled={email.isPending}><Icon name="mail" className="h-3.5 w-3.5" />{email.isPending ? 'Sending…' : link ? 'Email this link' : 'Create and email'}</Button>
+        </div>
+        {email.isSuccess && <p role="status" className="text-sm text-ok">Sent to {email.data.sentTo}.</p>}
+      </form>
+      <ErrorBanner error={cur.error ?? create.error ?? revoke.error ?? email.error} />
     </div>
   );
 }

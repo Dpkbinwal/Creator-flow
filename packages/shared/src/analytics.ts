@@ -51,3 +51,32 @@ export interface ProjectAnalytics {
 }
 
 export interface PullResult { day: string; posts: number; snapshots: number; skipped: { postId: string; reason: string }[] }
+
+// ───────── docs/35 G14: results the client can see ─────────
+/** POST /clients/:id/report-links (admin). `monthlyEmail` mails the client the link at the start of each month. */
+export const CreateReportLinkBody = z
+  .object({
+    rangeDays: z.coerce.number().int().refine((n) => [7, 30, 90].includes(n), 'rangeDays is 7, 30 or 90').default(30),
+    expiresInDays: z.coerce.number().int().min(1).max(365).default(30),
+    monthlyEmail: z.boolean().default(false),
+  })
+  .strict();
+export type CreateReportLinkBody = z.infer<typeof CreateReportLinkBody>;
+
+export interface ClientReportLinkView {
+  id: string; clientId: string; rangeDays: number; monthlyEmail: boolean; expiresAt: string; revokedAt: string | null;
+  createdAt: string; createdByName: string | null; lastEmailedAt: string | null; active: boolean;
+}
+/** The URL carries the token and is shown once, when the link is made. */
+export interface CreateReportLinkResult { link: ClientReportLinkView; url: string }
+
+/** GET /client-report (Authorization: Report <token>). Results only: never our costs or other clients. */
+export interface ClientReportView {
+  clientName: string; workspaceName: string; brandColor: string | null;
+  range: number; from: string; to: string; generatedAt: string; expiresAt: string;
+  kpis: AnalyticsKpi[];
+  series: { platform: SocialPlatform; points: { day: string; views: number }[] }[];
+  top: { platform: SocialPlatform; title: string; projectTitle: string; permalink: string | null; publishedAt: string; totals: MetricTotals; engagementRate: number }[];
+  videos: { projectTitle: string; posts: number; views: number; engagementRate: number }[];
+  note: string | null;
+}

@@ -406,6 +406,7 @@ function CommentItem({ c, viewer, reply, onSeek, onResolve }: {
           {!reply && <TimeChip ms={c.atMs} onSeek={onSeek ? (ms) => onSeek(ms, c.id) : undefined} />}
           {!reply && c.sceneNo ? <span data-testid="comment-scene" className="rounded-full border border-line-2 px-1.5 text-xs text-fg-2">Scene {c.sceneNo}</span> : null}
           {c.isDecision && <Badge tone="bad">Change request</Badge>}
+          {!reply && c.fromVersion ? <span data-testid="comment-from-version" title={`Still open from version ${c.fromVersion}. The time is where it was in that version.`} className="rounded-full bg-surface-2 px-1.5 text-xs text-fg-2">from v{c.fromVersion}</span> : null}
           {c.resolvedAt && <span className="inline-flex items-center gap-1 text-xs text-ok"><Icon name="check" className="h-3 w-3" />Resolved</span>}
         </div>
         <p className="mt-1 whitespace-pre-wrap break-words text-base">{c.body}</p>

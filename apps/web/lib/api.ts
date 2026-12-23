@@ -60,7 +60,7 @@ export interface Me {
   appearance: AppearancePrefs;
   /** Role in the current workspace; null when signed in without one (platform admin). */
   role: Role | null;
-  workspace: { id: string; name: string; status: WorkspaceStatus; suspendReason: string | null } | null;
+  workspace: { id: string; name: string; status: WorkspaceStatus; suspendReason: string | null; /** docs/35 G36 */ deletionDueAt?: string | null } | null;
   workspaces: WorkspaceChoice[];
   platformRole: PlatformRole;
   emailVerified: boolean;
@@ -97,6 +97,8 @@ export interface RunStep {
   id: string; node: string; label: string; position: number; status: StepStatus; attempt: number; fanOut: boolean;
   gateReason: string | null; errorClass: string | null; errorMessage: string | null; selection: Record<string, unknown> | null;
   output: Record<string, any> | null; outputVersions: number; costUsd: number; /** docs/35 G23: regenerations a person asked for in this run. */ regenerations?: number; startedAt: string | null; finishedAt: string | null; tasks: RunTask[];
+  /** docs/35 G25: 0..1 while the final render encodes; the usual duration of this step here (ms). */
+  progress?: number | null; expectedMs?: number | null;
 }
 export interface Run {
   id: string; projectId: string; projectTitle?: string; templateKey: string; status: RunStatus; gateReason: string | null;
@@ -149,7 +151,7 @@ export type {
 export type {
   AccountStatus, AttemptState, PostStatus, PostTarget, PostView, PublishAttemptView, PublishSetupView, SocialAccountView, SocialPlatform, Visibility,
 } from '@cf/shared';
-export { PLATFORM_RULES, POST_STATUSES, SOCIAL_PLATFORMS } from '@cf/shared';
+export { PLATFORM_CAN_DELETE, PLATFORM_RULES, POST_STATUSES, SOCIAL_PLATFORMS } from '@cf/shared';
 // ---------- analytics (Phase 8) ----------
 // The views live in @cf/shared (packages/shared/src/analytics.ts).
 export type { AnalyticsKpi, AnalyticsQuery, AnalyticsSummary, MetricTotals, PostAnalytics, ProjectAnalytics, PullResult } from '@cf/shared';

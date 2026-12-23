@@ -202,6 +202,11 @@ export class YouTubeAdapter implements PlatformAdapter {
    * subscribers gained and the audienceWatchRatio retention curve. Analytics is best effort: without the scope (or
    * before YouTube has processed the video) the counters still arrive.
    */
+  /** videos.delete (docs/35 G18). Needs the youtube.force-ssl scope; without it YouTube answers insufficientPermissions. */
+  async unpublish(account: AccountRef, externalId: string): Promise<void> {
+    await this.call(`${API}/videos?id=${encodeURIComponent(externalId)}`, { method: 'DELETE', headers: this.auth(account) }, 'YouTube delete');
+  }
+
   async metrics(account: AccountRef, externalId: string): Promise<PostMetrics | null> {
     const { body } = await this.call<{ items?: { statistics: { viewCount?: string; likeCount?: string; commentCount?: string } }[] }>(
       `${API}/videos?part=statistics&id=${encodeURIComponent(externalId)}`, { headers: this.auth(account) }, 'YouTube statistics');

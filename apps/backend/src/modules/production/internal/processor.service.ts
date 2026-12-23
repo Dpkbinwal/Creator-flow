@@ -537,7 +537,15 @@ export class ProductionProcessor {
         outro = { file: at('outro.mp4'), ms: OUTRO_MS };
       }
       const finalFile = at('final.mp4');
-      const { durationMs } = await this.render.assembleFiles({ clips: clipFiles, voice: voiceFile, captionsAss: captions, music: fault === 'silence' || track === 'none' ? null : track, fonts: font ? [{ name: font.file, data: font.data }] : [], intro, outro, clipTrims: clipTrims.length === clipIds.length ? clipTrims : undefined, width, height, fps }, finalFile, signal);
+      // docs/35 G25: the final encode is most of this step; store how far it has got (at most every 2 s) for the ETA.
+      let lastWrite = 0;
+      const onProgress = (f: number) => {
+        if (Date.now() - lastWrite < 2000 && f < 1) return;
+        lastWrite = Date.now();
+        void this.prisma.workflowStep.updateMany({ where: { id: req.stepId, status: 'running' }, data: { progress: Math.round(f * 1000) / 1000 } }).catch(() => {});
+      };
+      void this.prisma.workflowStep.updateMany({ where: { id: req.stepId }, data: { progress: 0 } }).catch(() => {});
+      const { durationMs } = await this.render.assembleFiles({ onProgress, clips: clipFiles, voice: voiceFile, captionsAss: captions, music: fault === 'silence' || track === 'none' ? null : track, fonts: font ? [{ name: font.file, data: font.data }] : [], intro, outro, clipTrims: clipTrims.length === clipIds.length ? clipTrims : undefined, width, height, fps }, finalFile, signal);
       // The clips are no longer needed: free the disk before the copies are made.
       await Promise.all(clipFiles.map((f) => rm(f, { force: true })));
       const probe = await this.render.probePath(finalFile);

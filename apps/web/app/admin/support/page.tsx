@@ -15,8 +15,10 @@ const when = (iso: string) => new Date(iso).toLocaleString();
 function Detail({ id }: { id: string }) {
   const t = usePlatform<SupportTicketView>(`/support-tickets/${id}`);
   const update = usePlatformAction<{ status: 'open' | 'resolved'; adminNote?: string }>('PATCH', `/platform/support-tickets/${id}`);
+  // docs/35 G32: replies go into the thread; the user gets an email and an unread badge in the assistant.
+  const reply = usePlatformAction<{ body: string; resolve?: boolean }>('POST', `/platform/support-tickets/${id}/replies`);
   const [note, setNote] = useState('');
-  useEffect(() => { setNote(t.data?.adminNote ?? ''); }, [t.data?.id, t.data?.adminNote]);
+  useEffect(() => { setNote(''); }, [t.data?.id]);
   if (t.isLoading || !t.data) return <Card className="space-y-2 p-5"><Skeleton className="h-6 w-2/3" /><Skeleton className="h-24 w-full" /></Card>;
   const d = t.data;
   return (
@@ -42,16 +44,30 @@ function Detail({ id }: { id: string }) {
           {!d.transcript?.length && <li className="text-fg-3">The conversation was deleted.</li>}
         </ol>
       </div>
+      <div>
+        <h3 className="mb-2 text-sm font-semibold">Replies</h3>
+        <ol className="space-y-2 text-sm" data-testid="ticket-thread">
+          {d.adminNote && !(d.thread ?? []).length && <li className="mr-8 rounded-ctl border border-line px-3 py-2"><span className="mb-0.5 block text-xs text-fg-3">Note (before threads)</span>{d.adminNote}</li>}
+          {(d.thread ?? []).map((m) => (
+            <li key={m.id} className={cx('rounded-ctl px-3 py-2', m.author === 'user' ? 'ml-8 bg-surface-2' : 'mr-8 border border-line')}>
+              <span className="mb-0.5 block text-xs text-fg-3">{m.author === 'user' ? (m.authorName ?? 'User') : 'CreatorFlow team'} · {when(m.at)}</span>
+              <span className="whitespace-pre-wrap">{m.body}</span>
+            </li>
+          ))}
+          {!d.adminNote && !(d.thread ?? []).length && <li className="text-fg-3">No replies yet.</li>}
+        </ol>
+      </div>
       <label className="block">
         <span className="mb-1 block text-sm font-medium">Reply to the user</span>
-        <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={2000} placeholder="They see this under “Your requests” in the assistant." />
+        <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={4000} placeholder="They get an email, and see it under “Your requests” in the assistant." data-testid="ticket-reply" />
       </label>
-      <ErrorBanner error={update.error} />
+      <ErrorBanner error={update.error ?? reply.error} />
       <div className="flex flex-wrap justify-end gap-2">
-        {d.status === 'resolved'
-          ? <Button variant="secondary" disabled={update.isPending} onClick={() => update.mutate({ status: 'open', adminNote: note })}>Reopen</Button>
-          : <Button variant="secondary" disabled={update.isPending || note === (d.adminNote ?? '')} onClick={() => update.mutate({ status: 'open', adminNote: note })}>Save reply</Button>}
-        {d.status === 'open' && <Button data-testid="ticket-resolve" disabled={update.isPending} onClick={() => update.mutate({ status: 'resolved', adminNote: note })}>{update.isPending ? 'Saving…' : 'Resolve'}</Button>}
+        {d.status === 'resolved' && <Button variant="ghost" disabled={update.isPending} onClick={() => update.mutate({ status: 'open' })}>Reopen</Button>}
+        <Button variant="secondary" disabled={reply.isPending || !note.trim()} onClick={() => reply.mutate({ body: note.trim() }, { onSuccess: () => setNote('') })}>Send reply</Button>
+        {d.status === 'open' && (note.trim()
+          ? <Button data-testid="ticket-resolve" disabled={reply.isPending} onClick={() => reply.mutate({ body: note.trim(), resolve: true }, { onSuccess: () => setNote('') })}>Send and resolve</Button>
+          : <Button data-testid="ticket-resolve" disabled={update.isPending} onClick={() => update.mutate({ status: 'resolved' })}>{update.isPending ? 'Saving…' : 'Resolve'}</Button>)}
       </div>
     </Card>
   );

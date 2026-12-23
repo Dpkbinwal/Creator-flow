@@ -2,7 +2,8 @@
 // Media Library (FR-MED-01/02; prototype VIEWS.media): every generated and uploaded asset, filterable by type,
 // client, project and date (filters combine), lazy thumbnails, cursor paging with infinite scroll, a preview
 // dialog (image, video, audio; HTML opens in a new tab), downloads and drag-drop uploads.
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { confirmDialog } from '../../../components/confirm';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { cx, Dialog, Facts } from '../../../components/content';
@@ -16,8 +17,8 @@ const KIND_CHIPS = ['image', 'clip', 'render', 'audio', 'motion_html', 'upload',
 const withDownload = (url: string) => `${url}${url.includes('?') ? '&' : '?'}download=1`;
 const titleOf = (m: MediaItemView) => m.name ?? `${KIND_LABEL[m.kind] ?? m.kind}${m.projectTitle ? ` · ${m.projectTitle}` : ''}`;
 
-type Filters = { kind: string; clientId: string; projectId: string; from: string; to: string };
-const NO_FILTERS: Filters = { kind: '', clientId: '', projectId: '', from: '', to: '' };
+type Filters = { kind: string; clientId: string; projectId: string; from: string; to: string; archived: 'no' | 'yes' };
+const NO_FILTERS: Filters = { kind: '', clientId: '', projectId: '', from: '', to: '', archived: 'no' };
 
 export default function MediaLibrary() {
   const qc = useQueryClient();
@@ -35,6 +36,7 @@ export default function MediaLibrary() {
     if (f.projectId) p.set('projectId', f.projectId);
     if (f.from) p.set('from', new Date(`${f.from}T00:00:00`).toISOString());
     if (f.to) p.set('to', new Date(`${f.to}T23:59:59.999`).toISOString());
+    if (f.archived === 'yes') p.set('archived', 'yes');
     return p.toString();
   }, [f]);
   const list = useInfiniteQuery({
@@ -83,6 +85,10 @@ export default function MediaLibrary() {
               {label}
             </button>
           ))}
+          <button type="button" role="switch" aria-checked={f.archived === 'yes'} onClick={() => set({ archived: f.archived === 'yes' ? 'no' : 'yes' })} data-testid="media-archived"
+            className={cx('ml-auto inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-sm', f.archived === 'yes' ? 'border-accent bg-accent-soft font-medium text-fg' : 'border-line-2 text-fg-2 hover:bg-surface-2')}>
+            <Icon name="folder" className="h-3.5 w-3.5" />Archived
+          </button>
         </div>
         <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_160px_160px_auto]">
           <Field label="Client">
@@ -140,7 +146,7 @@ export default function MediaLibrary() {
         </div>
       )}
 
-      <PreviewDialog m={open} onClose={() => setOpen(null)} />
+      <PreviewDialog m={open} onClose={() => setOpen(null)} onChanged={(m) => { void qc.invalidateQueries({ queryKey: ['media'] }); setOpen(m); }} />
     </>
   );
 }
@@ -170,10 +176,25 @@ function AssetCard({ m, onOpen }: { m: MediaItemView; onOpen: () => void }) {
   );
 }
 
-function PreviewDialog({ m, onClose }: { m: MediaItemView | null; onClose: () => void }) {
+function PreviewDialog({ m, onClose, onChanged }: { m: MediaItemView | null; onClose: () => void; onChanged: (m: MediaItemView | null) => void }) {
   if (!m) return null;
+  return <Preview key={m.id} m={m} onClose={onClose} onChanged={onChanged} />;
+}
+
+/** docs/35 G33: rename, archive / restore and delete (refused with the reason while the file is still used). */
+function Preview({ m, onClose, onChanged }: { m: MediaItemView; onClose: () => void; onChanged: (m: MediaItemView | null) => void }) {
   const title = titleOf(m);
   const html = m.mime === 'text/html';
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(m.name ?? '');
+  const patch = useMutation({
+    mutationFn: (body: { name?: string; archived?: boolean }) => api<{ name: string | null; archivedAt: string | null }>(`/media/${m.id}`, { method: 'PATCH', body }),
+    onSuccess: (r) => { setRenaming(false); onChanged({ ...m, name: r.data.name, archivedAt: r.data.archivedAt }); },
+  });
+  const del = useMutation({ mutationFn: () => api(`/media/${m.id}`, { method: 'DELETE' }), onSuccess: () => onChanged(null) });
+  const askDelete = async () => {
+    if (await confirmDialog({ title: `Delete ${title}?`, body: 'The file is removed from storage. This cannot be undone. Files still used by a scene, render, voice-over or post cannot be deleted: archive them instead.', confirmLabel: 'Delete file', tone: 'danger', icon: 'trash' })) del.mutate();
+  };
   return (
     <Dialog
       open
@@ -182,12 +203,31 @@ function PreviewDialog({ m, onClose }: { m: MediaItemView | null; onClose: () =>
       title={title}
       footer={(
         <>
-          {m.projectId && <Link href={`/projects/${m.projectId}/video`} className="mr-auto inline-flex h-9 items-center gap-1 text-sm text-fg-2 hover:text-fg">Open the project’s Video Studio<Icon name="chevron" className="h-3.5 w-3.5" /></Link>}
+          <span className="mr-auto flex flex-wrap gap-1">
+            <Button variant="ghost" onClick={() => patch.mutate({ archived: !m.archivedAt })} disabled={patch.isPending} data-testid="media-archive">
+              <Icon name="folder" className="h-4 w-4" />{m.archivedAt ? 'Restore' : 'Archive'}
+            </Button>
+            <Button variant="danger" onClick={askDelete} disabled={del.isPending} data-testid="media-delete"><Icon name="trash" className="h-4 w-4" />Delete</Button>
+          </span>
+          {m.projectId && <Link href={`/projects/${m.projectId}/video`} className=" inline-flex h-9 items-center gap-1 text-sm text-fg-2 hover:text-fg">Open the project’s Video Studio<Icon name="chevron" className="h-3.5 w-3.5" /></Link>}
           <a href={m.url} target="_blank" rel="noopener noreferrer" className="inline-flex h-9 items-center gap-2 rounded-ctl px-3.5 text-base font-medium text-fg-2 hover:bg-surface-2 hover:text-fg"><Icon name="external" className="h-4 w-4" />Open in new tab</a>
           <a href={withDownload(m.url)} className="inline-flex h-9 items-center gap-2 rounded-ctl bg-ink px-3.5 text-base font-medium text-ink-fg hover:opacity-90"><Icon name="download" className="h-4 w-4" />Download</a>
         </>
       )}
     >
+      {renaming ? (
+        <form className="mb-4 flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); if (name.trim()) patch.mutate({ name: name.trim() }); }}>
+          <Field label="File name"><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} maxLength={200} data-testid="media-name" /></Field>
+          <Button type="submit" disabled={!name.trim() || patch.isPending}>Save</Button>
+          <Button type="button" variant="ghost" onClick={() => { setRenaming(false); setName(m.name ?? ''); }}>Cancel</Button>
+        </form>
+      ) : (
+        <p className="mb-3 flex flex-wrap items-center gap-2 text-sm text-fg-2">
+          {m.archivedAt && <span className="rounded-full bg-surface-3 px-2 py-0.5 text-xs">Archived {fmtWhen(m.archivedAt)}</span>}
+          <button type="button" className="text-accent hover:underline" onClick={() => setRenaming(true)} data-testid="media-rename">Rename</button>
+        </p>
+      )}
+      <div className="mb-3 empty:hidden"><ErrorBanner error={patch.error ?? del.error} /></div>
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 md:grid-cols-[minmax(0,1fr)_260px]">
         <div className="grid min-h-[200px] place-items-center rounded-ctl bg-surface-2 p-2">
           {m.mime.startsWith('image/') ? (

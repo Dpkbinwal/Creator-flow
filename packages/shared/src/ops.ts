@@ -4,7 +4,7 @@ import { z } from 'zod';
 export const ALERT_KINDS = [
   'run_failed', 'budget_80', 'budget_100', 'provider_circuit_open', 'queue_backlog', 'account_needs_reconnect',
   'publish_failed', 'disk_low', 'backup_failed', 'approval_due', 'payment_failed', 'refund_failed', 'plan_limit', 'video_late', 'video_skipped', 'schedule_paused',
-  'approval_approved', 'approval_changes_requested', 'review_comment', 'publish_needs_decision', 'post_published', 'test',
+  'approval_approved', 'approval_changes_requested', 'review_comment', 'publish_needs_decision', 'post_published', 'limit_request', 'test',
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 /** Notices: good news or an FYI. They clear by themselves a few days after they last changed (docs/35 G9). */
@@ -37,8 +37,17 @@ export const ALERT_RULES: Record<AlertKind, { label: string; severity: AlertSeve
   review_comment: { label: 'Client comments', severity: 'info', runbook: 'FR-APR-03: answer or resolve review comments' },
   publish_needs_decision: { label: 'Post needs a decision', severity: 'high', runbook: '§6.5 Publishing problem: publish now or reschedule' },
   post_published: { label: 'Post is live', severity: 'info', runbook: 'FR-PUB-05: live post' },
+  // docs/35 G31: an editor at a plan limit asks the owners and admins to upgrade.
+  limit_request: { label: 'Upgrade requested', severity: 'medium', runbook: '§6.10 Billing: plan limit' },
   test: { label: 'Test alert', severity: 'info', runbook: '§8 Go-live: alert channel tested' },
 };
+
+/** POST /alerts/limit-request (docs/35 G31): the limit the person hit, from the 402 details. */
+export const LimitRequestBody = z.object({
+  resource: z.enum(['video', 'client', 'social_account', 'seat', 'past_due']),
+  used: z.number().int().min(0).max(1_000_000).optional(),
+  limit: z.number().int().min(0).max(1_000_000).optional(),
+}).strict();
 
 export const CHANNELS = ['in_app', 'email', 'telegram'] as const;
 export type Channel = (typeof CHANNELS)[number];

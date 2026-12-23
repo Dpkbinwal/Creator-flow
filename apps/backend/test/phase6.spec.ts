@@ -213,7 +213,12 @@ describe('E2E-05: client review, request changes, approve the new version', () =
     const sent = await send(s, 'post', `/versions/${v2.id}/approvals`, { message: 'Bigger hook, brand orange' });
     expect(sent.status).toBe(201);
     token2 = tokenOf(sent.body.link.url);
-    expect((await portal(token2).get('/versions/1')).status).toBe(404);
+    // docs/35 G12: the new link opens the earlier reviewed version read-only (to compare); the old link cannot see v2.
+    const v1view = await portal(token2).get('/versions/1');
+    expect(v1view.status).toBe(200);
+    expect(v1view.body).toMatchObject({ version: 1, readOnly: true });
+    expect((await portal(token1).get('/versions/2')).status).toBe(404);
+    expect((await portal(token2).get('/versions/3')).status).toBe(404);
   });
 
   it('TC-APR-01: approving v2 binds the approval to its SHA-256, and the run continues to completion', async () => {

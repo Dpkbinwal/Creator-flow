@@ -8,6 +8,7 @@ import { AssistantPanel } from '../../components/assistant';
 import { AlertToasts, NotificationBell } from '../../components/ops';
 import { NewAutomationDialog, openNewAutomation, ProjectSwitcher, SidebarResizer, useSidebar, WorkspaceMenu } from '../../components/shell';
 import { ImpersonationBanner, NoWorkspaceScreen, SuspendedScreen, VerifyEmailBanner } from '../../components/tenancy';
+import { DeletionBanner } from '../../components/workspace-data';
 import { AppLoader } from '../../components/ui';
 import { api, setCsrf, type Client, type Me, type Page, type Project, type ThemePref, atLeast } from '../../lib/api';
 import { useApprovalCounts, useApprovalsLive } from '../../lib/approvals';
@@ -72,6 +73,29 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const qc = useQueryClient();
   const [navOpen, setNavOpen] = useState(false);
+  // docs/35 G35 (WCAG 2.2 AA): on phones the closed menu is inert (out of the Tab order and the accessibility tree);
+  // opening moves focus into it, Escape closes it, and focus goes back to the Menu button.
+  const [phone, setPhone] = useState(false);
+  const asideRef = useRef<HTMLElement>(null);
+  const menuBtn = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const on = () => setPhone(mq.matches);
+    on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  useEffect(() => {
+    if (navOpen) {
+      wasOpen.current = true;
+      asideRef.current?.querySelector<HTMLElement>('a[href], button:not([disabled])')?.focus();
+      const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setNavOpen(false); };
+      window.addEventListener('keydown', esc);
+      return () => window.removeEventListener('keydown', esc);
+    }
+    if (wasOpen.current) { wasOpen.current = false; menuBtn.current?.focus(); }
+  }, [navOpen]);
   const [lastProject, setLastProject] = useState<string | null>(null);
   const sb = useSidebar(!!me?.appearance?.sidebarPinned);
   useEffect(() => watchSystemTheme(), []);
@@ -152,6 +176,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     >
       {navOpen && <button aria-label="Close navigation" className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setNavOpen(false)} />}
       <aside
+        ref={asideRef}
+        id="main-nav"
+        inert={phone && !navOpen}
         aria-label="Main navigation"
         className={`${rail ? 'md:px-2 ' : ''}${navOpen ? 'translate-x-0 shadow-xl' : '-translate-x-[102%]'} fixed inset-y-0 left-0 z-40 flex w-[272px] flex-col overflow-hidden border-r border-line bg-bg px-2.5 pb-3.5 pt-3.5 transition-transform duration-200 md:sticky md:top-0 md:h-screen md:w-auto md:translate-x-0 md:shadow-none`}
       >
@@ -239,7 +266,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-w-0 flex-col">
         <header className="sticky top-0 z-20 flex h-14 items-center gap-2.5 border-b border-line px-3 backdrop-blur-md md:px-5" style={{ background: 'color-mix(in srgb, var(--bg) 86%, transparent)' }}>
-          <button aria-label="Menu" aria-expanded={navOpen} onClick={() => setNavOpen((o) => !o)} className="grid h-9 w-9 place-items-center rounded-ctl text-fg-2 hover:bg-surface-2 md:hidden">
+          <button ref={menuBtn} aria-label="Menu" aria-controls="main-nav" aria-expanded={navOpen} onClick={() => setNavOpen((o) => !o)} className="grid h-9 w-9 place-items-center rounded-ctl text-fg-2 hover:bg-surface-2 md:hidden">
             <Icon name="menu" className="h-5 w-5" />
           </button>
           {!sb.pinned && <button
@@ -278,6 +305,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {/* Content sits next to the sidebar (no centring gap on wide screens) and grows up to a comfortable width. */}
         <ImpersonationBanner me={me} />
         <VerifyEmailBanner me={me} />
+        <DeletionBanner me={me} />
         <main className={`w-full min-w-0 px-4 pb-16 pt-8 md:px-8 xl:px-10 ${wide}`}>{children}</main>
       </div>
       <SidebarResizer sb={sb} />

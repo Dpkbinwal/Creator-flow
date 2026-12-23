@@ -85,7 +85,11 @@ export class AnalyticsService implements OnApplicationBootstrap, OnModuleDestroy
     const token = await this.accounts.accessToken(p.account);
     if (!token) return `${p.account.displayName} needs to be reconnected`;
     const m = await this.accounts.adapterFor(p.account).metrics({ ...this.accounts.ref(p.account), accessToken: token }, p.externalPostId!, new Date(dayDate(day).getTime() + DAY - 1));
-    if (!m) return 'the post is no longer on the platform';
+    if (!m) {
+      // docs/35 G18: deleted on the platform by someone else. Mark it so the calendar and reports stop treating it as live.
+      await this.prisma.post.updateMany({ where: { id: p.id, status: 'published' }, data: { status: 'removed', version: { increment: 1 } } });
+      return 'the post is no longer on the platform';
+    }
     const r = m.rich ?? {};
     const data = {
       views: m.views, likes: m.likes, comments: m.comments, shares: m.shares, watchTimeS: m.watchTimeS, retention: m.retention ?? undefined, fetchedAt: new Date(),

@@ -81,6 +81,21 @@ export class ClientsController {
     return { offboarding: await this.offboard.latest(a, id) };
   }
 
+  /** docs/35 G36: "Export data" for a client you keep (same zip, no deletion clock). */
+  @Get(':id/export')
+  @Roles('admin')
+  async latestExport(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    await this.clients.find(a.workspaceId, id);
+    return { export: await this.offboard.latestExport(a, id) };
+  }
+
+  @Post(':id/export')
+  @Roles('admin')
+  @HttpCode(202)
+  async startExport(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
+    return this.offboard.request(a, id, true);
+  }
+
   /** Start: export everything (records + files) as one zip; delete afterwards, within 30 days. */
   @Post(':id/offboarding')
   @Roles('admin')

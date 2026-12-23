@@ -8,6 +8,7 @@ import { WebhooksCard } from '../../../components/webhooks-card';
 import { ConnectedAppsCard } from '../../../components/connected-apps-card';
 import { AppearanceSettings } from '../../../components/appearance-settings';
 import { HelpCard } from '../../../components/help-card';
+import { WorkspaceDataCard } from '../../../components/workspace-data';
 import { SecurityCard } from '../../../components/security-card';
 import { NotificationSettingsCard } from '../../../components/notification-settings';
 import { initials } from '../../../components/shell';
@@ -28,6 +29,8 @@ const SECTIONS: { id: string; label: string; icon: IconName; admin?: boolean }[]
   // docs/35 G37: everyone sees (and can revoke) the AI apps they connected; admins see the workspace's.
   { id: 'apps', label: 'Connected apps', icon: 'link' },
   { id: 'developers', label: 'Developers', icon: 'code', admin: true },
+  // docs/35 G36: workspace export and owner "Delete workspace".
+  { id: 'data', label: 'Your data', icon: 'download', admin: true },
   { id: 'help', label: 'Help', icon: 'compass' },
 ];
 
@@ -197,6 +200,12 @@ export default function SettingsPage() {
               <ApiKeysCard />
               <WebhooksCard />
               </div>
+            </Section>
+          )}
+
+          {isAdmin && me && (
+            <Section id="data" title="Your data" desc="Take a copy of everything, or close the workspace.">
+              <WorkspaceDataCard me={me} />
             </Section>
           )}
 

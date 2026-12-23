@@ -13,7 +13,7 @@ import {
 } from '../../../components/review-ui';
 import { Button, Field, Input, PLATFORM_LABEL, Textarea } from '../../../components/ui';
 import { ApiError, type ReviewCommentView, type ReviewPortalView } from '../../../lib/api';
-import { getPortal, postDecision, postReviewComment, readReviewerName, saveReviewerName } from '../../../lib/review';
+import { getPortal, getPortalVersion, postDecision, postReviewComment, readReviewerName, saveReviewerName } from '../../../lib/review';
 
 type Decided = { kind: 'approved' | 'changes'; at: string; by: string } | null;
 
@@ -235,6 +235,7 @@ function Portal({ token, v }: { token: string; v: ReviewPortalView }) {
             <Captions captions={v.captions} player={player} />
             <Plan v={v} />
             <History v={v} />
+            <Compare token={token} v={v} />
             <p className="text-center text-xs text-fg-3">
               <Icon name="lock" className="mr-1 inline h-3 w-3 align-[-2px]" />
               Private link for this version only · works until {fmtWhen(v.expiresAt)} · shared by {v.workspaceName}
@@ -456,7 +457,62 @@ function History({ v }: { v: ReviewPortalView }) {
           </li>
         ))}
       </ol>
-      {rows.length > 1 && <p className="mt-2 text-xs text-fg-3">This link plays version {v.version} only.</p>}
+      {rows.length > 1 && <p className="mt-2 text-xs text-fg-3">This link decides on version {v.version}. Earlier versions you reviewed can be compared below.</p>}
+    </section>
+  );
+}
+
+/**
+ * docs/35 G12: "Compare with v1". Plays an earlier reviewed version next to this one (read-only) with the notes made on
+ * it, so the client can check that what they asked for changed.
+ */
+function Compare({ token, v }: { token: string; v: ReviewPortalView }) {
+  const earlier = v.history.filter((h) => h.viewable).map((h) => h.version).sort((a, b) => b - a);
+  const [pick, setPick] = useState<number | null>(null);
+  const q = useQuery({ queryKey: ['review', token, 'version', pick], queryFn: () => getPortalVersion(token, pick!), enabled: pick !== null, staleTime: 5 * 60_000, retry: false });
+  if (!earlier.length) return null;
+  const o = q.data;
+  return (
+    <section aria-labelledby="rv-compare" className="rounded-card border border-line bg-surface px-4 py-3" data-testid="review-compare">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 id="rv-compare" className="font-medium">Compare versions</h2>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Compare with">
+          {earlier.map((n) => (
+            <Button key={n} className="h-8 px-2.5 text-sm" variant={pick === n ? 'primary' : 'secondary'} aria-pressed={pick === n} data-testid={`compare-v${n}`} onClick={() => setPick(pick === n ? null : n)}>
+              Compare with v{n}
+            </Button>
+          ))}
+        </div>
+      </div>
+      {pick !== null && (
+        <div className="mt-3">
+          {q.isLoading ? <p className="text-sm text-fg-3">Loading version {pick}…</p> : q.error || !o ? (
+            <p className="text-sm text-bad">Version {pick} could not be loaded.</p>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {[{ label: `Version ${o.version} (earlier)`, src: o.videoUrl, poster: o.posterUrl }, { label: `Version ${v.version} (this link)`, src: v.videoUrl, poster: v.posterUrl }].map((x) => (
+                <figure key={x.label} className="min-w-0">
+                  <video src={x.src} poster={x.poster ?? undefined} controls playsInline preload="metadata" className="aspect-[9/16] max-h-[420px] w-full rounded-ctl bg-black object-contain" aria-label={x.label} />
+                  <figcaption className="mt-1 text-center text-xs text-fg-3">{x.label}</figcaption>
+                </figure>
+              ))}
+              <div className="sm:col-span-2">
+                <h3 className="text-sm font-medium">Notes on version {o.version}</h3>
+                {o.comments.filter((c) => !c.parentId).length ? (
+                  <ul className="mt-1.5 space-y-1.5 text-sm">
+                    {o.comments.filter((c) => !c.parentId).map((c) => (
+                      <li key={c.id} className="flex gap-2">
+                        <span className="shrink-0 font-mono text-xs text-fg-3">{fmtClock(c.atMs)}</span>
+                        <span className="min-w-0"><b className="font-medium">{c.authorName}</b> <span className="text-fg-2">{c.body}</span>{c.resolvedAt && <span className="text-xs text-ok"> · resolved</span>}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="mt-1 text-sm text-fg-3">No notes were left on it.</p>}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

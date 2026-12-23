@@ -8,7 +8,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { ASSISTANT_SUGGESTIONS, type AssistantAction, type AssistantContext, type AssistantMessageView, type SupportTicketView } from '@cf/shared';
 import { ApiError, atLeast, type Role } from '../lib/api';
-import { fetchConversation, openAssistant, runAction, useAsk, useAssistantStatus, useCreateTicket, useMyTickets, type OpenAssistant } from '../lib/assistant';
+import { fetchConversation, openAssistant, runAction, useAsk, useAssistantStatus, useConversations, useCreateTicket, useMyTickets, useTicket, useTicketReply, type OpenAssistant } from '../lib/assistant';
 import { useMe } from '../lib/session';
 import { Icon } from './icons';
 import { Badge, Button, Spinner, Textarea } from './ui';
@@ -161,20 +161,72 @@ function TicketForm({ subject: initial, conversationId, onDone, onCancel }: { su
 
 function Requests() {
   const tickets = useMyTickets(true);
+  const [openId, setOpenId] = useState<string | null>(null);
   if (tickets.isLoading) return <div className="p-5"><Spinner label="Loading your requests" /></div>;
   const rows = tickets.data ?? [];
   if (!rows.length) return <p className="p-5 text-sm text-fg-2">No support requests yet. If I can't solve something, I'll offer to send it to the CreatorFlow team.</p>;
   return (
     <ul className="divide-y divide-line" data-testid="assistant-requests">
       {rows.map((t) => (
-        <li key={t.id} className="space-y-1.5 px-5 py-3.5 text-sm">
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-fg-3">#{t.number}</span>
-            <span className="min-w-0 grow truncate font-medium">{t.subject}</span>
-            <Badge tone={t.status === 'resolved' ? 'ok' : 'info'}>{t.status === 'resolved' ? 'Resolved' : 'Open'}</Badge>
-          </div>
-          <p className="text-fg-3">Sent {new Date(t.createdAt).toLocaleString()}</p>
-          {t.adminNote && <p className="rounded-ctl bg-surface-2 px-3 py-2"><b className="font-medium">CreatorFlow team:</b> {t.adminNote}</p>}
+        <li key={t.id} className="text-sm">
+          <button type="button" aria-expanded={openId === t.id} onClick={() => setOpenId(openId === t.id ? null : t.id)} className="w-full space-y-1 px-5 py-3.5 text-left hover:bg-surface-2">
+            <span className="flex items-center gap-2">
+              <span className="font-mono text-fg-3">#{t.number}</span>
+              <span className="min-w-0 grow truncate font-medium">{t.subject}</span>
+              {!!t.unread && <Badge tone="accent">{t.unread} new</Badge>}
+              <Badge tone={t.status === 'resolved' ? 'ok' : 'info'}>{t.status === 'resolved' ? 'Resolved' : 'Open'}</Badge>
+            </span>
+            <span className="block text-fg-3">Sent {new Date(t.createdAt).toLocaleString()}{t.replies ? ` · ${t.replies} message${t.replies === 1 ? '' : 's'}` : ''}</span>
+          </button>
+          {openId === t.id && <TicketThread id={t.id} legacyNote={t.adminNote} />}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** docs/35 G32: the conversation with the CreatorFlow team about one request. */
+function TicketThread({ id, legacyNote }: { id: string; legacyNote: string | null }) {
+  const t = useTicket(id);
+  const reply = useTicketReply(id);
+  const [draft, setDraft] = useState('');
+  if (t.isLoading || !t.data) return <div className="px-5 pb-4"><Spinner label="Loading the conversation" /></div>;
+  const thread = t.data.thread ?? [];
+  return (
+    <div className="space-y-2 px-5 pb-4" data-testid="ticket-thread">
+      {legacyNote && !thread.length && <p className="rounded-ctl bg-surface-2 px-3 py-2"><b className="font-medium">CreatorFlow team:</b> {legacyNote}</p>}
+      {thread.map((m) => (
+        <div key={m.id} className={cx('rounded-ctl px-3 py-2', m.author === 'staff' ? 'mr-6 border border-line' : 'ml-6 bg-surface-2')}>
+          <span className="mb-0.5 block text-xs text-fg-3">{m.author === 'staff' ? 'CreatorFlow team' : 'You'} · {new Date(m.at).toLocaleString()}</span>
+          <span className="whitespace-pre-wrap">{m.body}</span>
+        </div>
+      ))}
+      <form className="flex items-end gap-2 pt-1" onSubmit={(e) => { e.preventDefault(); if (draft.trim()) reply.mutate(draft.trim(), { onSuccess: () => setDraft('') }); }}>
+        <label htmlFor={`ticket-reply-${id}`} className="sr-only">Reply to the CreatorFlow team</label>
+        <textarea id={`ticket-reply-${id}`} value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} maxLength={4000} data-testid="ticket-reply"
+          placeholder={t.data.status === 'resolved' ? 'Still a problem? Reply to open it again' : 'Reply to the CreatorFlow team'}
+          className="min-h-9 w-full resize-none rounded-ctl border border-line-2 bg-surface px-3 py-2 text-sm text-fg placeholder:text-fg-3 focus:border-accent focus:outline-none" />
+        <Button type="submit" disabled={!draft.trim() || reply.isPending} className="shrink-0">{reply.isPending ? 'Sending…' : 'Send'}</Button>
+      </form>
+      {reply.error && <p role="alert" className="text-sm text-bad">{(reply.error as Error).message}</p>}
+    </div>
+  );
+}
+
+/** docs/35 G32: earlier conversations, so a new tab or device can pick one up again. */
+function History({ onPick }: { onPick: (id: string) => void }) {
+  const list = useConversations(true);
+  if (list.isLoading) return <div className="p-5"><Spinner label="Loading your conversations" /></div>;
+  const rows = list.data ?? [];
+  if (!rows.length) return <p className="p-5 text-sm text-fg-2">No conversations yet.</p>;
+  return (
+    <ul className="divide-y divide-line" data-testid="assistant-history">
+      {rows.map((c) => (
+        <li key={c.id}>
+          <button type="button" onClick={() => onPick(c.id)} className="w-full px-5 py-3 text-left text-sm hover:bg-surface-2">
+            <span className="block truncate font-medium">{c.title}</span>
+            <span className="block text-xs text-fg-3">{new Date(c.updatedAt).toLocaleString()}</span>
+          </button>
         </li>
       ))}
     </ul>
@@ -188,7 +240,7 @@ export function AssistantPanel() {
   const router = useRouter();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<'chat' | 'requests'>('chat');
+  const [view, setView] = useState<'chat' | 'requests' | 'history'>('chat');
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AssistantMessageView[]>([]);
   const [context, setContext] = useState<AssistantContext | undefined>(undefined);
@@ -196,7 +248,9 @@ export function AssistantPanel() {
   const [error, setError] = useState<string | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
   const ask = useAsk();
-  const status = useAssistantStatus(open);
+  // Always on (one light call): the launcher shows a dot when the team has replied (docs/35 G32).
+  const status = useAssistantStatus(!!me.data?.workspace);
+  const unread = status.data?.unreadReplies ?? 0;
   const input = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -278,6 +332,11 @@ export function AssistantPanel() {
     if (wasOpen.current) { wasOpen.current = false; opener.current?.focus?.(); }
   }, [open]);
   const navigate = (href: string) => { router.push(href); if (window.matchMedia('(max-width: 639px)').matches) setOpen(false); };
+  const pick = (id: string) => {
+    setError(null);
+    fetchConversation(id).then((c) => { setConversationId(c.id); writeConv(c.id); setMessages(c.messages); setContext(c.context ?? undefined); setView('chat'); })
+      .catch((e: Error) => setError(e.message));
+  };
   const newChat = () => { setConversationId(null); writeConv(null); setMessages([]); setContext(undefined); setError(null); setView('chat'); input.current?.focus(); };
 
   if (!me.data?.workspace) return null;
@@ -287,6 +346,7 @@ export function AssistantPanel() {
       <button type="button" data-testid="assistant-open" onClick={() => openAssistant()} aria-label="Ask CreatorFlow" hidden={open}
         className={cx('fixed bottom-4 right-4 z-40 h-11 items-center gap-2 rounded-full bg-ink px-4 text-base font-medium text-ink-fg hover:opacity-90', open ? 'hidden' : 'inline-flex')}>
         <Icon name="spark" className="h-4 w-4" /><span className="hidden sm:inline">Ask CreatorFlow</span>
+        {unread > 0 && <span className="ml-1 grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1 text-xs text-white" data-testid="assistant-unread" aria-label={`${unread} new support repl${unread === 1 ? 'y' : 'ies'}`}>{unread}</span>}
       </button>
       {open && (
         <section role="dialog" aria-modal="false" aria-labelledby="assistant-title" data-testid="assistant-panel"
@@ -297,10 +357,14 @@ export function AssistantPanel() {
               <h2 id="assistant-title" className="font-semibold tracking-tight">Ask CreatorFlow</h2>
               <p className="truncate text-xs text-fg-3">{status.data ? (status.data.engine === 'claude' ? 'AI assistant · checks your workspace' : 'Built-in troubleshooter · checks your workspace') : 'Checks your workspace'}</p>
             </div>
-            <button type="button" onClick={() => setView(view === 'chat' ? 'requests' : 'chat')} aria-pressed={view === 'requests'} data-testid="assistant-requests-toggle"
-              className={cx('relative rounded-ctl p-2 text-fg-2 hover:bg-surface-2 hover:text-fg', view === 'requests' && 'bg-surface-2 text-fg')} aria-label="Your support requests" title="Your requests">
+            <button type="button" onClick={() => setView(view === 'history' ? 'chat' : 'history')} aria-pressed={view === 'history'} data-testid="assistant-history-toggle"
+              className={cx('rounded-ctl p-2 text-fg-2 hover:bg-surface-2 hover:text-fg', view === 'history' && 'bg-surface-2 text-fg')} aria-label="Earlier conversations" title="Earlier conversations">
               <Icon name="history" className="h-4 w-4" />
-              {!!status.data?.openTickets && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-accent" aria-hidden="true" />}
+            </button>
+            <button type="button" onClick={() => setView(view === 'requests' ? 'chat' : 'requests')} aria-pressed={view === 'requests'} data-testid="assistant-requests-toggle"
+              className={cx('relative rounded-ctl p-2 text-fg-2 hover:bg-surface-2 hover:text-fg', view === 'requests' && 'bg-surface-2 text-fg')} aria-label={unread ? `Your support requests, ${unread} new repl${unread === 1 ? 'y' : 'ies'}` : 'Your support requests'} title="Your requests">
+              <Icon name="message" className="h-4 w-4" />
+              {(unread > 0 || !!status.data?.openTickets) && <span className={cx('absolute right-1 top-1 h-2 w-2 rounded-full', unread > 0 ? 'bg-bad' : 'bg-accent')} aria-hidden="true" />}
             </button>
             <button type="button" onClick={newChat} className="rounded-ctl p-2 text-fg-2 hover:bg-surface-2 hover:text-fg" aria-label="New chat" title="New chat"><Icon name="plus" className="h-4 w-4" /></button>
             <button type="button" onClick={close} className="rounded-ctl p-2 text-fg-2 hover:bg-surface-2 hover:text-fg" aria-label="Close assistant"><Icon name="x" className="h-4 w-4" /></button>
@@ -310,6 +374,12 @@ export function AssistantPanel() {
             <div className="min-h-0 flex-1 overflow-y-auto">
               <h3 className="px-5 pt-4 text-sm font-semibold">Your requests</h3>
               <Requests />
+            </div>
+          ) : view === 'history' ? (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <h3 className="px-5 pt-4 text-sm font-semibold">Earlier conversations</h3>
+              {error && <p role="alert" className="px-5 pt-2 text-sm text-bad">{error}</p>}
+              <History onPick={pick} />
             </div>
           ) : (
             <>

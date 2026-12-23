@@ -86,6 +86,8 @@ export interface ReviewCommentView {
   resolvedAt: string | null; createdAt: string; isDecision: boolean; // the comment that came with "Request changes"
   /** docs/35 G11: the scene playing at atMs in the reviewed version (null: logo intro/outro, a general note, or unknown). */
   sceneNo?: number | null;
+  /** docs/35 G12: an open comment carried over from this earlier version (its time is where it was in that version). */
+  fromVersion?: number | null;
 }
 
 /** docs/35 G11: where a scene sits in a rendered version (after the logo intro and any trims). */
@@ -136,9 +138,14 @@ export interface ReviewPortalView {
   comments: ReviewCommentView[];
   /** docs/35 G11: the scenes on the player's timeline. */
   scenes?: SceneSpan[];
-  /** Other versions of this video (metadata only, no files: the token covers this version alone). */
-  history: { version: number; createdAt: string; status: ApprovalStatus | null; current: boolean }[];
+  /**
+   * Other versions of this video. docs/35 G12: `viewable` = an EARLIER version that was sent for review, which this link
+   * can open read-only (GET /review/versions/:n) to compare. Later versions stay closed to it.
+   */
+  history: { version: number; createdAt: string; status: ApprovalStatus | null; current: boolean; viewable?: boolean }[];
   newerVersion: number | null; // this version was replaced; the team will send a new link
+  /** docs/35 G12: an earlier version opened from a newer link, for comparison: no decisions or comments. */
+  readOnly?: boolean;
 }
 
 // ───────────────────────── project review link (docs/23 P5, ADR-013) ─────────────────────────

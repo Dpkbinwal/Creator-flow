@@ -219,10 +219,24 @@ export const encoderState = { last: 'libx264' as string, hardwareBroken: () => h
  * encoder args spliced in. Hardware encodes are fast but not bit-for-bit repeatable, so leave it off where
  * determinism hashes matter (tests, the V3 benchmark's determinism check).
  */
-export async function encodeWithFallback(build: (video: string[]) => string[], crf: number, opts: { signal: AbortSignal; cwd?: string }, hw: 'none' | 'nvenc' | 'qsv' = config.RENDER_HW_ENCODER): Promise<string> {
+/**
+ * docs/35 G25: `-progress pipe:2` makes FFmpeg print `out_time_us=…` lines to stderr (also under `-loglevel error`);
+ * divided by the output length they give how far the encode has got.
+ */
+export function progressArgs(build: (video: string[]) => string[], progress?: { totalMs: number; onProgress: (fraction: number) => void }) {
+  if (!progress || !(progress.totalMs > 0)) return { build, onStderrLine: undefined };
+  const onStderrLine = (l: string) => {
+    const m = /^out_time_us=(\d+)/.exec(l);
+    if (m) progress.onProgress(Math.max(0, Math.min(1, Number(m[1]) / 1000 / progress.totalMs)));
+  };
+  return { build: (video: string[]) => ['-progress', 'pipe:2', '-nostats', ...build(video)], onStderrLine };
+}
+
+export async function encodeWithFallback(build0: (video: string[]) => string[], crf: number, opts: { signal: AbortSignal; cwd?: string; progress?: { totalMs: number; onProgress: (fraction: number) => void } }, hw: 'none' | 'nvenc' | 'qsv' = config.RENDER_HW_ENCODER): Promise<string> {
+  const { build, onStderrLine } = progressArgs(build0, opts.progress);
   if (hw !== 'none' && !hardwareBroken) {
     try {
-      await ffmpeg(build(HARDWARE_H264[hw](crf)), { signal: opts.signal, cwd: opts.cwd });
+      await ffmpeg(build(HARDWARE_H264[hw](crf)), { signal: opts.signal, cwd: opts.cwd, onStderrLine });
       encoderState.last = `h264_${hw}`;
       return encoderState.last;
     } catch (e) {
@@ -231,7 +245,7 @@ export async function encodeWithFallback(build: (video: string[]) => string[], c
       logger.warn({ encoder: hw, err: (e as Error).message.slice(0, 300) }, 'render: hardware encode failed; using libx264 from now on');
     }
   }
-  await ffmpeg(build(SOFTWARE_H264(crf)), { signal: opts.signal, cwd: opts.cwd });
+  await ffmpeg(build(SOFTWARE_H264(crf)), { signal: opts.signal, cwd: opts.cwd, onStderrLine });
   encoderState.last = 'libx264';
   return encoderState.last;
 }

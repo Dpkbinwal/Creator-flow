@@ -7,13 +7,14 @@
 import { confirmDialog } from './confirm';
 import Link from 'next/link';
 import { useEffect, useId, useState } from 'react';
-import { ApiError, PLATFORM_RULES, type AccountStatus, type PostStatus, type PostView, type SocialAccountView, type SocialPlatform, type Visibility } from '../lib/api';
+import { ApiError, atLeast, PLATFORM_CAN_DELETE, PLATFORM_RULES, type AccountStatus, type PostStatus, type PostView, type SocialAccountView, type SocialPlatform, type Visibility } from '../lib/api';
 import {
   canCancel, canPublishNow, canReschedule, canRetry, dayKey, fmtTimeTz, fmtTz, fromZoned, IN_FLIGHT, platformName, POST_LABEL, POST_TONE, postWhen,
   timeKey, useAttempts, usePost, usePostAction, usePostsById, zoneAbbr, zoneLabel,
 } from '../lib/publishing';
 import { useProject } from '../lib/content';
 import { videoRoot } from '../lib/video-scope';
+import { useMe } from '../lib/session';
 import { Dialog } from './dialog';
 import { PostAnalyticsBlock } from './post-analytics';
 import { Icon } from './icons';
@@ -50,6 +51,7 @@ export function AccountStatusBadge({ status }: { status: AccountStatus | 'none' 
 export const POST_DOT: Record<PostStatus, string> = {
   scheduled: 'bg-info', queued: 'border-[1.5px] border-accent bg-transparent', uploading: 'bg-accent', processing: 'bg-accent', published: 'bg-ok',
   failed: 'bg-bad', held: 'bg-warn', needs_decision: 'bg-warn', cancelled: 'border-[1.5px] border-fg-3 bg-transparent',
+  removed: 'bg-fg-3',
 };
 
 export function PostDot({ status, className }: { status: PostStatus; className?: string }) {
@@ -112,6 +114,7 @@ export function postStatusLine(p: PostView): string {
     case 'held': return `${p.holdReason ?? 'Held'}${p.nextTryAt ? ` · next try ${fmtTz(p.nextTryAt, tz)}` : ''}`;
     case 'needs_decision': return `The slot${p.publishAt ? ` (${fmtTz(p.publishAt, tz)})` : ''} was missed while publishing was off. Publish now or reschedule.`;
     case 'cancelled': return 'Cancelled before it started.';
+    case 'removed': return `Was live${p.publishedAt ? ` from ${fmtTz(p.publishedAt, tz)}` : ''} · taken down from ${name}`;
   }
 }
 
@@ -278,6 +281,7 @@ export function PostDialog({ post: initial, onClose }: { post: PostView | null; 
   const [time, setTime] = useState('');
   const [touched, setTouched] = useState(false);
   const [done, setDone] = useState<string | null>(null);
+  const isAdmin = atLeast(useMe().data?.role, 'admin');
 
   useEffect(() => {
     if (!initial) return;
@@ -298,6 +302,15 @@ export function PostDialog({ post: initial, onClose }: { post: PostView | null; 
   const pastError = target && target.getTime() <= Date.now() ? 'Pick a time in the future.' : undefined;
   const conflict = act.error instanceof ApiError && (act.error.status === 409);
   const run = (a: Parameters<typeof act.mutate>[0], msg: string) => act.mutate(a, { onSuccess: () => setDone(msg) });
+  // docs/35 G18: take a live post down. Instagram's API cannot delete, so there it is "deleted it in the app → mark it".
+  const canDelete = PLATFORM_CAN_DELETE[p.platform];
+  const canMark = !canDelete || (act.error instanceof ApiError && !!(act.error.details as { canMark?: boolean } | undefined)?.canMark);
+  const takeDown = async (mode: 'delete' | 'mark') => {
+    const ok = await confirmDialog(mode === 'delete'
+      ? { title: `Delete this post from ${name}?`, body: `${name} removes it for everyone. Views and likes so far stay in your reports. This cannot be undone.`, confirmLabel: `Delete from ${name}`, cancelLabel: 'Keep it', tone: 'danger' }
+      : { title: `Mark this post as deleted?`, body: `Do this after you deleted it in the ${name} app. CreatorFlow stops tracking it as live.`, confirmLabel: 'Mark as deleted', cancelLabel: 'Not yet' });
+    if (ok) run({ id: p.id, action: 'unpublish', mode }, mode === 'delete' ? `Deleted from ${name}.` : 'Marked as deleted.');
+  };
 
   return (
     <Dialog
@@ -305,7 +318,14 @@ export function PostDialog({ post: initial, onClose }: { post: PostView | null; 
       onClose={onClose}
       wide
       title={p.title || `${name} post`}
-      footer={locked || p.status === 'cancelled' ? (
+      footer={locked ? (
+        <>
+          {isAdmin && canDelete && <Button variant="danger" data-testid="post-unpublish" disabled={act.isPending} onClick={() => takeDown('delete')}><Icon name="trash" className="h-4 w-4" />Delete from {name}</Button>}
+          {isAdmin && canMark && <Button variant="secondary" data-testid="post-mark-removed" disabled={act.isPending} onClick={() => takeDown('mark')}>I deleted it on {name}</Button>}
+          <span className="flex-1" />
+          <Button variant="secondary" onClick={onClose}>Close</Button>
+        </>
+      ) : p.status === 'cancelled' || p.status === 'removed' ? (
         <Button variant="secondary" onClick={onClose}>Close</Button>
       ) : (
         <>
@@ -337,7 +357,12 @@ export function PostDialog({ post: initial, onClose }: { post: PostView | null; 
         {locked ? (
           <div role="note" className="flex gap-2.5 rounded-card border border-line bg-surface-2 px-3.5 py-2.5 text-sm text-fg-2">
             <Icon name="lock" className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>Published and confirmed by {name}. It is locked: it can no longer be rescheduled or edited here.</span>
+            <span>Published and confirmed by {name}. It is locked: it can no longer be rescheduled or edited here.{isAdmin ? (canDelete ? ` To take it down, delete it from ${name} below.` : ` ${name} does not let apps delete posts: delete it in the ${name} app, then mark it as deleted here.`) : ' An owner or admin can take it down.'}</span>
+          </div>
+        ) : p.status === 'removed' ? (
+          <div role="note" data-testid="post-removed" className="flex gap-2.5 rounded-card border border-line bg-surface-2 px-3.5 py-2.5 text-sm text-fg-2">
+            <Icon name="trash" className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>This post was live on {name} and has been taken down. Its numbers up to then stay in your reports.</span>
           </div>
         ) : !resched && p.status !== 'cancelled' && IN_FLIGHT.includes(p.status) ? (
           <div role="note" className="flex gap-2.5 rounded-card border border-line bg-surface-2 px-3.5 py-2.5 text-sm text-fg-2">

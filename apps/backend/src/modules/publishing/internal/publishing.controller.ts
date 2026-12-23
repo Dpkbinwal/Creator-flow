@@ -1,13 +1,14 @@
 import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { AccountsQuery, CreatePostsBody, PLATFORM_RULES, PostsQuery, SOCIAL_PLATFORMS, UpdatePostBody, type SocialPlatform } from '@cf/shared';
+import { AccountsQuery, CreatePostsBody, PLATFORM_RULES, PostsQuery, SOCIAL_PLATFORMS, UnpublishPostBody, UpdatePostBody, type SocialPlatform } from '@cf/shared';
 import { publishSimulation } from '../../../platform/config';
 import { parse } from '../../../platform/http';
 import { PrismaService } from '../../../platform/platform.module';
 import { AuthContext, CurrentAuth, Public, RequireVerifiedEmail, SessionsService, SESSION_COOKIE, Act } from '../../auth/public';
 import { MediaService } from '../../media/public';
 import { AccountsService } from './accounts.service';
+import { ConnectRequestsService } from './connect-requests.service';
 import { PostsService } from './posts.service';
 
 const platformOf = (p: string): SocialPlatform => {
@@ -16,7 +17,10 @@ const platformOf = (p: string): SocialPlatform => {
 };
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-const LinkBody = z.object({ clientId: z.string().uuid() });
+// docs/35 G17: `send` emails the new link to the client's contact email, or to `sendTo`.
+const LinkBody = z.object({ clientId: z.string().uuid(), send: z.boolean().optional(), sendTo: z.string().trim().toLowerCase().email().max(320).optional() });
+const SendLinkBody = z.object({ clientId: z.string().uuid(), sendTo: z.string().trim().toLowerCase().email().max(320).optional() }).strict();
+const ReconnectBody = z.object({ sendTo: z.string().trim().toLowerCase().email().max(320).optional() }).strict();
 
 /** The client's side of a connect link: no login, the token in the URL is the only key. */
 @Public()
@@ -44,7 +48,7 @@ export class ConnectLinkController {
 /** Social accounts + OAuth (docs/09 §2.7). Members can list and check; only admins connect, disconnect and manage connect links. */
 @Controller('social-accounts')
 export class AccountsController {
-  constructor(private readonly accounts: AccountsService, private readonly sessions: SessionsService) {}
+  constructor(private readonly accounts: AccountsService, private readonly sessions: SessionsService, private readonly requests: ConnectRequestsService) {}
 
   @Act('account.read')
   @Get()
@@ -98,8 +102,34 @@ export class AccountsController {
   @Act('account.connect')
   @Post('connect-links')
   @RequireVerifiedEmail()
-  createLink(@CurrentAuth() a: AuthContext, @Body() body: { clientId?: string }) {
-    return this.accounts.createLink(a, parse(LinkBody, body).clientId);
+  async createLink(@CurrentAuth() a: AuthContext, @Body() body: { clientId?: string }) {
+    const b = parse(LinkBody, body);
+    if (b.send || b.sendTo) {
+      const r = await this.requests.send(a, b.clientId, { sendTo: b.sendTo, fresh: true });
+      return { ...r.link, sentTo: r.sentTo, emailed: r.emailed };
+    }
+    return this.accounts.createLink(a, b.clientId);
+  }
+
+  /** docs/35 G17: email the live link again (or a new one if none is live). */
+  @Act('account.connect')
+  @Post('connect-links/send')
+  @RequireVerifiedEmail()
+  @HttpCode(200)
+  async sendLink(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
+    const b = parse(SendLinkBody, body);
+    const r = await this.requests.send(a, b.clientId, { sendTo: b.sendTo, fresh: false });
+    return { ...r.link, sentTo: r.sentTo, emailed: r.emailed };
+  }
+
+  /** docs/35 G17: "Ask client to reconnect" for an account that needs it. */
+  @Act('account.connect')
+  @Post(':id/reconnect-request')
+  @RequireVerifiedEmail()
+  @HttpCode(200)
+  async reconnectRequest(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const r = await this.requests.reconnect(a, id, parse(ReconnectBody, body ?? {}).sendTo);
+    return { ...r.link, sentTo: r.sentTo, emailed: r.emailed };
   }
 
   @Act('account.connect')
@@ -179,6 +209,14 @@ export class PostsController {
   @Delete('posts/:id')
   cancel(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) {
     return this.posts.cancel(a, id);
+  }
+
+  /** docs/35 G18: take a live post down (delete on the platform, or mark it already deleted there). */
+  @Act('post.unpublish')
+  @Post('posts/:id/unpublish')
+  @HttpCode(200)
+  unpublish(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.posts.unpublish(a, id, parse(UnpublishPostBody, body ?? {}).mode);
   }
 
   @Get('posts/:id/attempts')

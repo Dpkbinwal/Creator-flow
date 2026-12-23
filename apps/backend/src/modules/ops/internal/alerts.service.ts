@@ -65,6 +65,19 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
 
   // ───────────────────────── raise / view ─────────────────────────
 
+  /** docs/35 G31: one notice per workspace, limit and day; repeated asks add to its count. */
+  async limitRequest(a: AuthContext, b: { resource: string; used?: number; limit?: number }) {
+    const u = await this.prisma.user.findUniqueOrThrow({ where: { id: a.userId }, select: { name: true } });
+    const noun: Record<string, string> = { video: 'videos this period', client: 'clients', social_account: 'social accounts', seat: 'team seats', past_due: 'payment' };
+    const what = b.resource === 'past_due' ? 'the overdue payment' : `the ${noun[b.resource]} limit${b.limit !== undefined ? ` (${b.used ?? b.limit} of ${b.limit})` : ''}`;
+    const alert = await this.raise({
+      workspaceId: a.workspaceId, kind: 'limit_request', title: 'Upgrade requested',
+      message: `${u.name} reached ${what} and asked an owner or admin to upgrade the plan.`,
+      dedupeKey: `limit_request:${a.workspaceId}:${b.resource}:${new Date().toISOString().slice(0, 10)}`, link: '/billing',
+    });
+    return { sent: true, alertId: alert.id };
+  }
+
   async raise(i: RaiseInput): Promise<Alert> {
     const rule = ALERT_RULES[i.kind];
     const severity = i.severity ?? rule.severity;

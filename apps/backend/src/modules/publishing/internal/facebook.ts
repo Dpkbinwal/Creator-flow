@@ -132,6 +132,11 @@ export class FacebookAdapter implements PlatformAdapter {
 
   permalink(externalId: string) { return `https://www.facebook.com/reel/${externalId}`; }
 
+  /** DELETE /{video-id} with the Page token (docs/35 G18). */
+  async unpublish(account: AccountRef, externalId: string): Promise<void> {
+    await this.graph.call('DELETE', externalId, {}, this.token(account), 'Facebook delete');
+  }
+
   async metrics(account: AccountRef, externalId: string): Promise<PostMetrics | null> {
     try {
       const counts = await this.graph.call<{ likes?: { summary?: { total_count?: number } }; comments?: { summary?: { total_count?: number } } }>(

@@ -60,6 +60,8 @@ export interface AssembleFiles extends Omit<AssembleInput, 'clips' | 'voiceWav' 
   voice: string;
   intro?: { file: string; ms: number } | null;
   outro?: { file: string; ms: number } | null;
+  /** docs/35 G25: called with 0..1 as the final encode advances. */
+  onProgress?: (fraction: number) => void;
 }
 
 /** Buffer in, Buffer out (small inputs, tests). Writes the inputs to a temp dir and runs {@link assembleFiles}. */
@@ -184,7 +186,7 @@ export async function assembleFiles(input: AssembleFiles, outFile: string, workR
         '-t', D, '-map_metadata', '-1', '-movflags', '+faststart', '-f', 'mp4', out,
       ],
       20,
-      { signal: scope.signal, cwd: tmp.dir },
+      { signal: scope.signal, cwd: tmp.dir, progress: input.onProgress ? { totalMs: introMs + voiceMs + outroMs, onProgress: input.onProgress } : undefined },
     );
     const p = await probeFile(out, scope.signal);
     return { durationMs: p.durationMs };

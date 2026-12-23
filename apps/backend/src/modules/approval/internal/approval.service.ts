@@ -182,7 +182,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
   commentView(c: ReviewComment, timeline?: SceneSpan[]): ReviewCommentView {
     // docs/35 G11: a decision without a time (atMs 0) is about the whole video, not scene 1.
     const sceneNo = timeline && !(c.isDecision && c.atMs === 0) ? sceneAt(timeline, c.atMs) : undefined;
-    return { id: c.id, atMs: c.atMs, authorKind: c.authorKind as 'client' | 'team', authorName: c.authorName, body: c.body, parentId: c.parentId, resolvedAt: c.resolvedAt?.toISOString() ?? null, createdAt: c.createdAt.toISOString(), isDecision: c.isDecision, ...(timeline ? { sceneNo: sceneNo ?? null } : {}) };
+    return { id: c.id, atMs: c.atMs, authorKind: c.authorKind as 'client' | 'team', authorName: c.authorName, body: c.body, parentId: c.parentId, resolvedAt: c.resolvedAt?.toISOString() ?? null, createdAt: c.createdAt.toISOString(), isDecision: c.isDecision, fromVersion: c.fromVersion ?? null, ...(timeline ? { sceneNo: sceneNo ?? null } : {}) };
   }
 
   /** docs/35 G11: where each scene sits in a rendered version (the render step records it; older renders have none). */
@@ -302,6 +302,7 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
     const newer = await tx.mediaVersion.count({ where: { videoId: v.videoId, master: true, version: { gt: v.version } } });
     if (newer) throw conflict(`Version ${v.version} was replaced by a newer render. Send the newest version instead.`);
     const approval = await tx.approval.create({ data: { ...(id ? { id } : {}), workspaceId: v.workspaceId, projectId: v.projectId, videoId: v.videoId, runId: v.runId, mediaVersionId: v.id, sha256: v.sha256, createdBy } });
+    await this.carryOver(tx, approval.id, v);
     return { approval, created: true };
   }
 
@@ -378,6 +379,27 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
    * A new final render exists: every other live approval on the video is void (FR-APR-05). Called in the same
    * transaction that creates the media version, so an approval can never outlive the version it approved.
    */
+  /**
+   * docs/35 G12: the client's open notes on the previous reviewed version come along to the new one, marked "from vN",
+   * so nothing they asked for is lost when the team re-renders. Replies and resolved notes stay with the old version.
+   */
+  private async carryOver(tx: Tx, approvalId: string, v: { id: string; videoId: string; version: number }) {
+    const prev = await tx.approval.findFirst({
+      where: { videoId: v.videoId, id: { not: approvalId }, mediaVersion: { version: { lt: v.version } } },
+      orderBy: { createdAt: 'desc' }, include: { mediaVersion: { select: { version: true } } },
+    });
+    if (!prev) return 0;
+    const open = await tx.reviewComment.findMany({ where: { approvalId: prev.id, parentId: null, resolvedAt: null }, orderBy: { createdAt: 'asc' } });
+    if (!open.length) return 0;
+    await tx.reviewComment.createMany({
+      data: open.map((c) => ({
+        workspaceId: c.workspaceId, approvalId, atMs: c.atMs, authorKind: c.authorKind, authorName: c.authorName, authorId: c.authorId,
+        body: c.body, isDecision: c.isDecision, fromVersion: c.fromVersion ?? prev.mediaVersion.version, createdAt: c.createdAt,
+      })),
+    });
+    return open.length;
+  }
+
   async voidForNewVersion(tx: Tx, videoId: string, newVersionId: string) {
     const r = await tx.approval.updateMany({ where: { videoId, mediaVersionId: { not: newVersionId }, status: { in: LIVE } }, data: { status: 'void', voidedAt: new Date(), version: { increment: 1 } } });
     return r.count;
@@ -485,12 +507,17 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
 
   async portalVersion(header: string | undefined, version: number, ip: string | null = null): Promise<ReviewPortalView> {
     const link = await this.resolveToken(header, ip);
-    const v = await this.prisma.mediaVersion.findUniqueOrThrow({ where: { id: link.approval.mediaVersionId }, select: { version: true } });
-    if (v.version !== version) throw Errors.notFound('Version');
-    return this.portalView(link.approvalId, link.expiresAt);
+    const v = await this.prisma.mediaVersion.findUniqueOrThrow({ where: { id: link.approval.mediaVersionId }, select: { version: true, videoId: true } });
+    if (v.version === version) return this.portalView(link.approvalId, link.expiresAt);
+    // docs/35 G12: an EARLIER version of the same video that was sent for review opens read-only, to compare.
+    // Later versions, and versions never sent to the client, stay closed to this link (TC-APR-04).
+    if (version > v.version) throw Errors.notFound('Version');
+    const older = await this.prisma.approval.findFirst({ where: { videoId: v.videoId, mediaVersion: { version, master: true } }, orderBy: { createdAt: 'desc' } });
+    if (!older) throw Errors.notFound('Version');
+    return { ...(await this.portalView(older.id, link.expiresAt, v.version)), readOnly: true };
   }
 
-  private async portalView(approvalId: string, expiresAt: Date): Promise<ReviewPortalView> {
+  private async portalView(approvalId: string, expiresAt: Date, linkVersion?: number): Promise<ReviewPortalView> {
     const r = await this.prisma.approval.findUniqueOrThrow({ where: { id: approvalId }, include: { comments: true, mediaVersion: true } });
     const v = r.mediaVersion;
     const p = await this.prisma.project.findUniqueOrThrow({ where: { id: r.projectId }, include: { client: { include: { brandKit: true } }, workspace: { select: { name: true } } } });
@@ -511,7 +538,10 @@ export class ApprovalService implements OnApplicationBootstrap, OnModuleDestroy 
       dueAt: r.dueAt?.toISOString() ?? null, message: r.message, expiresAt: expiresAt.toISOString(),
       decidedAt: r.decidedAt?.toISOString() ?? null, decidedByName: r.decidedByName, decisionComment: r.decisionComment,
       comments: r.comments.sort((a, b) => a.atMs - b.atMs || a.createdAt.getTime() - b.createdAt.getTime()).map((c) => this.commentView(c, timeline)),
-      history: versions.map((x) => ({ version: x.version, createdAt: x.createdAt.toISOString(), status: (x.approvals[0]?.status as ApprovalStatus | undefined) ?? null, current: x.id === v.id })),
+      history: versions.map((x) => ({
+        version: x.version, createdAt: x.createdAt.toISOString(), status: (x.approvals[0]?.status as ApprovalStatus | undefined) ?? null, current: x.id === v.id,
+        viewable: x.version < (linkVersion ?? v.version) && x.approvals.length > 0,
+      })),
       newerVersion: r.status === 'void' && versions[0] && versions[0].version > v.version ? versions[0].version : null,
     };
   }

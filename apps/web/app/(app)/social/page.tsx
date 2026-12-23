@@ -3,7 +3,7 @@
 // the account, its status (Connected / Expiring / Needs reconnect / Not connected), scopes, who connected it and when,
 // today's posts against the daily limit, and Connect / Reconnect (the platform's OAuth consent page), Check connection
 // and Disconnect. A paused account gets a banner until it is reconnected. Live: `account.updated` refreshes the page.
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useState } from 'react';
@@ -134,7 +134,7 @@ function Social() {
                 <p><b className="font-medium text-fg">Publishing to {platformName(a.platform)} ({a.handle ?? a.displayName}) is paused until you reconnect.</b></p>
                 <p className="mt-0.5 text-sm text-fg-2">{a.statusReason ?? 'The platform no longer accepts the saved sign-in.'} Posts for this account wait; other accounts keep publishing.</p>
               </div>
-              {canManage ? <a href={connectUrl(a.platform, a.clientId, returnTo)} className={linkCls('primary')}><Icon name="link" className="h-3.5 w-3.5" />Reconnect {platformName(a.platform)}</a> : <span className="text-sm text-fg-2">Ask a workspace admin to reconnect it.</span>}
+              {canManage ? <span className="flex flex-wrap gap-2"><a href={connectUrl(a.platform, a.clientId, returnTo)} className={linkCls('primary')}><Icon name="link" className="h-3.5 w-3.5" />Reconnect {platformName(a.platform)}</a><AskClientReconnect accountId={a.id} /></span> : <span className="text-sm text-fg-2">Ask a workspace admin to reconnect it.</span>}
             </div>
           ))}
 
@@ -173,6 +173,20 @@ function Social() {
   );
 }
 
+/** docs/35 G17: the client signs in again from a link emailed to their contact address. */
+function AskClientReconnect({ accountId }: { accountId: string }) {
+  const ask = useMutation({ mutationFn: async () => (await api<{ sentTo: string }>(`/social-accounts/${accountId}/reconnect-request`, { method: 'POST', body: {} })).data });
+  return (
+    <span className="inline-flex flex-col items-start">
+      <Button variant="secondary" className="!h-8 !px-2.5 !text-sm" disabled={ask.isPending || ask.isSuccess} onClick={() => ask.mutate()} data-testid="ask-client-reconnect"
+        title={ask.error ? (ask.error as Error).message : 'Email the client a link to sign in to this account again'}>
+        <Icon name="mail" className="h-3.5 w-3.5" />{ask.isSuccess ? `Sent to ${ask.data.sentTo}` : ask.isPending ? 'Sending…' : 'Ask client to reconnect'}
+      </Button>
+      {ask.error && <span role="alert" className="mt-1 max-w-[260px] text-xs text-bad">{(ask.error as Error).message}</span>}
+    </span>
+  );
+}
+
 function AccountRow({ a, tz, returnTo, canManage, onDisconnect }: { a: SocialAccountView; tz: string; returnTo: string; canManage: boolean; onDisconnect: () => void }) {
   const check = useCheckConnection();
   const [checked, setChecked] = useState<string | null>(null);
@@ -200,6 +214,7 @@ function AccountRow({ a, tz, returnTo, canManage, onDisconnect }: { a: SocialAcc
       <LimitMeter limit={a.limit} tz={tz} />
       <div className="flex flex-wrap items-center gap-2">
         {reconnect && canManage && <a href={connectUrl(a.platform, a.clientId, returnTo)} className={linkCls(a.status === 'needs_reconnect' ? 'primary' : 'secondary')}><Icon name="link" className="h-3.5 w-3.5" />Reconnect</a>}
+        {reconnect && canManage && <AskClientReconnect accountId={a.id} />}
         <Button
           variant="secondary"
           className="!h-8 !px-2.5 !text-sm"

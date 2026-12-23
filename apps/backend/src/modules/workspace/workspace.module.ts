@@ -12,11 +12,12 @@ import { ProjectsService } from './internal/projects.service';
 import { VideosController } from './internal/videos.controller';
 import { VideosService } from './internal/videos.service';
 import { WorkspaceController } from './internal/workspace.controller';
+import { WorkspaceDeletionService } from './internal/workspace-deletion.service';
 
 @Module({
   imports: [EntitlementsModule, AuditModule, AnalyticsModule, MediaModule],
   controllers: [WorkspaceController, ClientsController, ProjectsController, VideosController, DashboardController],
-  providers: [OffboardingService, ProjectsService, ClientsService, VideosService],
+  providers: [OffboardingService, ProjectsService, ClientsService, VideosService, WorkspaceDeletionService],
   exports: [OffboardingService, ProjectsService, ClientsService, VideosService],
 })
 export class WorkspaceModule {}

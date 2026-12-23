@@ -111,6 +111,11 @@ export class ThreadsAdapter implements PlatformAdapter {
 
   permalink(externalId: string) { return this.links.get(externalId) ?? 'https://www.threads.net/'; }
 
+  /** DELETE /{threads-media-id} (docs/35 G18). Needs the threads_delete permission on the token. */
+  async unpublish(account: AccountRef, externalId: string): Promise<void> {
+    await this.graph.call('DELETE', externalId, {}, this.token(account), 'Threads delete');
+  }
+
   async metrics(account: AccountRef, externalId: string): Promise<PostMetrics | null> {
     try {
       const r = await this.graph.call<Parameters<typeof insightValues>[0]>('GET', `${externalId}/insights`, { metric: 'views,likes,replies,reposts,quotes,shares' }, this.token(account), 'Threads insights');

@@ -14,7 +14,7 @@ export const bk = {
 };
 
 /** GET /billing/limits: effective limits (plan + support overrides) and current use, incl. seats and runs at once. */
-export const useLimits = () => useQuery({ queryKey: ['billing', 'limits'] as const, queryFn: async () => (await api<LimitsView>('/billing/limits')).data });
+export const useLimits = (enabled = true) => useQuery({ queryKey: ['billing', 'limits'] as const, queryFn: async () => (await api<LimitsView>('/billing/limits')).data, enabled });
 export const useBillingSummary = () => useQuery({ queryKey: bk.summary, queryFn: async () => (await api<BillingSummary>('/billing')).data });
 export const useInvoices = () => useQuery({ queryKey: bk.invoices, queryFn: async () => (await api<{ items: InvoiceView[] }>('/billing/invoices')).data.items });
 export const useInvoice = (id: string) => useQuery({ queryKey: bk.invoice(id), queryFn: async () => (await api<InvoiceView>(`/billing/invoices/${id}`)).data, retry: false });

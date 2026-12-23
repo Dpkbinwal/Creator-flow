@@ -112,3 +112,33 @@ export function ClientOffboardingCard({ clientId, clientName, hasLiveRuns }: { c
     </Card>
   );
 }
+
+/**
+ * docs/35 G36: "Export data" for a client you keep. The same zip as "Export and remove" (records plus every file),
+ * with no deletion step and no 30-day clock.
+ */
+export function ClientExportCard({ clientId }: { clientId: string }) {
+  const qc = useQueryClient();
+  const key = ['client-export', clientId];
+  const q = useQuery({
+    queryKey: key,
+    queryFn: async () => (await api<{ export: ClientOffboardingView | null }>(`/clients/${clientId}/export`)).data.export,
+    refetchInterval: (query) => (query.state.data?.status === 'exporting' ? 3000 : false),
+  });
+  const start = useMutation({
+    mutationFn: async () => (await api<ClientOffboardingView>(`/clients/${clientId}/export`, { method: 'POST' })).data,
+    onSuccess: (v) => qc.setQueryData(key, v),
+  });
+  const o = q.data;
+  return (
+    <Card className="p-5" data-testid="client-export">
+      <h2 className="font-semibold tracking-tight">Export data</h2>
+      <p className="mt-1 text-sm text-fg-2">A zip of everything this client owns: records and every video, image and voice file. Nothing is deleted.</p>
+      {o?.status === 'exporting' && <p role="status" className="mt-2 text-sm text-fg-2">Making the zip…</p>}
+      {o?.status === 'failed' && <p className="mt-2 text-sm text-bad">The last export failed{o.error ? `: ${o.error}` : ''}.</p>}
+      {o?.status === 'ready' && o.export && <p className="mt-2 text-sm"><a href={o.export.url} className="text-accent hover:underline" data-testid="client-export-download"><Icon name="download" className="mr-1 inline h-4 w-4" />Download zip</a></p>}
+      <ErrorBanner error={start.error} />
+      <Button variant="secondary" className="mt-3" onClick={() => start.mutate()} disabled={start.isPending || o?.status === 'exporting'}>{o?.status === 'ready' ? 'Make a new export' : 'Export data'}</Button>
+    </Card>
+  );
+}

@@ -170,6 +170,22 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-24 — Flow gaps batch 4 (docs/35) ✅
+- Batch 4 (G12, G14, G17, G18, G25, G31–G36) fixed. docs/35 now reads "Batches 1–4 done".
+  - G12: a new version's review starts with the previous version's open client notes ("from v1"); the portal opens earlier reviewed versions read-only and has "Compare versions" (TC-APR-04 still holds for later versions).
+  - G14: Results card on the client page; report links (expiry, revoke) open a printable `/report/<token>` page with results only (never AI cost); optional monthly `client.report` email.
+  - G17: `social.connect_request` email; "Email it to {client}" on connect links; "Ask client to reconnect" on accounts that need it.
+  - G18: `removed` post status; `POST posts/:id/unpublish` (admin; YouTube, Facebook and Threads delete through the API, Instagram is marked after deleting in the app); the analytics pull marks posts that vanished from the platform.
+  - G25: final render progress from FFmpeg `-progress`, and each running step's usual duration, give a real bar and "about N min left".
+  - G31: editors at a plan limit "Tell an admin" (alert `limit_request`); Seats tile on /team.
+  - G32: assistant history; two-way support tickets (staff replies, `support.reply` email, unread badge, reopen on reply).
+  - G33: media rename, archive and delete (refused while the file is used somewhere).
+  - G34: a hidden setup checklist can be shown again. G35: the phone menu is inert when closed, Escape closes it, focus is handled.
+  - G36: "Export data" for a client with no deletion; workspace-wide export; owner "Delete workspace" (type the name, 30 days' grace, banner).
+- Migrations 0074–0079 (this session's range is full). The `posts_status_valid` check now allows `removed`.
+- Tests: new `test/flow-gaps-batch4.spec.ts` (15 pass); `phase6.spec.ts` updated for G12; 16 affected suites re-run (160 of 161 pass; phase7 TC-PUB-05 timed out once in the long combined run and passes on its own, 15 of 15).
+- Follow-ups: live YouTube deletes need the `youtube.force-ssl` scope and Threads `threads_delete` (until requested, the app offers "mark as deleted"); Motion frame progress for G25.
+
 ### 2026-12-23 — Flow gaps batch 3 (docs/35) ✅
 - Batch 3 (G11, G13, G21, G22, G24, G26–G30, G38) fixed:
   - G11: client comments carry the scene they were made on (`sceneAt()` over the render's scene timeline). The review player has a scene band; the Video Studio shows open client comments per scene, and the Regenerate dialog starts with them.

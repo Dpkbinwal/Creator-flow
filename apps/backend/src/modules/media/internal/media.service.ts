@@ -409,6 +409,29 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * docs/35 G33: what still points at an asset (scenes, renders, voice tracks, posts, brand kits…). Delete is refused
+   * while anything does; archive is always allowed.
+   */
+  async usage(assetId: string): Promise<{ what: string; count: number }[]> {
+    const rows = await this.prisma.$queryRaw<{ what: string; n: number }[]>`
+      SELECT what, count(*)::int AS n FROM (
+        SELECT 'a scene' AS what FROM scenes WHERE asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a storyboard character' FROM storyboards WHERE character_ref_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a render' FROM media_versions WHERE asset_id = ${assetId}::uuid OR thumb_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a voice-over' FROM voice_tracks WHERE audio_asset_id = ${assetId}::uuid OR timings_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a Motion scene' FROM motion_versions WHERE html_asset_id = ${assetId}::uuid OR preview_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a post cover' FROM posts WHERE cover_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a brand kit logo' FROM brand_kits WHERE logo_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a scene library entry' FROM scene_entities WHERE reference_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a style' FROM style_references WHERE asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a style' FROM style_packs WHERE character_sheet_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a style score' FROM style_scores WHERE render_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a client export' FROM client_offboardings WHERE export_asset_id = ${assetId}::uuid
+      ) u GROUP BY what ORDER BY what`;
+    return rows.map((r) => ({ what: r.what, count: r.n }));
+  }
+
+  /**
    * Client offboarding / retention (NFR-PRV-03/04): deletes stored objects whose asset rows are gone. Keys are
    * content-addressed, so another asset (another client's, the same file) may still use a key: only keys that no
    * remaining row of this workspace references are removed. Only this workspace's prefix is ever touched.

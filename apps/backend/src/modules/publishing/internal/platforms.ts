@@ -11,7 +11,7 @@ export interface AccountRef {
   /** Live adapters only: a fresh access token (AccountsService.accessToken), never stored on the ref. */
   accessToken?: string | null;
 }
-export interface SimConfig { dailyLimit?: number; refreshFails?: boolean; processingMs?: number }
+export interface SimConfig { dailyLimit?: number; refreshFails?: boolean; processingMs?: number; deleteFails?: boolean }
 export interface Tokens { accessToken: string; refreshToken: string | null; expiresAt: Date; scopes: string[] }
 /** `synthetic`: set the platform's AI-content label (YouTube "altered or synthetic content", Meta "AI info"). */
 export interface UploadInput { tag: string; title: string | null; caption: string; assetId: string; bytes: Buffer; visibility: string; synthetic: boolean }
@@ -37,6 +37,8 @@ export interface PlatformAdapter {
   permalink(externalId: string): string;
   /** Lifetime totals of a live post as of the end of a UTC day (or now, for today). null = the post is gone. */
   metrics(account: AccountRef, externalId: string, dayEnd: Date): Promise<PostMetrics | null>;
+  /** Delete a live post (docs/35 G18). Absent = the platform's API cannot delete posts (Instagram). */
+  unpublish?(account: AccountRef, externalId: string): Promise<void>;
 }
 export interface PostMetrics { views: number; likes: number; comments: number; shares: number; watchTimeS: number; retention: number[] | null; rich?: RichMetrics }
 
@@ -133,6 +135,12 @@ export class SimulatedPlatform implements PlatformAdapter {
    * Deterministic, plausible growth (no randomness between pulls, so re-pulling a day gives the same numbers):
    * views(t) = reach × (1 − e^(−t / 60 h)) + a slow tail, with per-post reach and per-platform engagement.
    */
+  async unpublish(account: AccountRef, externalId: string): Promise<void> {
+    if (account.simConfig?.deleteFails) throw PermanentError('The platform refused to delete the post (permission missing).');
+    if (this.platform === 'instagram') throw PermanentError('Instagram does not let apps delete posts.');
+    await this.prisma.simPlatformPost.updateMany({ where: { platform: this.platform, externalId }, data: { status: 'removed' } });
+  }
+
   async metrics(_account: AccountRef, externalId: string, dayEnd: Date): Promise<PostMetrics | null> {
     const row = await this.prisma.simPlatformPost.findFirst({ where: { platform: this.platform, externalId, status: 'published' } });
     if (!row?.publishedAt) return null;

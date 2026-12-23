@@ -27,7 +27,8 @@ export default function DataDeletionPage() {
       </section>
       <section aria-labelledby="d-other">
         <h2 id="d-other">Everything else</h2>
-        <p>To delete your team account, review comments or a whole client's videos, write to <a href={`mailto:${CONTACT}`}>{CONTACT}</a> from the email address involved. We confirm within 30 days. Videos already published stay on the platforms until you delete them there.</p>
+        <p>Workspace owners and admins can do this themselves in <b>Settings → Your data</b>: export the whole workspace, or (owners) delete it, with 30 days to change your mind. A client's data is exported or removed from that client's page (<b>Export data</b>, or <b>Export and remove</b>).</p>
+        <p>To delete your own team account or review comments you left, write to <a href={`mailto:${CONTACT}`}>{CONTACT}</a> from the email address involved. We confirm within 30 days. Videos already published stay on the platforms until you delete them there.</p>
       </section>
     </LegalPage>
   );

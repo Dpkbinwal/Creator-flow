@@ -14,13 +14,14 @@ import {
   type SupportTicketView,
 } from '@cf/shared';
 import type { AssistantMessage, SupportTicket } from '@prisma/client';
-import { config } from '../../../platform/config';
+import { config, webPublicUrl } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
+import { MessagesService } from '../../notifications/public';
 import { askClaude, type HistoryTurn } from './claude-engine';
 import { GuideEngine } from './guide';
 import { AssistantTools } from './tools';
@@ -43,6 +44,7 @@ export class AssistantService {
     private readonly tools: AssistantTools,
     private readonly entitlements: EntitlementsService,
     private readonly audit: AuditService,
+    private readonly messages: MessagesService,
   ) {
     this.guide = new GuideEngine(tools);
   }
@@ -63,7 +65,7 @@ export class AssistantService {
       this.dailyLimit(a.workspaceId), this.usedToday(a.workspaceId),
       this.prisma.supportTicket.count({ where: { workspaceId: a.workspaceId, userId: a.userId, status: 'open' } }),
     ]);
-    return { engine: this.engine, dailyLimit: limit, usedToday: used, openTickets };
+    return { engine: this.engine, dailyLimit: limit, usedToday: used, openTickets, unreadReplies: await this.unreadFor(a) };
   }
 
   async ask(a: AuthContext, body: AssistantAskBody): Promise<AssistantReply> {
@@ -148,8 +150,73 @@ export class AssistantService {
   }
 
   async myTickets(a: AuthContext): Promise<SupportTicketView[]> {
-    const rows = await this.prisma.supportTicket.findMany({ where: { workspaceId: a.workspaceId, userId: a.userId }, orderBy: { createdAt: 'desc' }, take: 20 });
-    return rows.map((t) => this.ticketView(t));
+    const rows = await this.prisma.supportTicket.findMany({
+      where: { workspaceId: a.workspaceId, userId: a.userId }, orderBy: { updatedAt: 'desc' }, take: 20,
+      include: { messages: { select: { authorKind: true, createdAt: true }, orderBy: { createdAt: 'asc' } } },
+    });
+    return rows.map((t) => ({
+      ...this.ticketView(t),
+      replies: t.messages.length,
+      unread: t.messages.filter((m) => m.authorKind === 'staff' && (!t.userSeenAt || m.createdAt > t.userSeenAt)).length,
+      lastReplyAt: t.messages.at(-1)?.createdAt.toISOString() ?? null,
+    }));
+  }
+
+  // ── docs/35 G32: two-way threads ──
+
+  private async unreadFor(a: AuthContext): Promise<number> {
+    const r = await this.prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM support_ticket_messages m JOIN support_tickets t ON t.id = m.ticket_id
+      WHERE t.workspace_id = ${a.workspaceId}::uuid AND t.user_id = ${a.userId}::uuid AND m.author_kind = 'staff'
+        AND (t.user_seen_at IS NULL OR m.created_at > t.user_seen_at)`;
+    return r[0]?.n ?? 0;
+  }
+
+  private async thread(ticketId: string) {
+    const rows = await this.prisma.supportTicketMessage.findMany({ where: { ticketId }, orderBy: { createdAt: 'asc' }, take: 200 });
+    const users = await this.users(rows.map((r) => r.authorId).filter((x): x is string => !!x));
+    return rows.map((m) => ({
+      id: m.id, author: m.authorKind as 'user' | 'staff', body: m.body, at: m.createdAt.toISOString(),
+      // Staff show as the team, not by personal name; the user's own messages carry their name.
+      authorName: m.authorKind === 'staff' ? 'CreatorFlow team' : users.get(m.authorId ?? '')?.name ?? null,
+    }));
+  }
+
+  async myTicket(a: AuthContext, id: string): Promise<SupportTicketView> {
+    const t = await this.prisma.supportTicket.findFirst({ where: { id, workspaceId: a.workspaceId, userId: a.userId } });
+    if (!t) throw Errors.notFound('Request');
+    if (!a.impersonatorUserId) await this.prisma.supportTicket.update({ where: { id }, data: { userSeenAt: new Date() } });
+    return { ...this.ticketView(t), thread: await this.thread(id), unread: 0 };
+  }
+
+  /** The user answers; a resolved request opens again so support sees it. */
+  async userReply(a: AuthContext, id: string, body: string): Promise<SupportTicketView> {
+    const t = await this.prisma.supportTicket.findFirst({ where: { id, workspaceId: a.workspaceId, userId: a.userId } });
+    if (!t) throw Errors.notFound('Request');
+    await this.prisma.$transaction([
+      this.prisma.supportTicketMessage.create({ data: { ticketId: id, authorKind: 'user', authorId: a.userId, body } }),
+      this.prisma.supportTicket.update({ where: { id }, data: { status: 'open', resolvedAt: null, resolvedBy: null, userSeenAt: new Date() } }),
+    ]);
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'support.ticket_reply', targetType: 'support_ticket', targetId: id, after: { reopened: t.status === 'resolved' } });
+    return this.myTicket(a, id);
+  }
+
+  async staffReply(admin: AuthContext, id: string, body: string, resolve: boolean): Promise<SupportTicketView> {
+    const t = await this.prisma.supportTicket.findUnique({ where: { id } });
+    if (!t) throw Errors.notFound('Ticket');
+    await this.prisma.$transaction([
+      this.prisma.supportTicketMessage.create({ data: { ticketId: id, authorKind: 'staff', authorId: admin.userId, body } }),
+      this.prisma.supportTicket.update({ where: { id }, data: resolve ? { status: 'resolved', resolvedAt: t.resolvedAt ?? new Date(), resolvedBy: admin.userId } : { updatedAt: new Date() } }),
+    ]);
+    const u = await this.prisma.user.findUnique({ where: { id: t.userId }, select: { email: true, name: true } });
+    if (u) {
+      await this.messages.send({
+        workspaceId: t.workspaceId, channel: 'email', to: u.email, kind: 'support.reply', template: 'support.reply',
+        vars: { firstName: (u.name ?? '').split(' ')[0] || 'there', ticket: `#${t.number} ${t.subject}`, reply: body.length > 600 ? `${body.slice(0, 597)}…` : body, appUrl: webPublicUrl },
+      }).catch((e: Error) => logger.warn({ err: e.message, ticket: t.id }, 'support reply email failed'));
+    }
+    await this.audit.record({ workspaceId: t.workspaceId, actorKind: 'platform', actorId: admin.userId, action: 'support.ticket_reply', targetType: 'support_ticket', targetId: id, after: { resolved: resolve } });
+    return this.getTicket(id);
   }
 
   // Admin Panel (platform support + superadmin)
@@ -165,7 +232,7 @@ export class AssistantService {
     if (!t) throw Errors.notFound('Ticket');
     const msgs = t.conversationId ? await this.prisma.assistantMessage.findMany({ where: { conversationId: t.conversationId }, orderBy: { createdAt: 'asc' }, take: 100, select: { role: true, text: true, createdAt: true } }) : [];
     const users = await this.users([t.userId]);
-    return { ...this.ticketView(t), workspace: t.workspace, user: users.get(t.userId), transcript: msgs.map((m) => ({ role: m.role as 'user' | 'assistant', text: m.text, at: m.createdAt.toISOString() })) };
+    return { ...this.ticketView(t), workspace: t.workspace, user: users.get(t.userId), transcript: msgs.map((m) => ({ role: m.role as 'user' | 'assistant', text: m.text, at: m.createdAt.toISOString() })), thread: await this.thread(t.id) };
   }
 
   async updateTicket(admin: AuthContext, id: string, patch: { status: SupportTicketStatus; adminNote?: string }): Promise<SupportTicketView> {

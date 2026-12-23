@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
-import { AssistantAskBody, SUPPORT_TICKET_STATUSES, SupportTicketBody, SupportTicketPatch, type SupportTicketStatus } from '@cf/shared';
+import { AssistantAskBody, SUPPORT_TICKET_STATUSES, SupportTicketBody, SupportTicketPatch, TicketReplyBody, type SupportTicketStatus } from '@cf/shared';
 import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth, PlatformAdmin, roleAtLeast } from '../../auth/public';
 import { AssistantService } from './assistant.service';
@@ -34,6 +34,14 @@ export class AssistantController {
 
   @Get('tickets')
   myTickets(@CurrentAuth() a: AuthContext) { return this.assistant.myTickets(a); }
+
+  /** docs/35 G32: the thread of one of my requests; opening it marks staff replies read. */
+  @Get('tickets/:id')
+  myTicket(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.assistant.myTicket(a, id); }
+
+  @Post('tickets/:id/replies')
+  @HttpCode(201)
+  replyToTicket(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) { return this.assistant.userReply(a, id, parse(TicketReplyBody, body).body); }
 }
 
 /** Admin Panel → Support: tickets handed off from the assistant. Read and resolve: support + superadmin (with TOTP). */
@@ -49,6 +57,14 @@ export class SupportTicketsController {
 
   @Get(':id')
   get(@Param('id', ParseUUIDPipe) id: string) { return this.assistant.getTicket(id); }
+
+  /** docs/35 G32: answer in the thread (the user gets an email and an unread badge); optionally resolve with it. */
+  @Post(':id/replies')
+  @HttpCode(201)
+  reply(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const b = parse(TicketReplyBody, body);
+    return this.assistant.staffReply(a, id, b.body, !!b.resolve);
+  }
 
   @Patch(':id')
   update(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) { return this.assistant.updateTicket(a, id, parse(SupportTicketPatch, body)); }

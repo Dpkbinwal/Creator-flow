@@ -73,6 +73,7 @@ export const ACTIONS = {
   // ── publish ──
   'post.schedule': { minRole: 'editor', effect: 'publish', keys: true, label: 'schedule approved videos' },
   'post.cancel': { minRole: 'editor', effect: 'publish', keys: true, label: 'cancel scheduled posts' },
+  'post.unpublish': { minRole: 'admin', effect: 'publish', keys: false, label: 'take down published posts' },
   // ── human gates: never a key, app, agent or job ──
   'approval.decide': { minRole: 'admin', effect: 'publish', keys: false, humanOnly: true, label: 'approve a video for the client' },
   'qc.override': { minRole: 'editor', effect: 'write', keys: false, humanOnly: true, label: 'override a failed quality check' },

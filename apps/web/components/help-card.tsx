@@ -4,6 +4,7 @@
 import Link from 'next/link';
 import { useOpsSummary } from '../lib/ops';
 import { useIsStaff } from '../lib/session';
+import { ShowChecklistButton } from './onboarding';
 import { docsUrl } from '../lib/public-config';
 import { Icon, type IconName } from './icons';
 import { Badge, Card } from './ui';
@@ -32,6 +33,7 @@ export function HelpCard({ isAdmin }: { isAdmin: boolean }) {
         <Link href="/help" className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline">
           <Icon name="info" className="h-4 w-4" />Help centre: step-by-step answers for runs, approvals, publishing and your account
         </Link>
+        {isAdmin && <ShowChecklistButton />}
         {isStaff && (
           <Link href="/guide" className="mt-2 flex items-center gap-2 text-sm text-accent underline-offset-2 hover:underline">
             <Icon name="board" className="h-4 w-4" />Platform guide (staff): the pipeline, AI models, skills and connectors

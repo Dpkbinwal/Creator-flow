@@ -30,6 +30,8 @@ export async function reviewApi<T>(token: string, path: string, opts: { method?:
 }
 
 export const getPortal = (token: string) => reviewApi<ReviewPortalView>(token, '/review');
+/** docs/35 G12: an earlier reviewed version of the same video, read-only, to compare. */
+export const getPortalVersion = (token: string, version: number) => reviewApi<ReviewPortalView>(token, `/review/versions/${version}`);
 export const postReviewComment = (token: string, body: { atMs: number; body: string; parentId?: string; authorName: string }) =>
   reviewApi<ReviewCommentView>(token, '/review/comments', { method: 'POST', body });
 export const postDecision = (token: string, body: { decision: 'approve' | 'request_changes'; comment?: string; atMs?: number; authorName: string }) =>

@@ -125,6 +125,10 @@ model Workspace {
   aiMonthlyCap          Decimal            @default(60) @map("ai_monthly_cap") @db.Decimal(12, 2)
   aiRunCap              Decimal            @default(6) @map("ai_run_cap") @db.Decimal(12, 2)
   status                WorkspaceStatus    @default(active)
+  /// docs/35 G36: the owner asked to delete the workspace; it closes at deletionDueAt unless cancelled.
+  deletionRequestedAt   DateTime?          @map("deletion_requested_at") @db.Timestamptz(3)
+  deletionDueAt         DateTime?          @map("deletion_due_at") @db.Timestamptz(3)
+  deletionRequestedBy   String?            @map("deletion_requested_by") @db.Uuid
   suspendedAt           DateTime?          @map("suspended_at") @db.Timestamptz(3)
   suspendReason         String?            @map("suspend_reason")
   createdVia            String             @default("seed") @map("created_via") // seed | signup | platform | member
@@ -610,6 +614,7 @@ model WorkflowStep {
   errorClass   String?     @map("error_class")
   errorMessage String?     @map("error_message")
   outputId     String?     @map("output_id") @db.Uuid
+  progress     Float?      @db.Real // docs/35 G25: 0..1 while a long step (the final render) runs
   startedAt    DateTime?   @map("started_at") @db.Timestamptz(3)
   finishedAt   DateTime?   @map("finished_at") @db.Timestamptz(3)
   createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -1040,7 +1045,8 @@ model MediaAsset {
   durationMs     Int?     @map("duration_ms")
   providerId     String?  @map("provider_id")
   licence        String?
-  name           String? // original filename (uploads)
+  name           String? // original filename (uploads); renamable (G33)
+  archivedAt     DateTime? @map("archived_at") @db.Timestamptz(3) // G33: hidden from the library unless asked for
   idempotencyKey String   @unique @map("idempotency_key")
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
@@ -1227,6 +1233,7 @@ model ReviewComment {
   body        String
   parentId    String?   @map("parent_id") @db.Uuid
   isDecision  Boolean   @default(false) @map("is_decision")
+  fromVersion Int?      @map("from_version") // docs/35 G12: carried over, still open, from this earlier version
   resolvedAt  DateTime? @map("resolved_at") @db.Timestamptz(3)
   resolvedBy  String?   @map("resolved_by") @db.Uuid
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -1701,10 +1708,26 @@ model SupportTicket {
   updatedAt      DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
   workspace      Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   conversation   AssistantConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  userSeenAt     DateTime?              @map("user_seen_at") @db.Timestamptz(3) // G32: staff replies after this are unread
+  messages       SupportTicketMessage[]
 
   @@index([status, createdAt])
   @@index([workspaceId, createdAt])
   @@map("support_tickets")
+}
+
+/// G32 (docs/35): the thread of a support ticket (the user and CreatorFlow staff).
+model SupportTicketMessage {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  ticketId   String        @map("ticket_id") @db.Uuid
+  authorKind String        @map("author_kind") // user | staff
+  authorId   String?       @map("author_id") @db.Uuid
+  body       String
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  ticket     SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, createdAt])
+  @@map("support_ticket_messages")
 }
 
 /// G5, NFR-PRV-04: a client offboarding (export, then delete on a typed confirmation, within 30 days of the request).
@@ -1715,6 +1738,7 @@ model ClientOffboarding {
   clientId      String    @map("client_id") @db.Uuid
   clientName    String    @map("client_name")
   status        String    @default("exporting") // exporting | ready | deleted | failed | cancelled
+  exportOnly    Boolean   @default(false) @map("export_only") // docs/35 G36: "Export data" (no deletion follows)
   requestedBy   String    @map("requested_by") @db.Uuid
   requestedAt   DateTime  @default(now()) @map("requested_at") @db.Timestamptz(3)
   dueAt         DateTime  @map("due_at") @db.Timestamptz(3)
@@ -2237,4 +2261,40 @@ model ClaimEvidence {
 
   @@index([claimId])
   @@map("claim_evidence")
+}
+
+/// docs/35 G14 (migration 0078): a private results link for a client. FKs to workspaces/clients live in SQL (cascade).
+model ClientReportLink {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  workspaceId   String    @map("workspace_id") @db.Uuid
+  clientId      String    @map("client_id") @db.Uuid
+  tokenHash     String    @unique @map("token_hash")
+  tokenEnc      String?   @map("token_enc")
+  rangeDays     Int       @default(30) @map("range_days")
+  monthlyEmail  Boolean   @default(false) @map("monthly_email")
+  lastEmailedAt DateTime? @map("last_emailed_at") @db.Timestamptz(3)
+  expiresAt     DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdBy     String?   @map("created_by") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([clientId, createdAt])
+  @@map("client_report_links")
+}
+
+/// docs/35 G36 (migration 0079): a records-only export of the whole workspace. FK to workspaces lives in SQL (cascade).
+model WorkspaceExport {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  status      String    @default("exporting") // exporting | ready | failed
+  requestedBy String    @map("requested_by") @db.Uuid
+  requestedAt DateTime  @default(now()) @map("requested_at") @db.Timestamptz(3)
+  finishedAt  DateTime? @map("finished_at") @db.Timestamptz(3)
+  assetId     String?   @map("asset_id") @db.Uuid
+  bytes       Int?
+  counts      Json?
+  error       String?
+
+  @@index([workspaceId, requestedAt])
+  @@map("workspace_exports")
 }

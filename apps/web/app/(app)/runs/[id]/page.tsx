@@ -21,7 +21,7 @@ import { OutputPreview, RunStatusBadge, SceneChips, STATUS_LABEL } from '../../.
 import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Skeleton } from '../../../../components/ui';
 import { OverrideNote, QcChecks, QcOverrideForm } from '../../../../components/video';
 import { api, getOrNull, type BudgetsView, type NichesView, type Page, type Run, type RunEvent, type RunStatus, type RunStep, type StepStatus, type Template, atLeast } from '../../../../lib/api';
-import { ck, regenUsage, rerunsAfter, useRunVideo } from '../../../../lib/content';
+import { ck, fmtLeft, regenUsage, rerunsAfter, stepEta, useRunVideo } from '../../../../lib/content';
 import { videoRoot } from '../../../../lib/video-scope';
 import { useAiLive, useLive } from '../../../../lib/live';
 import { useMe } from '../../../../lib/session';
@@ -232,6 +232,7 @@ export default function AutomationStudio() {
               <button type="button" onClick={() => pick(current.node)} className="flex min-w-0 items-center gap-2 hover:underline">
                 <span className={cx('grid h-5 w-5 shrink-0 place-items-center rounded-[5px]', STEP_ICON_TONE[current.status] ?? 'bg-surface-2 text-fg-2')}><Icon name={NODE_ICON[current.node] ?? 'spark'} className="h-3 w-3" /></span>
                 <span className="truncate">{current.label}</span>
+                {(() => { const eta = stepEta(current, now); return eta.leftMs !== null && <span className="shrink-0 text-xs text-fg-3" data-testid="step-eta">· {fmtLeft(eta.leftMs)}</span>; })()}
               </button>
             ) : <span className="text-fg-2">{r.status === 'completed' ? 'All steps done' : r.status === 'cancelled' ? 'Stopped' : '—'}</span>}
           </Metric>

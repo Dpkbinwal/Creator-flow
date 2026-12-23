@@ -122,13 +122,14 @@ export function useCreatePosts(versionId: string) {
   });
 }
 
-/** PATCH /posts/:id, POST /posts/:id/retry, POST /posts/:id/publish-now, DELETE /posts/:id. */
+/** PATCH /posts/:id, POST /posts/:id/retry, POST /posts/:id/publish-now, DELETE /posts/:id, POST /posts/:id/unpublish. */
 export function usePostAction() {
   const qc = useQueryClient();
   const done = useInvalidate();
   return useMutation({
-    mutationFn: async (a: { id: string; action: 'update'; body: UpdatePost } | { id: string; action: 'retry' | 'publish-now' | 'cancel' }) => {
+    mutationFn: async (a: { id: string; action: 'update'; body: UpdatePost } | { id: string; action: 'retry' | 'publish-now' | 'cancel' } | { id: string; action: 'unpublish'; mode: 'delete' | 'mark' }) => {
       if (a.action === 'update') return (await api<PostView>(`/posts/${a.id}`, { method: 'PATCH', body: a.body })).data;
+      if (a.action === 'unpublish') return (await api<PostView>(`/posts/${a.id}/unpublish`, { method: 'POST', body: { mode: a.mode } })).data;
       if (a.action === 'cancel') return (await api<PostView>(`/posts/${a.id}`, { method: 'DELETE' })).data;
       return (await api<PostView>(`/posts/${a.id}/${a.action}`, { method: 'POST' })).data;
     },
@@ -147,18 +148,18 @@ export const ATTENTION: PostStatus[] = ['held', 'needs_decision', 'failed'];
 
 export const POST_LABEL: Record<PostStatus, string> = {
   scheduled: 'Scheduled', queued: 'Queued', uploading: 'Uploading', processing: 'Processing', published: 'Published',
-  failed: 'Failed', held: 'Held', needs_decision: 'Needs a decision', cancelled: 'Cancelled',
+  failed: 'Failed', held: 'Held', needs_decision: 'Needs a decision', cancelled: 'Cancelled', removed: 'Taken down',
 };
 export type Tone = 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'accent';
 export const POST_TONE: Record<PostStatus, Tone> = {
   scheduled: 'info', queued: 'accent', uploading: 'accent', processing: 'accent', published: 'ok',
-  failed: 'bad', held: 'warn', needs_decision: 'warn', cancelled: 'neutral',
+  failed: 'bad', held: 'warn', needs_decision: 'warn', cancelled: 'neutral', removed: 'neutral',
 };
 /** What each action needs (the server has the last word and answers 409 otherwise). */
 export const canRetry = (p: PostView) => ['failed', 'held', 'needs_decision'].includes(p.status);
 export const canPublishNow = (p: PostView) => ['scheduled', 'held', 'needs_decision'].includes(p.status);
 export const canCancel = (p: PostView) => ['scheduled', 'queued', 'held', 'needs_decision', 'failed'].includes(p.status);
-export const canReschedule = (p: PostView) => p.editable && p.status !== 'published' && p.status !== 'cancelled';
+export const canReschedule = (p: PostView) => p.editable && p.status !== 'published' && p.status !== 'cancelled' && p.status !== 'removed';
 
 /** A connected account that can publish now (expiring still works until it expires). */
 export const usable = (a: SocialAccountView) => a.status === 'connected' || a.status === 'expiring';

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, type Post, type PublishAttempt } from '@prisma/client';
 import {
-  PLATFORM_RULES,
+  PLATFORM_CAN_DELETE, PLATFORM_RULES,
   type AttemptState, type CreatePostsBody, type PostStatus, type PostTarget, type PostView, type PublishAttemptView, type PublishSetupView, type SocialPlatform, type Visibility,
 } from '@cf/shared';
 import { publishSimulation } from '../../../platform/config';
@@ -252,6 +252,34 @@ export class PostsService {
     });
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'post.cancel', targetType: 'post', targetId: id, ip: a.ip });
     this.changed({ id, workspaceId: a.workspaceId, status: 'cancelled' });
+    return this.get(a, id);
+  }
+
+  /**
+   * Take a live post down (docs/35 G18). `delete` asks the platform to delete it; `mark` records that it was already
+   * deleted on the platform. The row stays (status `removed`) so the calendar, analytics and audit keep the history.
+   */
+  async unpublish(a: AuthContext, id: string, mode: 'delete' | 'mark') {
+    const p = await this.findPost(a, id);
+    if (p.status === 'removed') return this.get(a, id);
+    if (p.status !== 'published' || !p.externalPostId) throw conflict('Only published posts can be taken down.');
+    const platform = p.platform as SocialPlatform;
+    const name = PLATFORM_RULES[platform].name;
+    if (mode === 'delete') {
+      const acc = await this.prisma.socialAccount.findUniqueOrThrow({ where: { id: p.accountId } });
+      const adapter = this.accounts.adapterFor(acc);
+      if (!PLATFORM_CAN_DELETE[platform] || !adapter.unpublish) throw conflict(`${name} does not let apps delete posts. Delete it in the ${name} app, then mark it as deleted here.`, { canMark: true });
+      const token = await this.accounts.accessToken(acc);
+      if (!token) throw conflict(`${acc.displayName} needs to be reconnected before the post can be deleted.`, { canMark: true });
+      try {
+        await adapter.unpublish({ ...this.accounts.ref(acc), accessToken: token }, p.externalPostId);
+      } catch (e) {
+        throw conflict(`${name} did not delete the post: ${(e as Error).message} Delete it on ${name}, then mark it as deleted here.`, { canMark: true });
+      }
+    }
+    await this.prisma.post.update({ where: { id }, data: { status: 'removed', version: { increment: 1 } } });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: mode === 'delete' ? 'post.unpublish' : 'post.mark_removed', targetType: 'post', targetId: id, before: { status: p.status, permalink: p.permalink }, after: { status: 'removed' }, ip: a.ip });
+    this.changed({ id, workspaceId: a.workspaceId, status: 'removed' });
     return this.get(a, id);
   }
 
