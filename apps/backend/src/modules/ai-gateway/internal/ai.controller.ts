@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
-import { CAPABILITIES, PutBudgetsBody, PutProviderOverrideBody, PutRoutesBody, SetKeyBody, SimFaultBody, UsageQuery } from '@cf/shared';
+import { CAPABILITIES, PutBudgetsBody, PutClaudeCodeBody, PutProviderOverrideBody, PutRoutesBody, SetKeyBody, SimFaultBody, UsageQuery } from '@cf/shared';
 import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth, Roles } from '../../auth/public';
 import { AiSettingsService } from './ai-settings.service';
@@ -71,6 +71,13 @@ export class AiController {
   @Roles('admin')
   routesPut(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
     return this.ai.putRoutes(a, parse(PutRoutesBody, body));
+  }
+
+  /** AI models → Claude Code: `{ model: 'sonnet' | 'haiku' | 'opus' }` turns it on, `{ model: null }` off. */
+  @Put('ai/claude-code')
+  @Roles('admin')
+  claudeCode(@CurrentAuth() a: AuthContext, @Body() body: unknown) {
+    return this.ai.putClaudeCode(a, parse(PutClaudeCodeBody, body).model);
   }
 
   // ───────────────────────── budgets & usage ─────────────────────────

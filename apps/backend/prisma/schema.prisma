@@ -121,6 +121,8 @@ model Workspace {
   publishGraceMin       Int                @default(60) @map("publish_grace_min")
   /// docs/35 G23 (FR-BUD-04): regenerations a person may ask for per step and run. 0 = no limit.
   maxRegenerations      Int                @default(10) @map("max_regenerations")
+  /// AI models → Claude Code: null = off; else the model the signed-in `claude` CLI on this machine uses (sonnet | haiku | opus).
+  claudeCode            String?            @map("claude_code")
   notificationSettings  Json?              @map("notification_settings")
   aiMonthlyCap          Decimal            @default(60) @map("ai_monthly_cap") @db.Decimal(12, 2)
   aiRunCap              Decimal            @default(6) @map("ai_run_cap") @db.Decimal(12, 2)
@@ -335,7 +337,7 @@ model Video {
   language      String? // null = the project's
   voice         String?
   voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
-  music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
+  music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | suspense | none; null = the brand kit decides
   captionStyle  String?     @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
   sceneTrims    Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
   platforms     Platform[] // empty = the project's
@@ -2320,6 +2322,7 @@ model Story {
   simulated     Boolean  @default(false)
   providerId    String?  @map("provider_id")
   promptVersion String?  @map("prompt_version")
+  fullCut       Json?    @map("full_cut") // docs/37 phase C: the joined full story (video, version, chapter marks, QC)
   version       Int      @default(1)
   createdBy     String?  @map("created_by") @db.Uuid
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -2327,4 +2330,19 @@ model Story {
 
   @@index([workspaceId, updatedAt], map: "stories_workspace_idx")
   @@map("stories")
+}
+
+/// docs/37 phase D: a story character's reference picture, drawn once per look and reused by every scene they are in.
+model StoryCharacterRef {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  storyId     String   @map("story_id") @db.Uuid
+  characterId String   @map("character_id")
+  lookSha     String   @map("look_sha") // sha256 of the look text it was drawn from
+  assetId     String   @map("asset_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([storyId, characterId, lookSha], map: "story_character_refs_unique")
+  @@index([workspaceId], map: "story_character_refs_workspace_idx")
+  @@map("story_character_refs")
 }

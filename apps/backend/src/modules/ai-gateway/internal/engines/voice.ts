@@ -298,7 +298,9 @@ class RealVoice implements VoiceEngines {
 
   async synthesize(i: SynthInput, signal: AbortSignal): Promise<SynthOutput> {
     checkAbort(signal);
-    if (!VOICE_ID.test(i.voice)) throw new Error(`Invalid voice id "${i.voice}"`);
+    // A cloud voice (cloud_f / cloud_m) is spoken by the Kokoro voice of the same gender, so check the mapped id.
+    const voice = kokoroVoice(i.voice, i.language);
+    if (!VOICE_ID.test(voice)) throw new Error(`Invalid voice id "${i.voice}"`);
     const speed = clampSpeed(i.speed);
     const chunks = ttsChunks(i.text);
     if (!chunks.length) {
@@ -306,7 +308,7 @@ class RealVoice implements VoiceEngines {
       return { wav: encodeWav16(silence, SAMPLE_RATE), durationMs: 300, sampleRate: SAMPLE_RATE };
     }
     const res = await this.client.request<{ sampleRate: number; clips: Float32Array[] }>(
-      { op: 'synth', chunks: chunks.map((c) => c.text), voice: kokoroVoice(i.voice, i.language), speed, language: i.language },
+      { op: 'synth', chunks: chunks.map((c) => c.text), voice, speed, language: i.language },
       [],
       signal,
     );

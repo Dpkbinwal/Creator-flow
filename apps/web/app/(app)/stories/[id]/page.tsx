@@ -4,12 +4,15 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  STORY_BEATS, STORY_KINDS, STORY_SHOTS, STORY_TIMES, storyProblems, VOICES, voicesFor,
-  type StoryBible, type StoryChapter, type StoryLine, type StoryView,
+  MUSIC_TRACKS, STORY_BEATS, STORY_KINDS, STORY_SHOTS, STORY_TIMES, storyChecks, storyMusicFor, storyProblems, VOICES, voicesFor,
+  type MusicTrack, type StoryBible, type StoryChapter, type StoryLine, type StoryView,
 } from '@cf/shared';
 import { Icon } from '../../../../components/icons';
 import { cx, StatTile, UnsavedBar } from '../../../../components/list-kit';
-import { ArcStrip, ChapterState, charColor, fmtDur, genreLabel, HearVoice, STYLE_INFO, Swatch } from '../../../../components/story';
+import {
+  ArcStrip, ChapterPreview, ChapterState, CharacterRef, charColor, fmtDur, FullStory, genreLabel, HearVoice, money, RewriteLine, StoryChecks, StoryCost, STYLE_INFO, Swatch,
+  useStoryEstimate,
+} from '../../../../components/story';
 import { Badge, Button, Card, ErrorBanner, Input, PageHeader, Select, Skeleton, Textarea } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
 import { useLive } from '../../../../lib/live';
@@ -20,7 +23,8 @@ const draftOf = (s: StoryView): Draft => ({
   chapters: s.chapters.map(({ videoId: _v, estSeconds: _e, state: _s, runId: _r, runStatus: _rs, stale: _st, ...c }) => structuredClone(c)),
 });
 const BEAT_LABEL: Record<(typeof STORY_BEATS)[number], string> = { hook: 'Hook', rising: 'Rising', rehook: 'Re-hook', climax: 'Climax', cliffhanger: 'Cliffhanger', resolution: 'Resolution' };
-const KIND_LABEL: Record<(typeof STORY_KINDS)[number], string> = { still: 'Still + camera move', motion: 'Motion graphic', hero: 'Hero clip' };
+const KIND_LABEL: Record<(typeof STORY_KINDS)[number], string> = { still: 'Still + camera move', motion: 'Motion graphic', hero: 'Hero clip (AI video)' };
+const trackLabel = (t: MusicTrack) => MUSIC_TRACKS.find((x) => x.id === t)?.label ?? t;
 const voiceName = (id: string | null) => (id ? VOICES.find((v) => v.id === id)?.label ?? id : 'Narrator reads');
 const wordsPerSecond = 2.5;
 
@@ -32,6 +36,8 @@ export default function StoryPage() {
   const story = q.data?.data;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [open, setOpen] = useState<number | null>(1);
+  const [preview, setPreview] = useState<number | null>(null);
+  const [rewriting, setRewriting] = useState<string | null>(null);
   const base = useMemo(() => (story ? draftOf(story) : null), [story]);
   const dirty = !!draft && !!base && JSON.stringify(draft) !== JSON.stringify(base);
   // Adopt the server's copy whenever there is nothing unsaved (live updates, after a save).
@@ -48,6 +54,8 @@ export default function StoryPage() {
     mutationFn: (no: number) => api<{ runId: string }>(`/stories/${id}/chapters/${no}/runs`, { method: 'POST', body: {} }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['story', id] }),
   });
+  // docs/37 phase D: priced from the lines on screen, so unsaved kind changes (hero clips) show their cost at once.
+  const est = useStoryEstimate(id, draft?.chapters ?? []);
   const produceAll = useMutation({
     mutationFn: () => api<{ started: { chapterNo: number }[]; skipped: { chapterNo: number; reason: string }[] }>(`/stories/${id}/runs`, { method: 'POST', body: {} }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['story', id] }),
@@ -72,6 +80,10 @@ export default function StoryPage() {
   const setBible = (f: (b: StoryBible) => StoryBible) => setDraft((d) => d && { ...d, bible: f(structuredClone(d.bible)) });
   const anyLive = story.chapters.some((c) => c.state === 'producing');
   const toProduce = story.chapters.filter((c) => c.state === 'draft' || c.state === 'failed' || c.stale).length;
+  const checks = storyChecks(draft, { language: story.language, minutes: story.minutes, style: story.style });
+  const estOf2 = (no: number) => est.data?.chapters.find((c) => c.chapterNo === no);
+  const savedLook = (cid: string) => story.bible.characters.find((c) => c.id === cid)?.look;
+  const previewing = preview === null ? null : draft.chapters.find((c) => c.chapterNo === preview) ?? null;
 
   return (
     <div className="pb-20">
@@ -81,8 +93,9 @@ export default function StoryPage() {
         subtitle={story.logline}
         actions={<>
           <Link href={`/projects/${story.projectId}`}><Button variant="secondary"><Icon name="folder" className="h-4 w-4" />Project</Button></Link>
-          <Button onClick={() => produceAll.mutate()} disabled={dirty || produceAll.isPending || !toProduce} title={dirty ? 'Save your edits first' : undefined}>
+          <Button onClick={() => produceAll.mutate()} disabled={dirty || produceAll.isPending || !toProduce} title={dirty ? 'Save your edits first' : est.data ? `Estimated cost: ${money(est.data.remainingUsd)}` : undefined}>
             <Icon name="play" className="h-4 w-4" />{produceAll.isPending ? 'Starting…' : `Produce ${toProduce === story.chapters.length ? 'all chapters' : `${toProduce} chapter${toProduce === 1 ? '' : 's'}`}`}
+            {!produceAll.isPending && toProduce > 0 && est.data && <span className="font-mono text-xs opacity-80">· {money(est.data.remainingUsd)}</span>}
           </Button>
         </>}
       />
@@ -109,6 +122,13 @@ export default function StoryPage() {
           chapters={draft.chapters.map((c) => ({ chapterNo: c.chapterNo, title: c.title, beat: c.beat, estSeconds: estOf(c), state: view(c.chapterNo).state }))} />
       </Card>
 
+      <div className="mb-5 grid gap-4 lg:grid-cols-2">
+        <StoryCost estimate={est.data} loading={est.isFetching} error={est.error} />
+        <StoryChecks checks={checks} />
+      </div>
+
+      <FullStory story={story} disabled={dirty} />
+
       {problems.length > 0 && (
         <div role="alert" className="mb-4 rounded-ctl border border-line bg-bad-soft px-3 py-2 text-base text-bad">
           Fix before saving: {problems.slice(0, 3).join(' ')}{problems.length > 3 ? ` (+${problems.length - 3} more)` : ''}
@@ -133,9 +153,13 @@ export default function StoryPage() {
                   </div>
                   <Badge>{BEAT_LABEL[ch.beat]}</Badge>
                   <span className={cx('text-sm tabular-nums', est > 180 ? 'text-bad' : 'text-fg-2')}>{fmtDur(est)}</span>
+                  {estOf2(ch.chapterNo)?.toProduce && <span className="font-mono text-xs text-fg-3" title="Estimated cost to produce this chapter">{money(estOf2(ch.chapterNo)!.costUsd)}</span>}
                   <ChapterState state={v.state} />
                   {v.stale && <Badge tone="warn">Edited after production</Badge>}
                   <div className="flex gap-2">
+                    <Button variant="secondary" className="h-8" onClick={() => setPreview(ch.chapterNo)} title="Play this chapter with your browser's voice (free, uses unsaved edits)">
+                      <Icon name="eye" className="h-3.5 w-3.5" />Preview
+                    </Button>
                     {v.videoId && (v.runId || v.state !== 'draft') && <Link href={`/projects/${story.projectId}/videos/${v.videoId}`}><Button variant="secondary" className="h-8">Open video</Button></Link>}
                     {v.state !== 'approved' && !busy && (
                       <Button className="h-8" onClick={() => produce.mutate(ch.chapterNo)} disabled={dirty || produce.isPending} title={dirty ? 'Save your edits first' : undefined}>
@@ -146,6 +170,15 @@ export default function StoryPage() {
                 </div>
                 {isOpen && (
                   <div className="border-t border-line">
+                    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2/50 px-4 py-2 text-sm">
+                      <Icon name="wave" className="h-3.5 w-3.5 text-fg-3" />
+                      <span className="text-fg-2">Music</span>
+                      <Select value={ch.music ?? ''} onChange={(e) => setChapter(ch.chapterNo, (c) => ({ ...c, music: (e.target.value || null) as MusicTrack | null }))} className="h-7 text-sm sm:!w-72" aria-label={`Chapter ${ch.chapterNo} music`}>
+                        <option value="">Auto for a {BEAT_LABEL[ch.beat].toLowerCase()}: {trackLabel(storyMusicFor(ch.beat, story.genre))}</option>
+                        {MUSIC_TRACKS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                      </Select>
+                      <span className="text-xs text-fg-3">Plays under the voice and ducks while anyone speaks.</span>
+                    </div>
                     <ol className="divide-y divide-line">
                       {ch.lines.map((l, k) => (
                         <li key={k} className="grid gap-2 p-3 sm:grid-cols-[150px_minmax(0,1fr)]">
@@ -161,6 +194,9 @@ export default function StoryPage() {
                           </div>
                           <div className="min-w-0 space-y-1.5">
                             <Textarea rows={2} value={l.text} maxLength={600} onChange={(e) => setLine(ch.chapterNo, k, { text: e.target.value })} aria-label={`Line ${k + 1}`} className={cx(l.speaker !== 'narrator' && 'italic')} />
+                            {rewriting === `${ch.chapterNo}:${k}` && (
+                              <RewriteLine storyId={story.id} chapterNo={ch.chapterNo} line={k} text={l.text} onClose={() => setRewriting(null)} onDone={(r) => setLine(ch.chapterNo, k, { text: r.text, caption: r.caption })} />
+                            )}
                             <div className="grid grid-cols-2 gap-1.5 md:grid-cols-[minmax(0,1fr)_minmax(0,170px)_92px_92px]">
                               <Input value={l.caption} maxLength={60} onChange={(e) => setLine(ch.chapterNo, k, { caption: e.target.value })} className="col-span-2 h-7 text-sm md:col-span-1" aria-label="On-screen caption" placeholder="On-screen caption" />
                               <Select value={l.place ?? ''} onChange={(e) => setLine(ch.chapterNo, k, { place: e.target.value || null })} className="col-span-2 h-7 text-sm md:col-span-1" aria-label="Place">
@@ -188,6 +224,8 @@ export default function StoryPage() {
                                 })}
                               </span>
                               <span className="ml-auto flex gap-1">
+                                <button type="button" className="rounded p-1 text-fg-3 hover:bg-surface-2 hover:text-accent" title="Rewrite this line with AI" aria-label="Rewrite line"
+                                  onClick={() => setRewriting(rewriting === `${ch.chapterNo}:${k}` ? null : `${ch.chapterNo}:${k}`)}><Icon name="spark" className="h-3.5 w-3.5" /></button>
                                 <button type="button" className="rounded p-1 text-fg-3 hover:bg-surface-2 hover:text-fg disabled:opacity-30" disabled={ch.lines.length >= 20} title="Add a line after this one" aria-label="Add line"
                                   onClick={() => setChapter(ch.chapterNo, (c) => ({ ...c, lines: [...c.lines.slice(0, k + 1), { ...l, speaker: 'narrator', text: '…', caption: '…' }, ...c.lines.slice(k + 1)] }))}><Icon name="plus" className="h-3.5 w-3.5" /></button>
                                 <button type="button" className="rounded p-1 text-fg-3 hover:bg-surface-2 hover:text-bad disabled:opacity-30" disabled={ch.lines.length <= 3} title="Remove this line" aria-label="Remove line"
@@ -222,6 +260,7 @@ export default function StoryPage() {
             <ul className="space-y-3">
               {chars.map((c, k) => (
                 <li key={c.id} className="rounded-ctl border border-line p-3">
+                  <CharacterRef storyId={story.id} character={c} refs={story.refs} lookUnsaved={c.look !== savedLook(c.id)} />
                   <div className="mb-1.5 flex items-center gap-2">
                     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white" style={{ background: charColor(c.id) }}>{c.name.slice(0, 1)}</span>
                     <Input value={c.name} onChange={(e) => setBible((b) => { b.characters[k].name = e.target.value; return b; })} className="h-7 text-sm font-medium" aria-label="Character name" />
@@ -254,12 +293,17 @@ export default function StoryPage() {
             <ol className="list-decimal space-y-1 pl-4">
               <li>Storyboard from the lines and the bible (16:9).</li>
               <li>Voice: {voiceName(draft.narratorVoice)} narrates{voiced.length ? <>; {voiced.map((c) => `${c.name} speaks as ${voiceName(c.voice)}`).join(', ')}</> : ''}{chars.length > voiced.length ? '. Characters without a voice are read by the narrator' : ''}. Captions change with each speaker. Changing a voice marks the chapters it speaks in for another run.</li>
-              <li>Pictures and camera moves, the edit, quality checks.</li>
+              <li>Pictures: stills get a slow camera move, motion lines become animated graphics, hero lines become AI video clips. Each character keeps one reference picture, so they look the same in every chapter.</li>
+              <li>The edit with each chapter&apos;s music bed (picked from its beat unless you choose one), then quality checks.</li>
               <li>The client approves the chapter. Approved chapters are joined into the full story.</li>
             </ol>
           </Card>
         </aside>
       </div>
+
+      {previewing && (
+        <ChapterPreview open onClose={() => setPreview(null)} title={previewing.title} chapterNo={previewing.chapterNo} lines={previewing.lines} bible={draft.bible} refs={story.refs} language={story.language} />
+      )}
 
       <UnsavedBar show={dirty} saving={save.isPending} onSave={() => { if (!problems.length) save.mutate(); }} onReset={() => base && setDraft(structuredClone(base))} />
     </div>

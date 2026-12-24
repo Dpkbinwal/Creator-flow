@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
-  CAPABILITY_LABEL, languageDef, NODE_CAPABILITY, nodeDef, PermanentError, PROVIDERS, providerDef, StepError, tierAllowed, TransientError,
+  BadOutputError, CAPABILITY_LABEL, CLAUDE_CODE_PROVIDERS, isClaudeCode, languageDef, NODE_CAPABILITY, nodeDef, PermanentError, PROVIDERS, providerDef, StepError, tierAllowed, TransientError,
   type AiProviderView, type Capability, type HealthStatus, type KeyTestResult, type NodeId, type ProviderDef, type SimFault, type VideoMode,
 } from '@cf/shared';
 import { aiSimulation, config, localGpu } from '../../../platform/config';
@@ -17,6 +17,7 @@ import { deferBusyLocalVoice, fit, rank } from './capabilities';
 import { BreakerService, costOf, KeysService, OverridesService, QuotaService, round6, RoutesService, SimulationService, type BreakerState, type KeyState } from './state.services';
 import { GateRequired, markExhausted, type CallRequest, type CallResult, type CallScope, type NodeRequest, type NodeResult } from './types';
 import { localVoiceBacklog, voiceEngines } from './engines/voice';
+import { askClaudeCode, claudeCodeStatus, DRAW_SYSTEM, drawUser, extractSvg, pngWithSvg, prepareSvg, svgFromPng } from './engines/claude-code';
 import { RenderService } from '../../render/public';
 
 /** What the estimate prices the visual steps on (docs/35 G22). */
@@ -40,6 +41,15 @@ function sleep(ms: number, signal: AbortSignal) {
     const t = setTimeout(resolve, ms);
     signal.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
   });
+}
+
+/**
+ * The Claude Code switch beats a project's preferred provider (e.g. its Motion writer): the route only holds the
+ * Claude Code provider when the switch is on, so keep it first whatever else was put in front of it.
+ */
+function claudeCodeFirst(capability: Capability, order: string[]): string[] {
+  const id = CLAUDE_CODE_PROVIDERS[capability];
+  return id && order.includes(id) ? [id, ...order.filter((x) => x !== id)] : order;
 }
 
 /** A failure of the content itself (not the provider): rethrown as-is, no fallback, no breaker impact. */
@@ -103,7 +113,19 @@ export class AiGatewayService {
     return config.COMFYUI_URL ? COMFY_WORKFLOWS[id] ?? null : null;
   }
 
+  /**
+   * AI models → Claude Code: on for this workspace, not production, and the CLI answers here. Real in simulation mode
+   * too (like Kokoro): turning the switch on is asking for real writing and drawings from the person's subscription.
+   */
+  private async claudeCodeAvailability(ws: string): Promise<Availability> {
+    if (!(await this.routes.all(ws)).claudeCode) return { ok: false, status: 'not_configured', reason: 'turned off (AI models → Claude Code)', incident: false };
+    if (config.NODE_ENV === 'production') return { ok: false, status: 'unavailable', reason: 'Claude Code runs only on a developer laptop, never in production', incident: false };
+    const st = await claudeCodeStatus();
+    return st.installed ? { ok: true, status: 'up', reason: null, incident: false } : { ok: false, status: 'unavailable', reason: st.reason ?? 'Claude Code is not installed on this machine', incident: false };
+  }
+
   private async availability(ws: string, def: ProviderDef, key?: KeyState, fault?: SimFault): Promise<Availability> {
+    if (isClaudeCode(def.id)) return this.claudeCodeAvailability(ws);
     fault ??= await this.sim.fault(ws, def.id);
     if (def.tier === 'local') {
       // A ComfyUI server brings its own GPU (it may be another machine), so this one needs none.
@@ -163,9 +185,9 @@ export class AiGatewayService {
     const overrides = await this.overrides.all(ws);
     // FR-MOT-02: a project can prefer a provider (e.g. its Motion HTML writer). It goes first, but every rule below
     // (mode, free tiers, key, quota, breaker, budget) still applies, and the rest of the route stays as the fallback.
-    const routed = scope.prefer && providerDef(scope.prefer)?.capabilities.includes(capability)
+    const routed = claudeCodeFirst(capability, scope.prefer && providerDef(scope.prefer)?.capabilities.includes(capability)
       ? [scope.prefer, ...route.order.filter((id) => id !== scope.prefer)]
-      : route.order;
+      : route.order);
     // docs/29 §5.3: providers that can use more of the request (e.g. a character reference) go first.
     const ranked = rank(routed, (id) => { const d = providerDef(id); const f = d ? fit(d, request) : null; return f?.ok ? f.score : 0; });
     const deferred = deferBusyLocalVoice(ranked, capability, (id) => providerDef(id)?.tier === 'local', localVoiceBacklog(), config.VOICE_BACKLOG_MAX);
@@ -283,6 +305,7 @@ export class AiGatewayService {
       // Live mode must never answer with simulated output; the router moves on to the next provider.
       throw PermanentError(`${def.label} has no live adapter for ${request.kind} requests.`);
     }
+    if (isClaudeCode(def.id)) return this.claudeCodeInvoke(ws, def, request, signal);
     const comfyWorkflow = request.kind === 'image' ? this.comfyFor(def.id) : null;
     if (comfyWorkflow && request.kind === 'image') {
       this.comfy ??= new ComfyClient(config.COMFYUI_URL!);
@@ -357,6 +380,26 @@ export class AiGatewayService {
     }
   }
 
+  /** The signed-in `claude` CLI: JSON answers for text and Motion; an SVG drawing rendered to PNG for pictures. */
+  private async claudeCodeInvoke(ws: string, def: ProviderDef, request: CallRequest, signal: AbortSignal): Promise<{ data: unknown; units: Record<string, number>; simulated: boolean }> {
+    const model = (await this.routes.all(ws)).claudeCode ?? 'sonnet';
+    if (request.kind === 'text') {
+      const r = await askClaudeCode({ system: request.system, user: request.user, model, maxOutTokens: request.maxOutTokens, json: true }, signal);
+      return { data: r.text, units: r.units, simulated: false };
+    }
+    if (request.kind === 'image') {
+      // A reference drawn by Claude Code carries its SVG: the scene copies that exact character. Other pictures are ignored.
+      const reference = request.reference ? svgFromPng(request.reference) : null;
+      const r = await askClaudeCode({ system: DRAW_SYSTEM, user: drawUser({ prompt: request.prompt, width: request.width, height: request.height, palette: request.palette, reference }), model, maxOutTokens: 20_000, json: false }, signal);
+      const raw = extractSvg(r.text);
+      if (!raw) throw BadOutputError('Claude Code did not answer with an SVG drawing.');
+      const svg = prepareSvg(raw, request.width, request.height);
+      const png = await this.render.svgImage(svg, request.width, request.height, signal);
+      return { data: pngWithSvg(png, svg), units: { ...r.units, images: 1 }, simulated: false };
+    }
+    throw PermanentError(`${def.label} cannot answer ${request.kind} requests.`);
+  }
+
   /** Steps that use no AI provider (start, QC checks, gates, publish/analytics stand-ins until their phases). */
   private async internal(req: NodeRequest, signal: AbortSignal): Promise<NodeResult> {
     const t0 = Date.now();
@@ -406,7 +449,7 @@ export class AiGatewayService {
       const route = routes.find((r) => r.capability === cap)!;
       const skipped: string[] = [];
       const prefer = cap === 'motion_html' ? project?.motionWriter : null;
-      const order = prefer ? [prefer, ...route.order.filter((id) => id !== prefer)] : route.order;
+      const order = claudeCodeFirst(cap, prefer ? [prefer, ...route.order.filter((id) => id !== prefer)] : route.order);
       for (const id of order) {
         const catalogDef = providerDef(id);
         const def = catalogDef && catalogDef.capabilities.includes(cap) ? OverridesService.apply(catalogDef, overrides.get(id)) : undefined;

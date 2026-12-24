@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tan
 import { useEffect, useRef } from 'react';
 import { clockTime, cx, HEALTH, HealthDot } from '../../../components/ai';
 import { BUDGETS_KEY, BudgetPanel } from '../../../components/ai-budget';
+import { ClaudeCodeCard } from '../../../components/ai-claude-code';
 import { ProviderList, PROVIDERS_KEY, SimulationLab } from '../../../components/ai-providers';
 import { PresetSwitch, RouteCard } from '../../../components/ai-routing';
 import { Icon, type IconName } from '../../../components/icons';
@@ -65,6 +66,7 @@ export default function AiModelsPage() {
   const simulation = r?.simulation ?? list.some((p) => p.key?.simulated);
 
   const sections: { id: string; label: string; show: boolean }[] = [
+    { id: 'claude-code', label: 'Claude Code', show: true },
     { id: 'routing', label: 'Routing', show: true },
     { id: 'providers', label: 'Providers & keys', show: true },
     { id: 'lab', label: 'Simulation lab', show: isAdmin && !!r?.simulation },
@@ -88,6 +90,7 @@ export default function AiModelsPage() {
                 Every provider is simulated with a dummy key, so runs, fallbacks and budgets behave as they will in production.
                 Costs shown are realistic estimates, not charges. Add real keys below when you are ready to go live.
               </p>
+              {r?.claudeCode.model && <p className="mt-1 font-medium text-fg">Except Claude Code, which is on: writing, Motion scenes and pictures are real.</p>}
             </div>
           </div>
         )}
@@ -110,6 +113,11 @@ export default function AiModelsPage() {
       </nav>
 
       <HealthSummary providers={providers} />
+
+      {/* ───────── Claude Code ───────── */}
+      <Section id="claude-code" icon="code" title="Claude Code" body="Use the Claude subscription you already have, through the Claude Code app on this computer. Switch it off at any time; nothing else changes.">
+        {routes.isLoading ? <Spinner /> : r && <ClaudeCodeCard routes={r} isAdmin={isAdmin} routesKey={ROUTES_KEY} />}
+      </Section>
 
       {/* ───────── Routing ───────── */}
       <Section id="routing" icon="route" title="Routing" body="Pick a preset, then fine-tune any job. The router uses the first provider in a job's list that is allowed by its mode, healthy, has quota left and fits the budget.">

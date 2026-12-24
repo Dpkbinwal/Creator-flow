@@ -146,7 +146,7 @@ export function RunActivityChart({ runs, days = 14 }: { runs: RunSummary[]; days
           {cols.map((c, i) => <span key={i} className="flex-1 text-center">{i === 0 || i === cols.length - 1 || i % 3 === 0 ? c.d.getDate() : ''}</span>)}
         </div>
         {hover !== null && (
-          <div className="pointer-events-none absolute -top-2 z-10 w-44 -translate-x-1/2 -translate-y-full rounded-ctl border border-line-2 bg-surface p-2.5 text-xs shadow-lg"
+          <div className="pointer-events-none absolute -top-2 z-10 w-44 -translate-x-1/2 -translate-y-full rounded-ctl border border-line-2 bg-surface-solid p-2.5 text-xs shadow-lg"
             style={{ left: `calc(${((hover + 0.5) / days) * 100}% - ${((hover + 0.5) / days) * 24}px)` }}>
             <p className="font-medium text-fg">{fmtDay(cols[hover].d)}</p>
             {cols[hover].total === 0 ? <p className="mt-1 text-fg-3">No runs started</p> : SERIES.map((s, k) => cols[hover].counts[k] > 0 && (

@@ -56,6 +56,7 @@ export default function StoriesPage() {
                     <Badge tone="info">{genreLabel(s.genre)}</Badge>
                     <Badge>{STYLE_INFO[s.style]?.label ?? s.style}</Badge>
                     <Badge>{s.language.toUpperCase()}</Badge>
+                    {s.joined && <Badge tone="ok">Full story joined</Badge>}
                   </div>
                   <div className="mt-auto pt-4">
                     <div className="mb-1 flex justify-between text-xs text-fg-3">

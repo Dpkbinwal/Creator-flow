@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, CLAIM_VERDICTS, PermanentError, STORY_STYLE_PROMPTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, voicesFor, voiceTurns, type NodeId, type ScriptLanguage } from '@cf/shared';
+import { BadOutputError, CLAIM_VERDICTS, PermanentError, STORY_KIND_MODE, STORY_STYLE_PROMPTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, voicesFor, voiceTurns, type NodeId, type ScriptLanguage, type StoryKind } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
@@ -339,8 +339,9 @@ export class ContentProcessor {
     if (story) {
       value.style = story.prompt.style;
       if (story.character) value.character = { description: story.character.slice(0, 600) };
-      // A line written as an explanatory moment becomes a Motion scene; the rest keep the project's mode.
-      value.scenes = value.scenes.map((sc, k) => ({ ...sc, videoModeOverride: sc.videoModeOverride ?? (story.kinds[k] === 'motion' ? 'motion' as const : null) }));
+      // docs/37 phase D: each line's kind decides its scene's mode, whatever the project's: still = picture + camera
+      // move (Cheap), motion = Motion scene, hero = an AI video clip (Premium).
+      value.scenes = value.scenes.map((sc, k) => ({ ...sc, videoModeOverride: STORY_KIND_MODE[story.kinds[k] as StoryKind] ?? sc.videoModeOverride ?? null }));
     } else if (look) {
       value.style = storyboardStyle(look.pack);
       const brief = look.pack.characterBrief?.trim();
@@ -424,33 +425,58 @@ export class ContentProcessor {
     const usable = new Set(voicesFor(language).map((v) => v.id));
     const turns = voiceTurns(scenes.map((s) => s.text), scenes.map((s) => (s.voice && usable.has(s.voice) ? s.voice : voice)));
     const spoken: { wav: Buffer; durationMs: number; providerId: string; simulated: boolean; calls: UsageCall[] } = { wav: Buffer.alloc(0), durationMs: 0, providerId: '', simulated: false, calls: [] };
+    // Each turn's own audio and where it starts in the joined track (multi-voice only), for per-turn word timings.
+    let turnAudio: { wav: Buffer; text: string; durationMs: number; startMs: number }[] = [];
     if (turns.length === 1) {
       const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: 'Voice generation' }, 'speech', { kind: 'speech', text, voice: turns[0]!.voice, speed, language }, signal);
       Object.assign(spoken, { wav: tts.data.wav, durationMs: tts.data.durationMs, providerId: tts.providerId, simulated: tts.simulated, calls: [strip(tts)] });
     } else {
-      const parts: Buffer[] = [];
-      for (const [k, t] of turns.entries()) {
-        const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: `Voice generation (${k + 1}/${turns.length})` }, 'speech', { kind: 'speech', text: t.text, voice: t.voice, speed, language }, signal);
-        parts.push(tts.data.wav);
-        spoken.calls.push(strip(tts));
-        spoken.providerId ||= tts.providerId;
-        spoken.simulated ||= tts.simulated;
-      }
-      const joined = joinWavs(parts, TURN_GAP_MS);
+      // Up to TURN_CONCURRENCY turns at a time (each is its own speech call); joined in script order.
+      const done: { wav: Buffer; durationMs: number; providerId: string; simulated: boolean; call: UsageCall }[] = new Array(turns.length);
+      let next = 0;
+      const lane = async () => {
+        for (let k = next++; k < turns.length; k = next++) {
+          const t = turns[k]!;
+          const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: `Voice generation (${k + 1}/${turns.length})` }, 'speech', { kind: 'speech', text: t.text, voice: t.voice, speed, language }, signal);
+          done[k] = { wav: tts.data.wav, durationMs: tts.data.durationMs, providerId: tts.providerId, simulated: tts.simulated, call: strip(tts) };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(TURN_CONCURRENCY, turns.length) }, lane));
+      spoken.calls = done.map((d) => d.call);
+      spoken.providerId = done[0]!.providerId;
+      spoken.simulated = done.some((d) => d.simulated);
+      const joined = joinWavs(done.map((d) => d.wav), TURN_GAP_MS);
       spoken.wav = joined.wav;
       spoken.durationMs = joined.durationMs;
+      turnAudio = done.map((d, k) => ({ wav: d.wav, text: turns[k]!.text, durationMs: d.durationMs, startMs: joined.startsMs[k]! }));
     }
     const tts = { data: spoken, providerId: spoken.providerId, simulated: spoken.simulated };
     const audio = await this.media.put({
       workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'audio', body: tts.data.wav, mime: 'audio/wav',
       durationMs: tts.data.durationMs, providerId: tts.providerId, licence: 'Apache 2.0 (Kokoro-82M)', idempotencyKey: `${ctx.sourceKey}:audio`,
     });
-    const align = await this.gateway.call<{ words: { w: string; s: number; e: number }[] }>({ ...ctx.scope, label: 'Voice word timings' }, 'transcribe', { kind: 'transcribe', wav: tts.data.wav, text, language, durationMs: tts.data.durationMs }, signal);
+    // Word timings. A multi-voice track is aligned turn by turn (each turn is short, so the aligner never has to merge
+    // long windows, where its timings drifted by seconds on an 85 s chapter) and shifted to where the turn starts.
+    type Word = { w: string; s: number; e: number };
+    const aligned: { words: Word[]; providerId: string; calls: UsageCall[] } = { words: [], providerId: '', calls: [] };
+    if (turnAudio.length > 1) {
+      for (const [k, t] of turnAudio.entries()) {
+        const a = await this.gateway.call<{ words: Word[] }>({ ...ctx.scope, label: `Voice word timings (${k + 1}/${turnAudio.length})` }, 'transcribe', { kind: 'transcribe', wav: t.wav, text: t.text, language, durationMs: t.durationMs }, signal);
+        const at = t.startMs / 1000;
+        aligned.words.push(...a.data.words.map((w) => ({ w: w.w, s: round2(w.s + at), e: round2(w.e + at) })));
+        aligned.calls.push(strip(a));
+        aligned.providerId ||= a.providerId;
+      }
+    } else {
+      const a = await this.gateway.call<{ words: Word[] }>({ ...ctx.scope, label: 'Voice word timings' }, 'transcribe', { kind: 'transcribe', wav: tts.data.wav, text, language, durationMs: tts.data.durationMs }, signal);
+      Object.assign(aligned, { words: a.data.words, providerId: a.providerId, calls: [strip(a)] });
+    }
+    const align = { data: { words: aligned.words }, providerId: aligned.providerId };
     const timings = await this.media.put({
       workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'timings', body: Buffer.from(JSON.stringify({ words: align.data.words })), mime: 'application/json',
       providerId: align.providerId, idempotencyKey: `${ctx.sourceKey}:timings`,
     });
-    const calls = [...spoken.calls, strip(align)];
+    const calls = [...spoken.calls, ...aligned.calls];
     const id = randomUUID();
     const voices = [...new Set(turns.map((t) => t.voice))];
     return this.result(
@@ -470,8 +496,12 @@ export class ContentProcessor {
   }
 }
 
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
 /** docs/37 phase B: the pause between two speakers' turns in a multi-voice track. */
 const TURN_GAP_MS = 250;
+/** docs/37 phase B: speech calls of one multi-voice track made at the same time (the local engine queues the rest). */
+const TURN_CONCURRENCY = 3;
 
 /** A call's billing fields only (drops the payload, which may be a large audio buffer). */
 function strip(c: UsageCall & { data?: unknown; capability?: unknown }): UsageCall {

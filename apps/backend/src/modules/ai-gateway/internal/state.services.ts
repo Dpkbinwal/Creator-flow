@@ -1,7 +1,7 @@
 // Small stateful pieces of the gateway: keys (Postgres, encrypted), routes (Postgres), circuit breakers and
 // simulation faults (Redis, rebuildable), daily quotas (Postgres, survives a Redis wipe).
 import { Injectable } from '@nestjs/common';
-import { CAPABILITIES, maskKey, PRESET_ROUTES, providerDef, type AiRouteView, type Capability, type Mode, type Preset, type Price, type ProviderDef, type SimFault } from '@cf/shared';
+import { CAPABILITIES, maskKey, PRESET_ROUTES, providerDef, withClaudeCode, type AiRouteView, type Capability, type ClaudeCodeModel, type Mode, type Preset, type Price, type ProviderDef, type SimFault } from '@cf/shared';
 import { aiSimulation, config } from '../../../platform/config';
 import { decryptSecret, encryptSecret } from '../../../platform/crypto';
 import { PrismaService, RedisService } from '../../../platform/platform.module';
@@ -79,7 +79,7 @@ export class RoutesService {
   constructor(private readonly prisma: PrismaService, private readonly cache: SettingsCache) {}
 
   /** Effective route per capability: the custom row if any, else the workspace preset's default. Cached (SettingsCache). */
-  all(workspaceId: string): Promise<{ preset: Preset; routes: AiRouteView[] }> {
+  all(workspaceId: string): Promise<{ preset: Preset; routes: AiRouteView[]; claudeCode: ClaudeCodeModel | null }> {
     return this.cache.get(workspaceId, 'routes', () => this.load(workspaceId));
   }
 
@@ -88,18 +88,20 @@ export class RoutesService {
     return this.cache.invalidate(workspaceId);
   }
 
-  private async load(workspaceId: string): Promise<{ preset: Preset; routes: AiRouteView[] }> {
-    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { defaultRunMode: true } });
+  private async load(workspaceId: string): Promise<{ preset: Preset; routes: AiRouteView[]; claudeCode: ClaudeCodeModel | null }> {
+    const ws = await this.prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { defaultRunMode: true, claudeCode: true } });
     const preset = ws.defaultRunMode as Preset;
+    // AI models → Claude Code: when on, its provider goes first for writing, Motion and pictures; the switch owns it.
+    const claudeCode = (ws.claudeCode as ClaudeCodeModel | null) ?? null;
     const custom = new Map((await this.prisma.aiRoute.findMany({ where: { workspaceId } })).map((r) => [r.capability, r]));
     const routes = CAPABILITIES.map((capability) => {
       const c = custom.get(capability);
       const d = PRESET_ROUTES[preset][capability];
       return c
-        ? { capability, mode: c.mode as Mode, order: c.providerIds.filter((id) => providerDef(id)?.capabilities.includes(capability)), customized: true }
-        : { capability, mode: d.mode, order: [...d.order], customized: false };
+        ? { capability, mode: c.mode as Mode, order: withClaudeCode(capability, c.providerIds.filter((id) => providerDef(id)?.capabilities.includes(capability)), !!claudeCode), customized: true }
+        : { capability, mode: d.mode, order: withClaudeCode(capability, d.order, !!claudeCode), customized: false };
     });
-    return { preset, routes };
+    return { preset, routes, claudeCode };
   }
 
   async route(workspaceId: string, capability: Capability) {

@@ -90,6 +90,7 @@ export const MUSIC_TRACKS = [
   { id: 'upbeat', label: 'Upbeat pop', hint: '120 bpm, plucks and a light kick' },
   { id: 'cinematic', label: 'Cinematic', hint: 'Slow minor swells, low drone' },
   { id: 'lofi', label: 'Lo-fi chill', hint: '80 bpm, warm sevenths, soft drums' },
+  { id: 'suspense', label: 'Suspense', hint: 'Low minor drone, slow heartbeat pulse' },
   { id: 'none', label: 'No music', hint: 'Voice only' },
 ] as const;
 export type MusicTrack = (typeof MUSIC_TRACKS)[number]['id'];
@@ -115,6 +116,7 @@ export function musicTrackFor(style: string | null | undefined): MusicTrack {
   if (!s.trim()) return 'calm';
   if (/\b(none|no music|silent|voice only)\b/.test(s)) return 'none';
   if (/lo-?fi|chill|jazz|study|hip.?hop/.test(s)) return 'lofi';
+  if (/suspense|thriller|tense|horror|creepy|eerie/.test(s)) return 'suspense';
   if (/cinematic|epic|dramatic|orchestral|trailer|dark|moody/.test(s)) return 'cinematic';
   if (/upbeat|energetic|pop|happy|dance|fun|bright|edm|fast/.test(s)) return 'upbeat';
   return 'calm';

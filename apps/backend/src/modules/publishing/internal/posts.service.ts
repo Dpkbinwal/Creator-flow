@@ -98,6 +98,15 @@ export class PostsService {
     const s = await this.prisma.script.findFirst({ where: { videoId }, orderBy: [{ createdAt: 'desc' }] });
     const video = await this.prisma.video.findUniqueOrThrow({ where: { id: videoId }, include: { project: true } });
     const p = { title: settingsOf(video.project, video).title };
+    // docs/37 phase C: a story's full cut has no script; its caption is the description with the chapter timestamps.
+    if (video.storyChapterNo === 0) {
+      const story = await this.prisma.story.findUnique({ where: { projectId: video.projectId }, select: { title: true, fullCut: true } });
+      const cut = story?.fullCut as { description?: string } | null;
+      if (story && cut?.description) {
+        const words = story.title.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).slice(0, 3);
+        return { title: story.title.slice(0, 100), caption: cut.description.slice(0, 4500), hashtags: words.map((w) => `#${w.toLowerCase()}`) };
+      }
+    }
     const words = (s?.title ?? p.title).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).slice(0, 3);
     return {
       title: (s?.title ?? p.title).slice(0, 100),
