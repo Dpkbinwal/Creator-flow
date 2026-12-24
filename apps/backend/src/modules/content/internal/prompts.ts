@@ -326,17 +326,27 @@ export interface StoryboardInput {
   title: string; niche: string | null; tone: string | null; scenes: { sceneNo: number; text: string; caption: string; estMs: number }[]; totalMs: number; seed: string; guidance: string | null;
   /** docs/27 phase D: the project's approved look (lines for the writer) and its one-line style. */
   look?: { lines: string[]; style: string } | null;
+  /** docs/29 V9: the native format; anything but 9x16 is said in the prompt (the system text speaks of vertical video). */
+  aspect?: '9x16' | '16x9' | '1x1';
+  /** docs/37 Story Mode: the story bible (one fixed look per character and place) and, per scene, who and where. */
+  story?: { style: string; bible: string[]; scenes: { sceneNo: number; subject: string; shot: string }[] } | null;
 }
 
 const STYLES = ['Warm cinematic realism, soft morning light', 'Clean minimal studio look, pastel palette', 'Documentary handheld feel, natural colour', 'Bold graphic style, high contrast'];
 const SUBJECTS = ['a person at a sunlit kitchen table', 'hands writing in a notebook', 'a city street at golden hour', 'a phone screen with a simple checklist', 'a cosy desk with a laptop and coffee', 'a calendar with ticks on each day', 'a smiling person walking outdoors', 'close-up of a clock at 7 AM'];
 
-export function sceneFromScript(r: () => number, s: StoryboardInput['scenes'][number], style: string, guidance: string | null): Omit<z.infer<typeof StoryScene>, 'durationMs'> {
-  const subject = pick(r, SUBJECTS);
-  const hasCharacter = /person|smiling|hands/.test(subject);
+const FORMAT_WORDS = { '9x16': 'Vertical 9:16', '16x9': 'Horizontal 16:9', '1x1': 'Square 1:1' } as const;
+
+export function sceneFromScript(
+  r: () => number, s: StoryboardInput['scenes'][number], style: string, guidance: string | null,
+  opts: { aspect?: StoryboardInput['aspect']; story?: { subject: string; shot: string } | null } = {},
+): Omit<z.infer<typeof StoryScene>, 'durationMs'> {
+  const subject = opts.story?.subject ?? pick(r, SUBJECTS);
+  const hasCharacter = opts.story ? /\bcharacter:/i.test(subject) : /person|smiling|hands/.test(subject);
+  const shot = opts.story ? `${opts.story.shot} shot. ` : '';
   return {
     sceneNo: s.sceneNo,
-    prompt: clip(`${style}. ${subject[0].toUpperCase()}${subject.slice(1)}, illustrating: "${s.caption}".${guidance ? ` ${guidance}.` : ''} Vertical 9:16, no text in frame.`, 800),
+    prompt: clip(`${style}. ${shot}${subject[0].toUpperCase()}${subject.slice(1)}, illustrating: "${s.caption}".${guidance ? ` ${guidance}.` : ''} ${FORMAT_WORDS[opts.aspect ?? '9x16']}, no text in frame.`, 800),
     camera: pick(r, CAMERAS), movement: pick(r, MOVEMENTS), transition: s.sceneNo === 1 ? 'cut' : pick(r, TRANSITIONS),
     hasCharacter, videoModeOverride: null,
   };
@@ -356,7 +366,13 @@ export const storyboardPrompt: Prompt<StoryboardInput, z.infer<typeof Storyboard
   system: `You are a storyboard artist for vertical short videos. One scene card per script scene, visual and specific.\n${RULES}`,
   render: (i) => [
     `Title: ${i.title}`, i.niche ? `Niche: ${i.niche}` : '', `Brand tone: ${i.tone ?? 'not set'}`, i.guidance ? `Guidance: ${i.guidance}` : '',
+    i.aspect && i.aspect !== '9x16' ? `Format: ${FORMAT_WORDS[i.aspect]} (not vertical): frame every scene for it.` : '',
     ...(i.look?.lines ?? []),
+    ...(i.story ? [
+      `Story chapter. Style for every scene: ${i.story.style}.`,
+      'Story bible (repeat these exact looks whenever a character or place appears):', ...i.story.bible,
+      'Who and where, per scene:', ...i.story.scenes.map((x) => `${x.sceneNo}. ${x.shot} shot; ${x.subject}`),
+    ] : []),
     'Script scenes:', ...i.scenes.map((s) => `${s.sceneNo}. (${(s.estMs / 1000).toFixed(1)} s) ${s.text} [caption: ${s.caption}]`),
     `Return {style, character:{description}|null, scenes:[{sceneNo, durationMs, prompt, camera (${CAMERAS.join('|')}), movement (${MOVEMENTS.join('|')}), transition (${TRANSITIONS.join('|')}), hasCharacter, videoModeOverride:null}]}.`,
     `Durations must add up to ${i.totalMs} ms.`,
@@ -364,9 +380,9 @@ export const storyboardPrompt: Prompt<StoryboardInput, z.infer<typeof Storyboard
   simulate: (i) => {
     const r = rng(`story|${i.seed}|${i.title}|${i.guidance ?? ''}`);
     const picked = pick(r, STYLES);
-    const style = i.look?.style ?? picked;
+    const style = i.story?.style ?? i.look?.style ?? picked;
     const durations = fitDurations(i.scenes.map((s) => s.estMs), i.totalMs);
-    const scenes = i.scenes.map((s, k) => ({ ...sceneFromScript(r, s, style, i.guidance), durationMs: durations[k] }));
+    const scenes = i.scenes.map((s, k) => ({ ...sceneFromScript(r, s, style, i.guidance, { aspect: i.aspect, story: i.story?.scenes.find((x) => x.sceneNo === s.sceneNo) ?? null }), durationMs: durations[k] }));
     return {
       style,
       character: scenes.some((s) => s.hasCharacter) ? { description: `The same presenter throughout: early 30s, warm smile, casual navy sweater, natural make-up${i.niche ? `, at home with ${i.niche.toLowerCase()}` : ''}.`.slice(0, 600) } : null,

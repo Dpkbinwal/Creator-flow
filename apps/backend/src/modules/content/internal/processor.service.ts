@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, CLAIM_VERDICTS, PermanentError, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
+import { BadOutputError, CLAIM_VERDICTS, PermanentError, STORY_STYLE_PROMPTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
@@ -32,7 +32,7 @@ interface Ctx {
   loaded: Map<string, Promise<unknown>>;
   used: Set<ContextProvider>;
   /** The run's video with its effective settings (video override, else project default) — docs/23. */
-  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string; opportunityId: string | null };
+  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string; opportunityId: string | null; aspectRatio: string; storyChapterNo: number | null };
   client: { name: string; lockedNiche: { title: string; audience: string } | null }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
 }
 
@@ -94,7 +94,7 @@ export class ContentProcessor {
       project: {
         id: project.id, videoId: video.id, workspaceId: project.workspaceId, title: settings.title, language: settings.language, topic: settings.topic,
         targetSeconds: settings.targetSeconds, voice: settings.voice, voiceSpeed: settings.voiceSpeed, clientId: project.clientId, brief: project.brief, videoMode: settings.videoMode,
-        opportunityId: project.opportunityId ?? null,
+        opportunityId: project.opportunityId ?? null, aspectRatio: project.aspectRatio, storyChapterNo: video.storyChapterNo ?? null,
       },
       client,
       brand: { tone: kit?.tone ?? null, bannedWords: kit?.bannedWords ?? [], defaultVoice: kit?.defaultVoice ?? null },
@@ -328,11 +328,20 @@ export class ContentProcessor {
     const totalMs = script.estDurationMs;
     // docs/27 phase D: the project's approved look steers the storyboard (visual language, original character, mix).
     const look = await this.provide(ctx, 'storyboard-artist', 'style_look', '', () => this.looks.active(ctx.project.id));
+    // docs/37: a story chapter is drawn from the story bible (fixed looks), with who and where per line.
+    const story = await this.storyChapter(ctx);
+    const aspect = (['9x16', '16x9', '1x1'] as const).find((x) => x === ctx.project.aspectRatio) ?? '9x16';
     const { value, calls } = await this.structured(ctx, storyboardPrompt, {
       title: script.title, niche: null, tone: ctx.brand.tone, scenes, totalMs, seed: ctx.sourceKey, guidance: ctx.guidance,
       look: look ? { lines: storyboardLookLines(look.pack), style: storyboardStyle(look.pack) } : null,
+      aspect, story: story?.prompt ?? null,
     }, signal);
-    if (look) {
+    if (story) {
+      value.style = story.prompt.style;
+      if (story.character) value.character = { description: story.character.slice(0, 600) };
+      // A line written as an explanatory moment becomes a Motion scene; the rest keep the project's mode.
+      value.scenes = value.scenes.map((sc, k) => ({ ...sc, videoModeOverride: sc.videoModeOverride ?? (story.kinds[k] === 'motion' ? 'motion' as const : null) }));
+    } else if (look) {
       value.style = storyboardStyle(look.pack);
       const brief = look.pack.characterBrief?.trim();
       if (brief) value.character = { description: brief.slice(0, 600) };
@@ -368,6 +377,38 @@ export class ContentProcessor {
       },
     );
   }
+
+  /**
+   * docs/37: when the run's video is a chapter of a story, the bible and the chapter's lines as storyboard input.
+   * The script's scenes are the chapter's lines (same order), so scene k is line k.
+   */
+  private storyChapter = (ctx: Ctx) => this.provide(ctx, 'storyboard-artist', 'prior_outputs', 'story', async () => {
+    if (ctx.project.storyChapterNo === null) return null;
+    const s = await this.prisma.story.findUnique({ where: { projectId: ctx.project.id } });
+    if (!s) return null;
+    type Line = { speaker: string; place: string | null; cast: string[]; time: string; shot: string; kind: string };
+    const bible = s.bible as { characters: { id: string; name: string; role: string; look: string }[]; places: { id: string; name: string; look: string }[] };
+    const ch = (s.chapters as { chapterNo: number; lines: Line[] }[]).find((c) => c.chapterNo === ctx.project.storyChapterNo);
+    if (!ch) return null;
+    const who = (id: string) => bible.characters.find((c) => c.id === id);
+    const where = (id: string | null) => (id ? bible.places.find((p) => p.id === id) : undefined);
+    const style = STORY_STYLE_PROMPTS[s.style as keyof typeof STORY_STYLE_PROMPTS] ?? s.style;
+    const scenes = ch.lines.map((l, k) => {
+      const cast = l.cast.map(who).filter((c): c is NonNullable<typeof c> => !!c);
+      const place = where(l.place);
+      const subject = [
+        cast.length ? `character: ${cast.map((c) => `${c.name} (${c.look})`).join(' and ')}` : '',
+        place ? `${cast.length ? 'in' : 'scene:'} ${place.name} (${place.look})` : '',
+        `at ${l.time}`,
+      ].filter(Boolean).join(', ');
+      return { sceneNo: k + 1, subject, shot: l.shot };
+    });
+    return {
+      prompt: { style, bible: [...bible.characters.map((c) => `${c.name} — ${c.role}: ${c.look}`), ...bible.places.map((p) => `${p.name}: ${p.look}`)], scenes },
+      character: bible.characters[0] ? `${bible.characters[0].name}: ${bible.characters[0].look}` : null,
+      kinds: ch.lines.map((l) => l.kind),
+    };
+  });
 
   private async voice(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const script = await this.latestScript(ctx, null);

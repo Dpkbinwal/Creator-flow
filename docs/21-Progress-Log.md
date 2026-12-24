@@ -55,6 +55,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | F3 | Real payments (Razorpay) | ✅ (needs Razorpay keys) | 2026-11-27 | 2026-11-27 | **Done:** Razorpay Payment Links provider (card, UPI, netbanking), signed browser return + webhook applied once, amount check, renewals as invoices paid by link, "Pay now" wording on Billing and in reminder emails. **5/5** against a local fake of the Payment Links API; billing + phase13 + launch + phase11 **32/32**; browser billing **10/10** |
 | F2 | Real Claude adapter | ✅ (needs a funded key) | 2026-11-27 | 2026-11-27 | **Done:** official `@anthropic-ai/sdk` 1.8.0 adapter for Claude Haiku/Sonnet/Opus 5.5; the gateway text path now reaches live adapters (content steps + Motion HTML); streaming, adaptive thinking, cacheable system prompt, cache-aware billing, error mapping. **8/8** against a local fake of the Messages API (incl. end to end with `AI_SIMULATE=false`); phase3 + phase4 **37/37**. Goes live with a key that has credits |
 | GA | Go-live | 🟡 ready to sign | 2026-11-27 | | **Software done; sign-offs pending:** Admin › Launch measures and records the go-live checklist (25 items) and the Business Owner's decision (refused while anything required blocks); UAT feedback per video; AI-content labels on posts (NFR-CMP-04); draft privacy/terms/data deletion pages + Meta deletion callback; production stack (Docker images, Cloudflare Tunnel, Redis password) and a start-up guard. GA API 8/8, GA browser 8/8. **M6 waits for** platform approvals, real keys, pilots/UAT and the sign-offs |
+| SM-A | Story Mode phase A ([37](37-Story-Mode-Plan.md)) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Story writer + bible + chapters-as-videos (16:9), versioned chapter scripts, run one/all chapters, web pages. story.spec 8/8; phase2/phase4/g3-formats/stage4/stage7/multi-video-p1 green. Phases B (multi-voice), C (join), D (consistency) next |
 
 ---
 
@@ -169,6 +170,14 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-24 — Story Mode phase A (docs/37) ✅ built, not merged
+- **Where:** worktree `creatorflow-story`, branch `feature/story-mode` from dev `cec6ab6`. Own databases `creatorflow_story` / `creatorflow_story_test`, ports web 3200 / API 4200, queue prefix `cfstory`. Migration range **0090–0099** reserved for Story Mode.
+- **Design:** a story is a 16:9 project and each chapter (~90 s, ≤ 20 lines) is one of its videos, so every per-video limit (QC 180 s, 20 scenes, voice watchdog, ffmpeg arg length) still holds and runs, retries and approvals are reused.
+- **Backend:** migration `0090_story_mode` (`stories`, `videos.story_chapter_no`); `@cf/shared` `story.ts` (bible, lines, chapters, create/update bodies, `storyProblems`); new `story` module (writer prompt `story-writer@1` with a deterministic simulator, one repair, billed outside runs on the interactive lane; create/list/get/PATCH with If-Match; run one chapter or all). Chapter lines are written as the video's script, so chapter runs start at the storyboard. The storyboard step reads the bible (style, character look, per-scene cast/place/time/shot; `motion` lines become Motion scenes) and every non-9:16 project now states its format in the prompt (scene prompts no longer say "Vertical 9:16" for 16:9).
+- **Web:** nav item Story Mode; `/stories` (cards with chapter progress), `/stories/new` (idea with examples, genre, language, style picker, 3–12 min slider showing the chapter count, narrator voice, live writing steps), `/stories/[id]` (stats, story arc strip by chapter length and state, chapter cards with produce / open video / stale badge, line editor for speaker, picture type, text, caption, place, time, shot, cast; editable bible with voices; unsaved bar with If-Match save).
+- **Checks:** shared + backend + web `tsc` clean; `story.spec.ts` **8/8**; phase2, phase4, g3-formats, multi-video-p1, stage4-dispatch, stage4-skills, stage7-contracts green. `g6-schema-lint` fails on `support_ticket_messages` (table from 0075 on dev, not this branch). Browser: `node e2e/story.mjs` against 3200/4200 wrote a story from the form, edited and saved a line, produced chapter 1; no page errors, no horizontal overflow at 390 px.
+- **Not done:** multi-voice (B), joining chapters (C), character reference images / hero clips / music (D); not committed (owner's OK pending).
 
 ### 2026-12-24 — Flow gaps batch 4 (docs/35) ✅
 - Batch 4 (G12, G14, G17, G18, G25, G31–G36) fixed. docs/35 now reads "Batches 1–4 done".

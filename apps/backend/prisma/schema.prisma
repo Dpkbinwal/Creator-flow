@@ -348,6 +348,7 @@ model Video {
   lateDecidedAt DateTime?   @map("late_decided_at") @db.Timestamptz(3)
   budgetCap     Decimal?    @map("budget_cap") @db.Decimal(12, 6)
   costActual    Decimal     @default(0) @map("cost_actual") @db.Decimal(12, 6)
+  storyChapterNo Int?       @map("story_chapter_no") // docs/37: the chapter of the project's story this video is
   createdBy     String?     @map("created_by") @db.Uuid
   version       Int         @default(1)
   createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -2297,4 +2298,33 @@ model WorkspaceExport {
 
   @@index([workspaceId, requestedAt])
   @@map("workspace_exports")
+}
+
+/// docs/37 Story Mode (migration 0090): a long 16:9 story. The project holds its chapters as videos
+/// (videos.story_chapter_no); this row holds the story bible and the chapter outline. FKs live in SQL.
+model Story {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  workspaceId   String   @map("workspace_id") @db.Uuid
+  clientId      String   @map("client_id") @db.Uuid
+  projectId     String   @unique @map("project_id") @db.Uuid
+  title         String
+  logline       String
+  idea          String
+  genre         String
+  style         String
+  language      String   @default("en")
+  minutes       Int
+  narratorVoice String   @map("narrator_voice")
+  bible         Json
+  chapters      Json
+  simulated     Boolean  @default(false)
+  providerId    String?  @map("provider_id")
+  promptVersion String?  @map("prompt_version")
+  version       Int      @default(1)
+  createdBy     String?  @map("created_by") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([workspaceId, updatedAt], map: "stories_workspace_idx")
+  @@map("stories")
 }
