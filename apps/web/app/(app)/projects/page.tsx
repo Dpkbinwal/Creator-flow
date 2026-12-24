@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useMemo, useState } from 'react';
 import { Dialog } from '../../../components/dialog';
 import { Icon } from '../../../components/icons';
+import { KindMark } from '../../../components/home-mode';
 import { Avatar, cx, EmptyHero, fmtAgo, NoMatches, SearchBox, SearchPicker, Segmented, StatTile, useView, ViewToggle } from '../../../components/list-kit';
 import { PlatformMark } from '../../../components/publishing';
 import { RunStatusBadge } from '../../../components/run';
@@ -159,7 +160,7 @@ function ProjectsInner() {
                         <td className="px-3 py-3">
                           <Link href={`/projects/${p.id}`} onClick={(e) => e.stopPropagation()} className="flex items-center gap-3">
                             <Avatar name={p.client?.name ?? p.title} size="sm" />
-                            <span className="min-w-0"><span className="block max-w-[320px] truncate font-medium">{p.title}</span><span className="block truncate text-xs text-fg-3">{p.client?.name}</span></span>
+                            <span className="min-w-0"><span className="flex max-w-[320px] items-center gap-1.5"><KindMark kind={p.kind ?? 'shorts'} /><span className="truncate font-medium">{p.title}</span></span><span className="block truncate text-xs text-fg-3">{p.client?.name}</span></span>
                           </Link>
                         </td>
                         <td className="px-3 py-3">{r ? <RunStatusBadge status={r.status} gateReason={r.gateReason} /> : <span className="text-sm text-fg-3">No runs</span>}</td>
@@ -219,7 +220,7 @@ function ProjectCard({ p, run }: { p: Project; run?: RunSummary }) {
       <div className="flex items-start gap-3 p-5 pb-3">
         <Avatar name={p.client?.name ?? p.title} />
         <div className="min-w-0 flex-1">
-          <Link href={`/projects/${p.id}`} className="block truncate font-semibold tracking-tight after:absolute after:inset-0" title={p.title}>{p.title}</Link>
+          <span className="flex items-center gap-1.5"><KindMark kind={p.kind ?? 'shorts'} /><Link href={`/projects/${p.id}`} className="block min-w-0 truncate font-semibold tracking-tight after:absolute after:inset-0" title={p.title}>{p.title}</Link></span>
           <p className="truncate text-sm text-fg-3">{p.client?.name}</p>
         </div>
         <Badge tone={STATUS_TONE[p.status]}><span className="capitalize">{p.status}</span></Badge>

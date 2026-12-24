@@ -203,6 +203,14 @@ export const ListQuery = z.object({
   clientId: z.string().uuid().optional(),
 });
 
+/** Migration 0094: what a project makes. The home dashboard's mode switch (All · Shorts · Story · Audio) filters by it. */
+export const PROJECT_KINDS = ['shorts', 'story', 'audio'] as const;
+export type ProjectKind = (typeof PROJECT_KINDS)[number];
+/** Kinds a person can make today; the rest are planned (Audio mode: docs/38). */
+export const LIVE_PROJECT_KINDS: readonly ProjectKind[] = ['shorts', 'story'];
+export const ProjectListQuery = ListQuery.extend({ kind: z.enum(PROJECT_KINDS).optional() });
+export const DashboardQuery = z.object({ mode: z.enum(PROJECT_KINDS).optional() });
+
 export type LoginInput = z.infer<typeof LoginBody>;
 export type CreateClientInput = z.input<typeof CreateClientBody>;
 export type CreateProjectInput = z.input<typeof CreateProjectBody>;

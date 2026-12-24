@@ -286,6 +286,7 @@ model Project {
   extraFormats      String[]      @default([]) @map("extra_formats") // FR-REN-04: also render reframed copies in these formats
   aspectRatio       String        @default("9x16") @map("aspect_ratio") // docs/29 V9: the native format (9x16 | 16x9 | 1x1)
   motionTemplateKey String?       @map("motion_template_key") // docs/29 V10: workspace Motion template (latest version)
+  kind              String        @default("shorts") // migration 0094: shorts | story | audio (the home dashboard mode switch)
   version           Int           @default(1)
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -302,6 +303,7 @@ model Project {
 
   @@index([workspaceId])
   @@index([clientId, status])
+  @@index([workspaceId, kind], map: "projects_workspace_kind_idx")
   @@map("projects")
 }
 

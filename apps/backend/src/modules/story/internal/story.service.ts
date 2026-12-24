@@ -177,7 +177,7 @@ export class StoryService implements OnModuleInit {
       const project = await tx.project.create({
         data: {
           workspaceId: a.workspaceId, clientId: client.id, title: d.title, videoMode: ws.defaultVideoMode, platforms: ['youtube'], language: body.language,
-          topic: d.logline, brief: body.idea, aspectRatio: '16x9', voice: narratorVoice, targetSeconds: 90,
+          topic: d.logline, brief: body.idea, aspectRatio: '16x9', voice: narratorVoice, targetSeconds: 90, kind: 'story',
         },
       });
       for (const [k, ch] of d.chapters.entries()) {

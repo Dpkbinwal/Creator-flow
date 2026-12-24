@@ -58,6 +58,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | SM-A | Story Mode phase A ([37](37-Story-Mode-Plan.md)) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Story writer + bible + chapters-as-videos (16:9), versioned chapter scripts, run one/all chapters, web pages. story.spec 8/8; phase2/phase4/g3-formats/stage4/stage7/multi-video-p1 green. Phases B (multi-voice), C (join), D (consistency) next |
 | SM-B | Story Mode phase B: multi-voice ([37](37-Story-Mode-Plan.md) §7) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Each line in its speaker's voice (one speech call per turn, joined, one alignment), speaker-aware captions, per-line voice on line regenerate, voice change re-scripts affected chapters, "Hear" previews. story.spec 13/13; 12 voice/caption/render/contract suites 104/104 |
 | SM-C | Story Mode phase C: join chapters ([37](37-Story-Mode-Plan.md) §8) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Approved chapters joined into a "full story" video (stream copy, one -14 LUFS pass, chapter marks in the MP4 and a YouTube description), full-story QC, own approval → normal publishing. Migration 0091. story.spec 18/18; approval/publishing/render/voice suites 138/138 |
+| HM | Home mode switch: All · Shorts · Story · Audio | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-25 | 2026-12-25 | `projects.kind` (migration 0094), `/dashboard?mode=`, `/projects?kind=`, `projectKind` on runs; segmented switch on the dashboard + kind marks on projects. Audio is a "Soon" preview. home-modes.spec 5/5; phase6/7/8 36/36; e2e/home-modes.mjs all checks |
 
 ---
 
@@ -172,6 +173,14 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-25 — Home mode switch (All · Shorts · Story · Audio), like a food app's veg switch ✅ built, not merged
+- **Why:** the owner asked for a switch on the home dashboard, like Veg / Non-veg in a food delivery app. Story Mode was only reachable from the sidebar, and every dashboard number mixed shorts and stories.
+- **Data:** migration `0094_project_kind`: `projects.kind` text (`shorts` default | `story` | `audio`, CHECK), backfilled to `story` for projects with a `stories` row, index (workspace_id, kind). The story writer creates its project with `kind: 'story'`. Shared: `PROJECT_KINDS`, `LIVE_PROJECT_KINDS`, `ProjectListQuery`, `DashboardQuery`.
+- **API:** `GET /dashboard?mode=` narrows project, render, approval, run and post counts to that kind (clients, AI spend and social views stay workspace-wide) and echoes `mode`; `GET /projects?kind=`; run summaries carry `projectKind`. No mode = the old answer.
+- **Web** (`components/home-mode.tsx`, dashboard): a segmented switch in the hero (radio group, arrow keys / Home / End, sliding thumb, reduced-motion safe), remembered in `localStorage` `cf:homeMode`, default All = the old dashboard unchanged. Each mode changes the hero text, the main button (Start new short / Start new story → `/stories/new`), the pipeline strip (Story: Idea → Story bible → Chapters → Voices → Draw → Produce → Join → Approval → Publish), the quick actions, tile labels, Needs you, Active runs and Recent projects. Workspace-wide tiles say "· all modes". Items a mode hides are counted under Needs you ("N more in other modes · show all"), so nothing urgent disappears silently; projects of unknown kind stay visible. The **kind mark** (a square outline with a tall bar for 9:16, a wide bar for 16:9, a dot for audio, coloured accent / info / ok) shows on recent projects, Needs you (All) and the Projects page.
+- **Audio** is a "Soon" preview: its own blurb and pipeline (Topic → Script → Voices → Music → Master → Publish), disabled "Coming soon" button, tiles show —, no request is made. The plan for real Audio mode (docs/38) is not written yet.
+- **Checks:** shared/backend/web `tsc` clean; boundaries OK; `home-modes.spec.ts` 5/5; phase6, phase7, phase8 36/36. Browser (`e2e/home-modes.mjs`, :3200): every check passed, no page errors; all four modes, dark theme, keyboard, reload memory, 9 marks on /projects, no overflow and no cut label at 390 px. Screenshots in `apps/web/e2e/screenshots/home-modes`.
 
 ### 2026-12-24 — Captions in step with dialogue voices; smoother picture motion ✅ built, not merged
 - **Reported:** on the Claude Code chapter, captions lagged the speech, and the video looked low on frames.
