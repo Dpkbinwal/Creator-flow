@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Autopilot series</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button,input{font-family:inherit}
+button{cursor:pointer}
+.btn{background:#5a46d4;color:#fff;border:0;border-radius:10px;padding:0 18px;min-height:44px;font-size:14px;font-weight:600}
+.btn:hover{background:#4a37c0}
+.ghost{background:#fff;color:#111113;border:1px solid #dddde1;border-radius:10px;padding:0 14px;min-height:40px;font-size:13px;font-weight:500}
+.day{background:#fff;border:1px solid #dddde1;color:#111113;border-radius:10px;width:48px;min-height:44px;font-size:13px;font-weight:600}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html">Overview</a>
+<a href="CreateChat.dc.html">Create chat</a>
+<a href="ClipFinder.dc.html">Clip finder</a>
+<a href="ProductAds.dc.html">Product ads</a>
+<a href="DubStudio.dc.html">Dub studio</a>
+<a href="Autopilot.dc.html" class="on">Autopilot</a>
+<a href="TrendRadar.dc.html">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html">Inbox</a>
+<a href="ClientReport.dc.html">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Autopilot series</h1>
+<p style="margin:0;font-size:14px;color:#56575f">Set it once. Drafts are written 24 hours before each slot and wait for one approval a week.</p>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<aside style="flex:1 1 320px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<label for="topic" style="font-size:13px;font-weight:600">Series</label>
+<input id="topic" value="Weekly café growth tips" style="min-height:44px;border:1px solid #dddde1;border-radius:10px;padding:0 14px;font-size:14px;color:#111113;background:#fff">
+<span style="font-size:12px;color:#696a72">Client: [CLIENT NAME] · Instagram, YouTube Shorts</span>
+</div>
+<fieldset style="border:0;margin:0;padding:0">
+<legend style="font-size:13px;font-weight:600;margin-bottom:8px">Days</legend>
+<div style="display:flex;flex-wrap:wrap;gap:6px">
+<sc-for list="{{days}}" as="d" hint-placeholder-count="7"><button class="day" type="button" onClick="{{d.pick}}" aria-pressed="{{d.pressed}}" aria-label="{{d.full}}" style="{{d.style}}">{{d.short}}</button></sc-for>
+</div>
+</fieldset>
+<div style="display:flex;flex-direction:column;gap:4px">
+<span style="font-size:13px;font-weight:600">Time</span>
+<span style="font-size:14px"><strong class="mono">{{time}}</strong> Asia/Kolkata, the client's time zone</span>
+<span style="font-size:12px;color:#696a72">Kept as wall-clock time, so it doesn't shift when a zone changes its clocks.</span>
+</div>
+<sc-if value="{{showTip}}" hint-placeholder-val="{{true}}">
+<div style="background:#f6f5fe;border:1px solid #dcd7fb;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px">
+<span style="font-size:13px;line-height:1.5"><strong>Learning loop:</strong> this client's posts at 19:30 got 1.4× the views of 18:00 over the last 30 days.</span>
+<button class="ghost" type="button" onClick="{{applyTip}}" style="align-self:flex-start">Move to 19:30</button>
+</div>
+</sc-if>
+<div style="border-top:1px solid #ececee;padding-top:14px;display:flex;flex-direction:column;gap:8px;font-size:13px;color:#56575f">
+<span><strong style="color:#111113">Style:</strong> locked from the approved pilot</span>
+<span><strong style="color:#111113">Topics:</strong> from intel opportunities, never the same twice in 60 days</span>
+<span><strong style="color:#111113">If nobody approves:</strong> the slot is skipped, never posted unreviewed</span>
+</div>
+</aside>
+
+<section aria-label="Calendar" style="flex:999 1 620px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:16px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+<h2 style="margin:0;font-size:15px;font-weight:600">28 Dec 2026 – 10 Jan 2027</h2>
+<div style="display:flex;align-items:center;gap:12px">
+<span style="font-size:13px;color:#56575f">{{waiting}}</span>
+<button class="btn" type="button" onClick="{{approve}}">Approve week 1</button>
+</div>
+</div>
+<div style="overflow-x:auto">
+<div style="min-width:700px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px">
+<sc-for list="{{heads}}" as="h" hint-placeholder-count="7"><span style="font-size:12px;font-weight:600;color:#696a72;padding:0 4px">{{h}}</span></sc-for>
+<sc-for list="{{cells}}" as="c" hint-placeholder-count="14">
+<div style="min-height:132px;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;{{c.bg}}">
+<span class="mono" style="font-size:12px;color:#696a72">{{c.date}}</span>
+<sc-if value="{{c.has}}" hint-placeholder-val="{{false}}">
+<div style="background:#fff;border:1px solid #ececee;border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px">
+<span style="font-size:12px;font-weight:600;line-height:1.35">{{c.title}}</span>
+<span class="mono" style="font-size:11px;color:#696a72">{{time}}</span>
+<span style="align-self:flex-start;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;{{c.stStyle}}">{{c.status}}</span>
+</div>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</div>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1150}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { days: [0, 2, 4], time: '18:00', approved: false }; }
+  renderVals() {
+    const st = this.state;
+    const D = [['Mon', 'Monday'], ['Tue', 'Tuesday'], ['Wed', 'Wednesday'], ['Thu', 'Thursday'], ['Fri', 'Friday'], ['Sat', 'Saturday'], ['Sun', 'Sunday']];
+    const days = D.map(([short, full], i) => {
+      const on = st.days.indexOf(i) >= 0;
+      return { short, full, pressed: String(on), style: on ? 'background:#111113;color:#fff;border-color:#111113' : '', pick: () => this.setState({ days: on ? st.days.filter((x) => x !== i) : st.days.concat([i]).sort() }) };
+    });
+    const T = ['Price your coffee by the hour, not the cup', 'Three photos that sell a pastry', 'Reply to a bad review in 30 seconds', 'The Monday special that fills seats', 'Turn regulars into reviewers', 'Cut milk waste by a third', 'Your menu board is too long', 'A loyalty card people keep', 'What to post on a slow Tuesday', 'Batch your week\u2019s posts in an hour', 'Rainy-day offers that work', 'Hire for the morning rush', 'Sell beans to take home', 'Name your drinks better'];
+    const dates = [28, 29, 30, 31, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    let t = 0, waitingN = 0;
+    const cells = dates.map((d, i) => {
+      const dow = i % 7, week = i < 7 ? 1 : 2;
+      const has = st.days.indexOf(dow) >= 0;
+      let status = '', stStyle = '';
+      if (has) {
+        if (week === 1) { status = st.approved ? 'Scheduled' : 'Draft ready'; if (!st.approved) waitingN++; }
+        else status = 'Topic picked';
+        stStyle = status === 'Scheduled' ? 'background:rgba(18,115,58,.08);color:#12733a' : status === 'Draft ready' ? 'background:rgba(202,138,4,.1);color:#7a4a05' : 'background:#f5f5f6;color:#56575f';
+      }
+      return { date: (i === 4 ? 'Jan ' : '') + d, has, title: has ? T[(t++) % T.length] : '', status, stStyle, bg: week === 1 ? 'background:#fafafa' : 'background:#f5f5f6' };
+    });
+    return { days, time: st.time, cells, heads: D.map((x) => x[0]),
+      showTip: st.time === '18:00', applyTip: () => this.setState({ time: '19:30' }),
+      approve: () => this.setState({ approved: true }),
+      waiting: st.approved ? 'Week 1 scheduled' : waitingN + ' drafts wait for you' };
+  }
+}
+</script>
+</body>
+</html>

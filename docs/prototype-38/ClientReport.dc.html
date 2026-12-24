@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Client results report</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button,input{font-family:inherit}
+button{cursor:pointer}
+.btn{background:#5a46d4;color:#fff;border:0;border-radius:10px;padding:0 18px;min-height:44px;font-size:14px;font-weight:600}
+.btn:hover{background:#4a37c0}
+.ghost{background:#fff;color:#111113;border:1px solid #dddde1;border-radius:10px;padding:0 14px;min-height:44px;font-size:14px;font-weight:500}
+.chk{display:flex;align-items:center;gap:10px;font-size:14px;min-height:36px;cursor:pointer}
+.chk input{width:18px;height:18px;accent-color:#5a46d4}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html">Overview</a>
+<a href="CreateChat.dc.html">Create chat</a>
+<a href="ClipFinder.dc.html">Clip finder</a>
+<a href="ProductAds.dc.html">Product ads</a>
+<a href="DubStudio.dc.html">Dub studio</a>
+<a href="Autopilot.dc.html">Autopilot</a>
+<a href="TrendRadar.dc.html">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html">Inbox</a>
+<a href="ClientReport.dc.html" class="on">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Client report</h1>
+<p style="margin:0;font-size:14px;color:#56575f">Written by AI from the month's analytics, under your agency's name, and emailed to the client on the 1st.</p>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<aside style="flex:1 1 300px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:18px">
+<div style="display:flex;flex-direction:column;gap:4px">
+<span style="font-size:13px;font-weight:600">Client</span>
+<span style="font-size:14px">[CLIENT NAME] · December 2026</span>
+</div>
+<fieldset style="border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">
+<legend style="font-size:13px;font-weight:600;margin-bottom:6px">Sections</legend>
+<sc-for list="{{sections}}" as="s" hint-placeholder-count="5">
+<label class="chk"><input type="checkbox" checked="{{s.on}}" onChange="{{s.toggle}}">{{s.label}}</label>
+</sc-for>
+</fieldset>
+<fieldset style="border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">
+<legend style="font-size:13px;font-weight:600;margin-bottom:6px">Branding</legend>
+<label class="chk"><input type="checkbox" checked="{{white}}" onChange="{{toggleWhite}}">White label (hide CreatorFlow)</label>
+<label class="chk"><input type="checkbox" checked="{{auto}}" onChange="{{toggleAuto}}">Email it on the 1st of each month</label>
+</fieldset>
+<div style="display:flex;flex-wrap:wrap;gap:10px">
+<button class="btn" type="button">Send now</button>
+<button class="ghost" type="button">Download PDF</button>
+</div>
+<p style="margin:0;font-size:12px;line-height:1.5;color:#696a72">The client also gets a Results card on their review page, so they can check any time, not only once a month (closes docs/35 G14).</p>
+</aside>
+
+<article aria-label="Report preview" style="flex:999 1 620px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;box-shadow:0 1px 2px rgba(17,17,19,.04),0 12px 32px rgba(17,17,19,.06);padding:40px;display:flex;flex-direction:column;gap:28px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px;border-bottom:1px solid #ececee;padding-bottom:20px">
+<div style="display:flex;align-items:center;gap:12px">
+<span style="width:44px;height:44px;border-radius:10px;border:1px dashed #b9b9c0;display:grid;place-items:center;font-size:10px;color:#696a72;text-align:center;line-height:1.1">YOUR<br>LOGO</span>
+<div style="display:flex;flex-direction:column"><strong style="font-size:16px">[AGENCY NAME]</strong><span style="font-size:13px;color:#56575f">Monthly results for [CLIENT NAME]</span></div>
+</div>
+<span class="mono" style="font-size:13px;color:#56575f">December 2026 · sample data</span>
+</div>
+
+<sc-if value="{{show.summary}}" hint-placeholder-val="{{true}}">
+<section style="display:flex;flex-direction:column;gap:14px">
+<h2 style="margin:0;font-size:20px;letter-spacing:-.01em">The month in one line</h2>
+<p style="margin:0;font-size:16px;line-height:1.6;color:#2a2a30;text-wrap:pretty">Views grew 38% on November, and Instagram passed YouTube for the first time. Videos that opened with a cost or a number held viewers longest.</p>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px">
+<sc-for list="{{kpis}}" as="k" hint-placeholder-count="4">
+<div style="background:#f5f5f6;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:4px">
+<span style="font-size:12px;color:#56575f">{{k.label}}</span>
+<strong style="font-size:24px;letter-spacing:-.01em">{{k.value}}</strong>
+<span style="font-size:12px;color:#12733a;font-weight:600">{{k.delta}}</span>
+</div>
+</sc-for>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{show.top}}" hint-placeholder-val="{{true}}">
+<section style="display:flex;flex-direction:column;gap:12px">
+<h2 style="margin:0;font-size:16px">Best videos</h2>
+<sc-for list="{{top}}" as="t" hint-placeholder-count="3">
+<div style="display:flex;align-items:center;gap:14px;border-top:1px solid #ececee;padding-top:12px">
+<span class="mono" style="width:20px;font-size:13px;color:#696a72">{{t.n}}</span>
+<div style="width:28px;height:48px;border-radius:6px;background:{{t.bg}};flex:none"></div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><strong style="font-size:14px">{{t.title}}</strong><span style="font-size:12px;color:#696a72">{{t.where}}</span></div>
+<strong class="mono" style="font-size:14px">{{t.views}}</strong>
+</div>
+</sc-for>
+</section>
+</sc-if>
+
+<sc-if value="{{show.platforms}}" hint-placeholder-val="{{true}}">
+<section style="display:flex;flex-direction:column;gap:10px">
+<h2 style="margin:0;font-size:16px">By platform</h2>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px">
+<sc-for list="{{plats}}" as="p" hint-placeholder-count="4">
+<div style="border:1px solid #ececee;border-radius:10px;padding:12px 14px;display:flex;justify-content:space-between;gap:8px;font-size:14px"><span>{{p.name}}</span><strong class="mono">{{p.views}}</strong></div>
+</sc-for>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{show.learned}}" hint-placeholder-val="{{true}}">
+<section style="display:flex;flex-direction:column;gap:8px">
+<h2 style="margin:0;font-size:16px">What worked</h2>
+<ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.7;color:#2a2a30">
+<li>Openings with a cost ("₹250 a day") held 1.3× longer than list titles.</li>
+<li>19:30 posts beat 18:00 by 40%, so the schedule moved on 12 December.</li>
+<li>Hindi versions brought 22% of all views from 3 dubs.</li>
+</ul>
+</section>
+</sc-if>
+
+<sc-if value="{{show.next}}" hint-placeholder-val="{{true}}">
+<section style="display:flex;flex-direction:column;gap:8px">
+<h2 style="margin:0;font-size:16px">Plan for January</h2>
+<ul style="margin:0;padding-left:18px;font-size:14px;line-height:1.7;color:#2a2a30">
+<li>12 shorts, 3 a week, with two hook tests a week</li>
+<li>Tamil and Telugu dubs for the top 4 videos</li>
+<li>A 5-part "protein coffee" series, which is rising in the niche</li>
+</ul>
+</section>
+</sc-if>
+
+<footer style="border-top:1px solid #ececee;padding-top:16px;font-size:12px;color:#696a72">{{footer}}</footer>
+</article>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1500}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { on: { summary: true, top: true, platforms: true, learned: true, next: true }, white: true, auto: true }; }
+  renderVals() {
+    const st = this.state;
+    const S = [['summary', 'Summary and numbers'], ['top', 'Best videos'], ['platforms', 'By platform'], ['learned', 'What worked'], ['next', 'Next month\u2019s plan']];
+    const sections = S.map(([k, label]) => ({ label, on: st.on[k], toggle: () => { const o = Object.assign({}, st.on); o[k] = !o[k]; this.setState({ on: o }); } }));
+    return {
+      sections, show: st.on, white: st.white, auto: st.auto,
+      toggleWhite: () => this.setState({ white: !st.white }), toggleAuto: () => this.setState({ auto: !st.auto }),
+      kpis: [{ label: 'Views', value: '184k', delta: '+38%' }, { label: 'New followers', value: '2,310', delta: '+21%' }, { label: 'Videos posted', value: '13', delta: '+3' }, { label: 'Avg watched', value: '47%', delta: '+6 pts' }],
+      top: [{ n: '1', title: 'Your café is losing 2 hours a day', where: 'Instagram · 9 Dec', views: '41.2k', bg: '#3b2a1e' }, { n: '2', title: 'The Monday special that fills seats', where: 'YouTube Shorts · 16 Dec', views: '28.7k', bg: '#2b2140' }, { n: '3', title: 'Reply to a bad review in 30 seconds (Hindi)', where: 'Instagram · 21 Dec', views: '19.4k', bg: '#1f3330' }],
+      plats: [{ name: 'Instagram', views: '92k' }, { name: 'YouTube', views: '71k' }, { name: 'Facebook', views: '14k' }, { name: 'Threads', views: '7k' }],
+      footer: st.white ? 'Prepared by [AGENCY NAME] · questions? Reply to this email.' : 'Prepared by [AGENCY NAME] with CreatorFlow'
+    };
+  }
+}
+</script>
+</body>
+</html>

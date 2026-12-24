@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trend and competitor radar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button{font-family:inherit;cursor:pointer}
+.tab{background:transparent;border:1px solid #dddde1;color:#56575f;border-radius:999px;padding:0 16px;min-height:40px;font-size:13px;font-weight:500}
+.ghost{background:#fff;color:#111113;border:1px solid #dddde1;border-radius:10px;padding:0 14px;min-height:40px;font-size:13px;font-weight:500;white-space:nowrap}
+.ghost:hover{border-color:#5a46d4;color:#3f2fb0}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html">Overview</a>
+<a href="CreateChat.dc.html">Create chat</a>
+<a href="ClipFinder.dc.html">Clip finder</a>
+<a href="ProductAds.dc.html">Product ads</a>
+<a href="DubStudio.dc.html">Dub studio</a>
+<a href="Autopilot.dc.html">Autopilot</a>
+<a href="TrendRadar.dc.html" class="on">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html">Inbox</a>
+<a href="ClientReport.dc.html">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Trend and competitor radar</h1>
+<p style="margin:0;font-size:14px;color:#56575f">What is rising in each client's niche this week, and what their competitors posted that beat their own usual views.</p>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px" role="group" aria-label="Niche">
+<sc-for list="{{tabs}}" as="t" hint-placeholder-count="3"><button class="tab" type="button" onClick="{{t.pick}}" aria-pressed="{{t.pressed}}" style="{{t.style}}">{{t.label}}</button></sc-for>
+</div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<section aria-label="Rising topics" style="flex:1 1 520px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:4px">
+<h2 style="margin:0 0 8px;font-size:15px;font-weight:600">Rising topics · last 7 days</h2>
+<sc-for list="{{topics}}" as="t" hint-placeholder-count="5">
+<div style="display:flex;align-items:center;gap:14px;padding:12px 0;border-top:1px solid #ececee">
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px">
+<strong style="font-size:14px">{{t.name}}</strong>
+<span style="font-size:12px;color:#696a72">{{t.src}}</span>
+</div>
+<svg width="84" height="28" viewBox="0 0 84 28" role="img" aria-label="{{t.trendLabel}}"><polyline points="{{t.points}}" fill="none" stroke="#5a46d4" stroke-width="2" stroke-linejoin="round"></polyline></svg>
+<strong class="mono" style="width:56px;text-align:right;font-size:13px;color:#12733a">{{t.up}}</strong>
+<button class="ghost" type="button" onClick="{{t.add}}" style="{{t.addStyle}}">{{t.addLabel}}</button>
+</div>
+</sc-for>
+</section>
+
+<section aria-label="Competitor watch" style="flex:999 1 560px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Competitor watch</h2>
+<button class="ghost" type="button">Add a competitor</button>
+</div>
+<sc-for list="{{rivals}}" as="r" hint-placeholder-count="3">
+<article style="border:1px solid #ececee;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px">
+<strong style="font-size:14px">{{r.name}}</strong>
+<span style="font-size:13px;color:#56575f">{{r.posts}} posts this week</span>
+</div>
+<div style="display:flex;gap:14px;align-items:flex-start">
+<div style="width:54px;flex:none;aspect-ratio:9/16;border-radius:8px;background:{{r.bg}}"></div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
+<span style="font-size:14px;font-weight:600;line-height:1.4">{{r.best}}</span>
+<span style="font-size:13px"><strong class="mono" style="color:#12733a">{{r.lift}}</strong> <span style="color:#56575f">their usual views</span></span>
+<p style="margin:0;font-size:13px;line-height:1.5;color:#56575f"><strong style="color:#111113">Why it worked:</strong> {{r.why}}</p>
+</div>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<button class="ghost" type="button">Make our take</button>
+<button class="ghost" type="button">Use as a style reference</button>
+</div>
+</article>
+</sc-for>
+<p style="margin:0;font-size:12px;line-height:1.5;color:#696a72">Public posts only, read through the official APIs. Ideas, never copies: "our take" goes through the existing originality and IP checks.</p>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1150}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { niche: 'Cafés', added: [] }; }
+  renderVals() {
+    const N = {
+      'Cafés': {
+        topics: [['Protein coffee', '+240%', 'YouTube search, Reddit', [3, 4, 4, 6, 9, 14, 22]], ['Matcha at home', '+120%', 'Google Trends', [8, 9, 10, 12, 13, 15, 18]], ['Café study rules', '+85%', 'Instagram Reels', [5, 6, 5, 8, 9, 10, 11]], ['Winter iced drinks', '+60%', 'YouTube search', [6, 7, 7, 8, 9, 9, 10]], ['Latte art fails', '+40%', 'Shorts trending', [7, 6, 8, 8, 9, 10, 10]]],
+        rivals: [['Competitor A · Instagram', 6, 'We tried every milk so you don\u2019t have to', '3.4×', 'A ranking with a surprising last place, and the answer held back until the end.', '#e8d5c0'], ['Competitor B · YouTube Shorts', 4, 'Our barista\u2019s 5 a.m. routine', '2.1×', 'A real person and a clock on screen. Behind-the-scenes beats product shots this month.', '#d6e2ef'], ['Competitor C · Instagram', 9, 'Price of a latte, broken down', '1.8×', 'Numbers on screen in the first second; comments argue about the margin.', '#e3dcf2']]
+      },
+      'Fitness': {
+        topics: [['Walking pad workouts', '+180%', 'YouTube search', [2, 3, 5, 6, 8, 11, 15]], ['Zone 2 for beginners', '+90%', 'Reddit', [6, 7, 8, 8, 10, 11, 12]], ['Desk stretches', '+55%', 'Instagram Reels', [5, 5, 6, 7, 7, 8, 9]], ['Creatine myths', '+45%', 'Google Trends', [6, 6, 7, 7, 8, 9, 9]], ['Grip strength test', '+30%', 'Shorts trending', [7, 7, 7, 8, 8, 9, 9]]],
+        rivals: [['Competitor A · YouTube Shorts', 5, 'I walked 10,000 steps at my desk for a week', '2.9×', 'A one-week challenge with a before-and-after number.', '#d9ead9'], ['Competitor B · Instagram', 7, 'Three stretches for back pain at work', '1.6×', 'Saveable steps and a clear promise in the hook.', '#eadbd2']]
+      },
+      'Real estate': {
+        topics: [['Rent vs buy in 2027', '+150%', 'Google Trends', [4, 5, 6, 8, 9, 12, 14]], ['Small flat makeovers', '+70%', 'Instagram Reels', [6, 6, 7, 8, 9, 10, 11]], ['Home loan rates', '+50%', 'YouTube search', [7, 7, 8, 8, 9, 10, 10]], ['Society maintenance fees', '+35%', 'Reddit', [6, 6, 7, 7, 7, 8, 8]], ['Balcony gardens', '+25%', 'Shorts trending', [7, 7, 7, 8, 8, 8, 9]]],
+        rivals: [['Competitor A · YouTube Shorts', 3, 'What ₹50 lakh buys in 5 cities', '4.0×', 'A side-by-side tour with the price on screen the whole time.', '#e0e6d2'], ['Competitor B · Instagram', 6, 'The hidden costs nobody tells first-time buyers', '2.2×', 'A list of five with the worst saved for last.', '#efe0d0']]
+      }
+    };
+    const st = this.state;
+    const d = N[st.niche];
+    const pts = (a) => { const mx = Math.max.apply(null, a), mn = Math.min.apply(null, a); return a.map((v, i) => (i * 14) + ',' + (26 - ((v - mn) / ((mx - mn) || 1)) * 22).toFixed(1)).join(' '); };
+    const topics = d.topics.map(([name, up, src, s]) => {
+      const k = st.niche + name, on = st.added.indexOf(k) >= 0;
+      return { name, up, src, points: pts(s), trendLabel: name + ' trend, up ' + up, addLabel: on ? 'Added to ideas' : 'Make our take',
+        addStyle: on ? 'background:rgba(18,115,58,.08);color:#12733a;border-color:#12733a' : '',
+        add: () => this.setState({ added: on ? st.added.filter((x) => x !== k) : st.added.concat([k]) }) };
+    });
+    const rivals = d.rivals.map(([name, posts, best, lift, why, bg]) => ({ name, posts, best, lift, why, bg }));
+    const tabs = Object.keys(N).map((label) => ({ label, pressed: String(st.niche === label), style: st.niche === label ? 'background:#111113;color:#fff;border-color:#111113' : '', pick: () => this.setState({ niche: label }) }));
+    return { tabs, topics, rivals };
+  }
+}
+</script>
+</body>
+</html>

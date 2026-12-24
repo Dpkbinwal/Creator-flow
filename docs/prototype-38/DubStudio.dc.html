@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dub studio</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button,input{font-family:inherit}
+button{cursor:pointer}
+.btn{background:#5a46d4;color:#fff;border:0;border-radius:10px;padding:0 18px;min-height:44px;font-size:14px;font-weight:600}
+.btn:hover{background:#4a37c0}
+.seg{background:#fff;border:1px solid #dddde1;color:#111113;border-radius:10px;padding:0 14px;min-height:40px;font-size:13px}
+th{font-size:12px;font-weight:600;color:#696a72;text-align:left;padding:10px 12px;border-bottom:1px solid #ececee}
+td{font-size:14px;padding:12px;border-bottom:1px solid #ececee}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html">Overview</a>
+<a href="CreateChat.dc.html">Create chat</a>
+<a href="ClipFinder.dc.html">Clip finder</a>
+<a href="ProductAds.dc.html">Product ads</a>
+<a href="DubStudio.dc.html" class="on">Dub studio</a>
+<a href="Autopilot.dc.html">Autopilot</a>
+<a href="TrendRadar.dc.html">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html">Inbox</a>
+<a href="ClientReport.dc.html">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Dub studio</h1>
+<p style="margin:0;font-size:14px;color:#56575f">One approved video, every language your client's audience speaks. Script translated, voice remade, captions re-timed.</p>
+</div>
+<div style="display:flex;align-items:center;gap:12px;background:#fff;border:1px solid #ececee;border-radius:12px;padding:10px 14px">
+<div style="width:30px;height:52px;border-radius:6px;background:#2b2140"></div>
+<div style="display:flex;flex-direction:column;gap:2px"><strong style="font-size:14px">3 AI tools for cafés · v3</strong><span style="font-size:12px;color:#56575f">English · 30 s · approved by client</span></div>
+</div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<section aria-label="Languages" style="flex:1 1 380px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<div style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:12px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Languages</h2>
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px">
+<sc-for list="{{langs}}" as="l" hint-placeholder-count="10">
+<label style="display:flex;align-items:center;gap:10px;min-height:44px;padding:0 12px;border-radius:10px;border:1px solid #dddde1;cursor:pointer;{{l.ring}}">
+<input type="checkbox" checked="{{l.on}}" onChange="{{l.toggle}}" style="width:18px;height:18px;accent-color:#5a46d4">
+<span style="font-size:14px">{{l.name}}</span>
+<span style="margin-left:auto;font-size:12px;color:#696a72">{{l.script}}</span>
+</label>
+</sc-for>
+</div>
+</div>
+<div style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:16px">
+<h2 style="margin:0;font-size:15px;font-weight:600">How to dub</h2>
+<fieldset style="border:0;margin:0;padding:0">
+<legend style="font-size:13px;font-weight:600;margin-bottom:8px">Voice</legend>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><sc-for list="{{voices}}" as="v" hint-placeholder-count="2"><button class="seg" type="button" onClick="{{v.pick}}" aria-pressed="{{v.pressed}}" style="{{v.style}}">{{v.label}}</button></sc-for></div>
+<p style="margin:8px 0 0;font-size:12px;line-height:1.5;color:#696a72">The same voice needs the speaker's recorded consent, kept with the own-voice upload.</p>
+</fieldset>
+<label style="display:flex;align-items:center;gap:10px;font-size:14px;cursor:pointer"><input type="checkbox" checked="{{lip}}" onChange="{{toggleLip}}" style="width:18px;height:18px;accent-color:#5a46d4">Lip-sync a presenter (+6 credits each)</label>
+<label style="display:flex;align-items:center;gap:10px;font-size:14px;cursor:pointer"><input type="checkbox" defaultChecked="{{true}}" style="width:18px;height:18px;accent-color:#5a46d4">Translate text on screen too</label>
+<fieldset style="border:0;margin:0;padding:0">
+<legend style="font-size:13px;font-weight:600;margin-bottom:8px">Publish as</legend>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><sc-for list="{{pubs}}" as="p" hint-placeholder-count="2"><button class="seg" type="button" onClick="{{p.pick}}" aria-pressed="{{p.pressed}}" style="{{p.style}}">{{p.label}}</button></sc-for></div>
+</fieldset>
+</div>
+</section>
+
+<section aria-label="Dubs" style="flex:999 1 560px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:14px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+<h2 style="margin:0;font-size:15px;font-weight:600">{{count}} dubs</h2>
+<div style="display:flex;align-items:center;gap:14px"><strong style="font-size:14px">{{total}}</strong><button class="btn" type="button">Make {{count}} dubs</button></div>
+</div>
+<div style="overflow-x:auto">
+<table style="width:100%;border-collapse:collapse;min-width:560px">
+<thead><tr><th>Language</th><th>Voice</th><th>Captions</th><th>Check</th><th style="text-align:right">Cost</th></tr></thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="4">
+<tr><td><strong>{{r.name}}</strong></td><td style="color:#56575f">{{r.voice}}</td><td style="color:#56575f">{{r.caps}}</td><td><span style="font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;{{r.checkStyle}}">{{r.check}}</span></td><td class="mono" style="text-align:right">{{r.cost}}</td></tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+<div style="background:#f5f5f6;border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+<strong style="font-size:13px">Why "Check" matters</strong>
+<p style="margin:0;font-size:13px;line-height:1.55;color:#56575f">A translated line often runs longer than the English one. CreatorFlow shortens it to fit the scene, then a back-translation check flags any line whose meaning drifted, so a person reads only those lines.</p>
+</div>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1150}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { on: ['Hindi', 'Tamil', 'Telugu', 'Spanish'], voice: 'Native stock voice', lip: false, pub: 'One post per language' }; }
+  renderVals() {
+    const L = [
+      { name: 'Hindi', script: 'हिन्दी', caps: 'Devanagari', check: 'All lines fit' },
+      { name: 'Tamil', script: 'தமிழ்', caps: 'Tamil', check: '2 lines to read' },
+      { name: 'Telugu', script: 'తెలుగు', caps: 'Telugu', check: 'All lines fit' },
+      { name: 'Bengali', script: 'বাংলা', caps: 'Bengali', check: '1 line to read' },
+      { name: 'Marathi', script: 'मराठी', caps: 'Devanagari', check: 'All lines fit' },
+      { name: 'Kannada', script: 'ಕನ್ನಡ', caps: 'Kannada', check: 'All lines fit' },
+      { name: 'Spanish', script: 'ES', caps: 'Latin', check: 'All lines fit' },
+      { name: 'Arabic', script: 'AR', caps: 'Right to left', check: '1 line to read' },
+      { name: 'Portuguese', script: 'PT', caps: 'Latin', check: 'All lines fit' },
+      { name: 'Indonesian', script: 'ID', caps: 'Latin', check: 'All lines fit' }
+    ];
+    const st = this.state;
+    const seg = (on) => on ? 'background:#111113;color:#fff;border-color:#111113' : '';
+    const langs = L.map((l) => {
+      const on = st.on.indexOf(l.name) >= 0;
+      return { ...l, on, ring: on ? 'border-color:#5a46d4;background:#f6f5fe' : '', toggle: () => this.setState({ on: on ? st.on.filter((x) => x !== l.name) : st.on.concat([l.name]) }) };
+    });
+    const voices = ['Native stock voice', 'Same voice (cloned)'].map((label) => ({ label, pressed: String(st.voice === label), style: seg(st.voice === label), pick: () => this.setState({ voice: label }) }));
+    const pubs = ['One post per language', 'Extra audio tracks on YouTube'].map((label) => ({ label, pressed: String(st.pub === label), style: seg(st.pub === label), pick: () => this.setState({ pub: label }) }));
+    const each = 2 + (st.lip ? 6 : 0) + (st.voice === 'Same voice (cloned)' ? 1 : 0);
+    const rows = L.filter((l) => st.on.indexOf(l.name) >= 0).map((l) => ({
+      name: l.name, caps: l.caps, check: l.check, cost: each + ' cr',
+      voice: st.voice === 'Same voice (cloned)' ? 'Same voice' : 'Native voice',
+      checkStyle: l.check === 'All lines fit' ? 'background:rgba(18,115,58,.08);color:#12733a' : 'background:rgba(202,138,4,.1);color:#7a4a05'
+    }));
+    return { langs, voices, pubs, lip: st.lip, toggleLip: () => this.setState({ lip: !st.lip }), rows, count: rows.length, total: (rows.length * each) + ' credits' };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Product to ad</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button,input{font-family:inherit}
+button{cursor:pointer}
+.btn{background:#5a46d4;color:#fff;border:0;border-radius:10px;padding:0 18px;min-height:44px;font-size:14px;font-weight:600}
+.btn:hover{background:#4a37c0}
+.seg{background:#fff;border:1px solid #dddde1;color:#111113;border-radius:999px;padding:0 14px;min-height:40px;font-size:13px}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html">Overview</a>
+<a href="CreateChat.dc.html">Create chat</a>
+<a href="ClipFinder.dc.html">Clip finder</a>
+<a href="ProductAds.dc.html" class="on">Product ads</a>
+<a href="DubStudio.dc.html">Dub studio</a>
+<a href="Autopilot.dc.html">Autopilot</a>
+<a href="TrendRadar.dc.html">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html">Inbox</a>
+<a href="ClientReport.dc.html">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Product to ad</h1>
+<p style="margin:0;font-size:14px;color:#56575f">A product page in, six ad variants out, each with a different hook. Uses the client's brand kit and the real product photos.</p>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<section style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:14px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<label for="url" style="font-size:13px;font-weight:600">Product page</label>
+<input id="url" value="shop.example.com/cold-brew-1l" style="min-height:44px;border:1px solid #dddde1;border-radius:10px;padding:0 14px;font-size:14px;color:#111113;background:#fff">
+</div>
+<div style="display:flex;gap:10px">
+<div style="width:72px;height:72px;border-radius:12px;background:#f3ece4;display:grid;place-items:center;flex:none"><div style="width:26px;height:50px;border-radius:6px 6px 8px 8px;background:#5b3a26"></div></div>
+<div style="display:flex;flex-direction:column;gap:4px;min-width:0">
+<strong style="font-size:15px">Cold brew concentrate, 1 L</strong>
+<span style="font-size:13px;color:#56575f">4 photos found · price [PRICE]</span>
+<span style="font-size:12px;color:#12733a;font-weight:600">Brand kit: [CLIENT BRAND]</span>
+</div>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<span style="font-size:13px;font-weight:600">Claims we found (edit before use)</span>
+<ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;color:#56575f">
+<li>Brewed for 18 hours</li><li>Makes 8 glasses</li><li>No added sugar</li>
+</ul>
+</div>
+</section>
+
+<section style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:12px">
+<h2 style="margin:0;font-size:13px;font-weight:600">Angles</h2>
+<div style="display:flex;flex-wrap:wrap;gap:8px" role="group" aria-label="Angles">
+<sc-for list="{{angles}}" as="a" hint-placeholder-count="5"><button class="seg" type="button" onClick="{{a.pick}}" aria-pressed="{{a.pressed}}" style="{{a.style}}">{{a.label}}</button></sc-for>
+</div>
+<h2 style="margin:6px 0 0;font-size:13px;font-weight:600">Length</h2>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<sc-for list="{{lens}}" as="l" hint-placeholder-count="3"><button class="seg" type="button" onClick="{{l.pick}}" aria-pressed="{{l.pressed}}" style="{{l.style}}">{{l.label}}</button></sc-for>
+</div>
+<p style="margin:4px 0 0;font-size:12px;line-height:1.5;color:#696a72">No made-up reviews: customer stories use reviews you paste, or are labelled as a dramatisation. The AI label goes on every post.</p>
+</section>
+</aside>
+
+<section aria-label="Variants" style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:14px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+<h2 style="margin:0;font-size:15px;font-weight:600">{{shownCount}} variants · {{len}}</h2>
+<div style="display:flex;align-items:center;gap:12px">
+<span style="font-size:13px;color:#56575f">{{keptCount}} kept</span>
+<button class="btn" type="button">Send {{keptCount}} for review</button>
+</div>
+</div>
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:14px">
+<sc-for list="{{variants}}" as="v" hint-placeholder-count="6">
+<article style="background:#fff;border:1px solid #ececee;border-radius:14px;padding:14px;display:flex;gap:14px;{{v.ring}}">
+<div style="width:96px;flex:none;aspect-ratio:9/16;border-radius:10px;position:relative;overflow:hidden;background:{{v.bg}}">
+<div style="position:absolute;left:36px;top:44px;width:24px;height:46px;border-radius:5px 5px 7px 7px;background:#5b3a26"></div>
+<span style="position:absolute;left:6px;right:6px;bottom:10px;font-size:10px;line-height:1.2;font-weight:800;color:#111113;background:#fff;padding:3px 4px;border-radius:4px">{{v.short}}</span>
+</div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
+<span class="mono" style="font-size:11px;color:#5a46d4;text-transform:uppercase;letter-spacing:.04em">{{v.angle}}</span>
+<strong style="font-size:14px;line-height:1.4">{{v.hook}}</strong>
+<span style="font-size:12px;color:#696a72">{{v.style}}</span>
+<div style="margin-top:auto;display:flex;gap:8px">
+<button class="seg" type="button" onClick="{{v.keep}}" aria-pressed="{{v.keptStr}}" style="{{v.keepStyle}}">{{v.keepLabel}}</button>
+<button class="seg" type="button">Remake</button>
+</div>
+</div>
+</article>
+</sc-for>
+</div>
+<sc-if value="{{none}}" hint-placeholder-val="{{false}}"><p style="margin:0;font-size:14px;color:#56575f">Pick at least one angle to see variants.</p></sc-if>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1150}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { angles: ['Problem to fix', 'Customer story', 'Unboxing', 'Side by side'], len: '15 s', kept: [0, 2] }; }
+  renderVals() {
+    const V = [
+      { angle: 'Problem to fix', hook: '₹250 a day on café coffee? Make it at home in 20 seconds.', short: '₹250 A DAY?', style: 'Flat vector · upbeat', bg: '#f6d9b8' },
+      { angle: 'Problem to fix', hook: 'Morning rush, no time to brew. Pour, add milk, go.', short: 'NO TIME TO BREW', style: 'Motion text · fast cuts', bg: '#dfe7f7' },
+      { angle: 'Customer story', hook: '"I stopped buying iced coffee outside." [REAL CUSTOMER REVIEW]', short: 'I STOPPED BUYING', style: 'Paste a real review · storybook', bg: '#e6dcf5' },
+      { angle: 'Unboxing', hook: 'What 18 hours of brewing looks like, from the bottle', short: '18 HOURS', style: 'Product shots · slow push-in', bg: '#e3efe6' },
+      { angle: 'Side by side', hook: 'One bottle, eight glasses: the cost per cup, compared', short: '1 BOTTLE = 8', style: 'Split screen · numbers', bg: '#fbe7d0' },
+      { angle: 'Offer', hook: 'First order? [OFFER]. Ends Sunday.', short: '[OFFER]', style: 'Bold pop captions · end card', bg: '#f9d6d6' }
+    ];
+    const st = this.state;
+    const seg = (on) => on ? 'background:#111113;color:#fff;border-color:#111113' : '';
+    const angles = ['Problem to fix', 'Customer story', 'Unboxing', 'Side by side', 'Offer'].map((label) => {
+      const on = st.angles.indexOf(label) >= 0;
+      return { label, pressed: String(on), style: seg(on), pick: () => this.setState({ angles: on ? st.angles.filter((x) => x !== label) : st.angles.concat([label]) }) };
+    });
+    const lens = ['15 s', '30 s', '45 s'].map((label) => ({ label, pressed: String(st.len === label), style: seg(st.len === label), pick: () => this.setState({ len: label }) }));
+    const variants = V.map((v, i) => ({ ...v, i })).filter((v) => st.angles.indexOf(v.angle) >= 0).map((v) => {
+      const k = st.kept.indexOf(v.i) >= 0;
+      return { ...v, keptStr: String(k), keepLabel: k ? 'Kept' : 'Keep', keepStyle: k ? 'background:rgba(18,115,58,.08);color:#12733a;border-color:#12733a' : '',
+        ring: k ? 'border-color:#12733a' : '', keep: () => this.setState({ kept: k ? st.kept.filter((x) => x !== v.i) : st.kept.concat([v.i]) }) };
+    });
+    const keptCount = variants.filter((v) => v.keptStr === 'true').length;
+    return { angles, lens, len: st.len, variants, shownCount: variants.length, keptCount, none: variants.length === 0 };
+  }
+}
+</script>
+</body>
+</html>

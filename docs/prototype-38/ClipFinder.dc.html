@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Clip finder: long video to shorts</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button,input{font-family:inherit}
+button{cursor:pointer}
+.btn{background:#5a46d4;color:#fff;border:0;border-radius:10px;padding:0 18px;min-height:44px;font-size:14px;font-weight:600}
+.btn:hover{background:#4a37c0}
+.seg{background:#fff;border:1px solid #dddde1;color:#111113;border-radius:10px;padding:0 12px;min-height:40px;font-size:13px}
+.row:hover{border-color:#c9c3f3}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html">Overview</a>
+<a href="CreateChat.dc.html">Create chat</a>
+<a href="ClipFinder.dc.html" class="on">Clip finder</a>
+<a href="ProductAds.dc.html">Product ads</a>
+<a href="DubStudio.dc.html">Dub studio</a>
+<a href="Autopilot.dc.html">Autopilot</a>
+<a href="TrendRadar.dc.html">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html">Inbox</a>
+<a href="ClientReport.dc.html">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Clip finder</h1>
+<p style="margin:0;font-size:14px;color:#56575f">One long video in, ready-to-post shorts out. Uses the local Whisper transcript, then Claude ranks the moments.</p>
+</div>
+
+<section style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+<div style="flex:1 1 420px;display:flex;flex-direction:column;gap:6px">
+<label for="src" style="font-size:13px;font-weight:600">Long video</label>
+<input id="src" value="youtube.com/watch?v=founder-podcast-ep42" style="min-height:44px;border:1px solid #dddde1;border-radius:10px;padding:0 14px;font-size:14px;color:#111113;background:#fff">
+</div>
+<button class="btn" type="button">Find clips</button>
+<div style="flex:1 1 100%;display:flex;flex-wrap:wrap;gap:20px;font-size:13px;color:#56575f">
+<span><strong style="color:#111113">Founder podcast, ep. 42</strong></span>
+<span>58 min 12 s</span><span>2 speakers</span><span>Transcript ready</span><span style="color:#12733a;font-weight:600">6 strong moments found</span>
+</div>
+</section>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<section aria-label="Moments" style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Moments, best first</h2>
+<span style="font-size:13px;color:#56575f">{{selCount}} selected</span>
+</div>
+<sc-for list="{{clips}}" as="c" hint-placeholder-count="6">
+<div class="row" style="background:#fff;border:1px solid #ececee;border-radius:14px;padding:14px 16px;display:flex;gap:14px;align-items:center;{{c.ring}}">
+<input type="checkbox" id="{{c.id}}" checked="{{c.on}}" onChange="{{c.toggle}}" style="width:20px;height:20px;accent-color:#5a46d4;flex:none">
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+<label for="{{c.id}}" style="font-size:15px;font-weight:600;cursor:pointer">{{c.title}}</label>
+<span style="font-size:13px;color:#56575f">{{c.why}}</span>
+</div>
+<div style="flex:none;width:120px;display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+<span class="mono" style="font-size:12px;color:#696a72">{{c.time}} · {{c.len}}</span>
+<div style="display:flex;align-items:center;gap:8px"><div style="width:64px;height:6px;border-radius:99px;background:#ededef;overflow:hidden"><div style="height:100%;width:{{c.pct}};background:{{c.bar}}"></div></div><strong class="mono" style="font-size:13px">{{c.score}}</strong></div>
+</div>
+<button class="seg" type="button" onClick="{{c.view}}" aria-label="Preview {{c.title}}">Preview</button>
+</div>
+</sc-for>
+</section>
+
+<aside style="flex:1 1 340px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:16px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Preview</h2>
+<div style="display:flex;gap:16px;align-items:flex-start">
+<div style="width:150px;flex:none;aspect-ratio:9/16;border-radius:12px;background:#1c1c22;position:relative;overflow:hidden">
+<sc-if value="{{isSplit}}" hint-placeholder-val="{{false}}">
+<div style="position:absolute;inset:0 0 50% 0;background:#3a3550"></div>
+<div style="position:absolute;inset:50% 0 0 0;background:#2d4440"></div>
+<div style="position:absolute;left:50px;top:28px;width:50px;height:50px;border-radius:50%;background:#e2b48d"></div>
+<div style="position:absolute;left:50px;top:160px;width:50px;height:50px;border-radius:50%;background:#c79a76"></div>
+</sc-if>
+<sc-if value="{{isTrack}}" hint-placeholder-val="{{true}}">
+<div style="position:absolute;left:35px;top:60px;width:80px;height:80px;border-radius:50%;background:#e2b48d"></div>
+<div style="position:absolute;left:20px;top:135px;width:110px;height:90px;border-radius:40px 40px 0 0;background:#4b4f7a"></div>
+</sc-if>
+<span style="position:absolute;left:10px;right:10px;bottom:34px;text-align:center;font-weight:800;font-size:14px;line-height:1.2;{{capStyle}}">{{capText}}</span>
+</div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px">
+<strong style="font-size:14px;line-height:1.4">{{focus.title}}</strong>
+<span class="mono" style="font-size:12px;color:#696a72">{{focus.time}}</span>
+<p style="margin:0;font-size:13px;line-height:1.5;color:#56575f">Cut on sentence ends, the first 2 s tightened, and the silences removed.</p>
+</div>
+</div>
+
+<fieldset style="border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px">
+<legend style="font-size:13px;font-weight:600;margin-bottom:8px">Reframe to 9:16</legend>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<sc-for list="{{frames}}" as="f" hint-placeholder-count="3"><button class="seg" type="button" onClick="{{f.pick}}" aria-pressed="{{f.pressed}}" style="{{f.style}}">{{f.label}}</button></sc-for>
+</div>
+</fieldset>
+<fieldset style="border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px">
+<legend style="font-size:13px;font-weight:600;margin-bottom:8px">Caption style (from the existing caption presets)</legend>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<sc-for list="{{caps}}" as="k" hint-placeholder-count="3"><button class="seg" type="button" onClick="{{k.pick}}" aria-pressed="{{k.pressed}}" style="{{k.style}}">{{k.label}}</button></sc-for>
+</div>
+</fieldset>
+<div style="border-top:1px solid #ececee;padding-top:16px;display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;justify-content:space-between;font-size:14px"><span>{{selCount}} shorts</span><strong>{{cost}}</strong></div>
+<button class="btn" type="button" style="width:100%">Make {{selCount}} shorts</button>
+<p style="margin:0;font-size:12px;line-height:1.5;color:#696a72">Each short becomes a video in the project, so approvals, scheduling and analytics work unchanged.</p>
+</div>
+</aside>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1150}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { sel: [0, 1, 2], focus: 0, frame: 'Follow the speaker', cap: 'Bold pop' }; }
+  renderVals() {
+    const C = [
+      { title: 'The pricing mistake that cost us ₹40 lakh', why: 'A number in the first 3 s, and the story pays off', time: '12:04', len: '47 s', score: 94, cap: 'COST US ₹40 LAKH' },
+      { title: 'Why we stopped running ads', why: 'A surprising claim with a clear ending', time: '23:10', len: '38 s', score: 91, cap: 'WE STOPPED ADS' },
+      { title: 'The 5-minute Monday routine', why: 'Steps people save and share', time: '31:22', len: '43 s', score: 88, cap: '5-MINUTE MONDAY' },
+      { title: 'Our first sales hire went wrong', why: 'Good story, but a slow start (hook at 4 s)', time: '05:40', len: '35 s', score: 82, cap: 'IT WENT WRONG' },
+      { title: 'What I\u2019d do with ₹1 lakh today', why: 'A question hook; the answer comes late', time: '44:02', len: '38 s', score: 79, cap: 'WITH ₹1 LAKH' },
+      { title: 'Customers don\u2019t read emails', why: 'Strong line, weak ending', time: '50:18', len: '34 s', score: 71, cap: 'NOBODY READS EMAIL' }
+    ];
+    const st = this.state;
+    const clips = C.map((c, i) => {
+      const on = st.sel.indexOf(i) >= 0;
+      return { ...c, id: 'clip' + i, on, pct: c.score + '%', bar: c.score >= 85 ? '#12733a' : c.score >= 78 ? '#2f62c9' : '#965a06',
+        ring: i === st.focus ? 'border-color:#5a46d4;box-shadow:0 0 0 1px #5a46d4' : '',
+        toggle: () => this.setState({ sel: on ? st.sel.filter((x) => x !== i) : st.sel.concat([i]) }),
+        view: () => this.setState({ focus: i }) };
+    });
+    const seg = (cur, label) => cur === label ? 'background:#111113;color:#fff;border-color:#111113' : '';
+    const frames = ['Follow the speaker', 'Split screen', 'Centre crop'].map((label) => ({ label, pressed: String(st.frame === label), style: seg(st.frame, label), pick: () => this.setState({ frame: label }) }));
+    const CS = { 'Bold pop': 'color:#111113;background:#ffd84d;padding:4px 6px;border-radius:4px', 'Clean white': 'color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.8)', 'Karaoke': 'color:#9e91f7;text-shadow:0 1px 3px rgba(0,0,0,.8)' };
+    const caps = Object.keys(CS).map((label) => ({ label, pressed: String(st.cap === label), style: seg(st.cap, label), pick: () => this.setState({ cap: label }) }));
+    const n = st.sel.length;
+    return { clips, frames, caps, focus: C[st.focus], capText: C[st.focus].cap, capStyle: CS[st.cap],
+      isSplit: st.frame === 'Split screen', isTrack: st.frame !== 'Split screen', selCount: n,
+      cost: n === 0 ? '0 credits' : (n * 2) + ' credits · ≈ ' + (n * 2) + ' min' };
+  }
+}
+</script>
+</body>
+</html>
