@@ -3,7 +3,7 @@ import { Prisma, type Scene, type Script } from '@prisma/client';
 import { createHash } from 'crypto';
 import type { z } from 'zod';
 import {
-  BadOutputError, estimateSpeechMs, isScriptLanguage, providerDef, StepError, VOICES, type BacklogIdea, type ScriptLanguage, type VideoStatus,
+  BadOutputError, estimateSpeechMs, isScriptLanguage, providerDef, StepError, VOICES, voicesFor, type BacklogIdea, type ScriptLanguage, type VideoStatus,
   type ClaimVerdict, type FactCheckView, type IdeasView, type NichesView, type PatchSceneBody, type SaveScriptBody, type ScriptsView, type ScriptView, type StoryboardView, type VoicePreview, type VoiceView,
 } from '@cf/shared';
 import { aiSimulation } from '../../../platform/config';
@@ -425,7 +425,7 @@ export class ContentService implements OnModuleInit {
       id: t.id, version: t.version, scriptId: t.scriptId, scriptVersion: script?.version ?? 0, stale: !!latestScript && latestScript.id !== t.scriptId,
       voice: t.voice, speed: Number(t.speed), language: t.language, providerId: t.providerId, alignerId: t.alignerId, simulated: t.simulated,
       durationMs: t.durationMs, audioUrl: this.media.fileUrl(t.audioAssetId), words, createdAt: t.createdAt.toISOString(),
-      lines: voiceLines(((script?.scenes ?? []) as { text: string }[]).map((x) => x.text), words, t.durationMs),
+      lines: lineVoices(t, (script?.scenes ?? []) as { text: string; voice?: string }[], words),
     };
   }
 
@@ -441,16 +441,18 @@ export class ContentService implements OnModuleInit {
     const t = await this.prisma.voiceTrack.findFirst({ where: { videoId: video.id }, orderBy: { version: 'desc' } });
     if (!t) throw Errors.notFound('Voice track');
     const script = await this.prisma.script.findUniqueOrThrow({ where: { id: t.scriptId }, select: { scenes: true } });
-    const texts = (script.scenes as { text: string }[]).map((x) => x.text);
+    const scenes = script.scenes as { text: string; voice?: string }[];
+    const texts = scenes.map((x) => x.text);
     if (!Number.isInteger(lineNo) || lineNo < 1 || lineNo > texts.length) throw Errors.notFound('Voice line');
     const words = (JSON.parse((await this.media.getBuffer(t.timingsAssetId)).toString('utf8')) as { words: VoiceView['words'] }).words;
-    const line = voiceLines(texts, words, t.durationMs)[lineNo - 1]!;
+    // docs/37 phase B: the line is spoken again in its own voice (a story character's), not the track's main voice.
+    const line = lineVoices(t, scenes, words)[lineNo - 1]!;
     const language: ScriptLanguage = isScriptLanguage(t.language) ? t.language : 'en';
     const scope: CallScope = { workspaceId: a.workspaceId, projectId: project.id, node: 'voice', attempt: 1, label: `Voice, line ${lineNo} (regenerate)` };
     const signal = AbortSignal.timeout(300_000);
     let tts, align;
     try {
-      tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>(scope, 'speech', { kind: 'speech', text: line.text, voice: t.voice, speed: Number(t.speed), language }, signal);
+      tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>(scope, 'speech', { kind: 'speech', text: line.text, voice: line.voice, speed: Number(t.speed), language }, signal);
     } catch (e) { asHttp(e); }
     const wav = await this.render.spliceAudio(await this.media.getBuffer(t.audioAssetId), tts.data.wav, { startS: line.startMs / 1000, endS: line.endMs / 1000 }, signal);
     const durationMs = (await this.render.probe(wav)).durationMs;
@@ -521,4 +523,16 @@ export class ContentService implements OnModuleInit {
     alerts.forEach((e) => this.realtime.workspace(a.workspaceId, e));
     return { audioUrl: this.media.fileUrl(asset.id), durationMs: call.data.durationMs, providerId: call.providerId, simulated: call.simulated };
   }
+}
+
+/**
+ * FR-VO-03 line spans plus (docs/37 phase B) each line's voice: the scene's own voice when it can speak the track's
+ * language, else the track's voice, as the voice step chose them.
+ */
+function lineVoices(t: { voice: string; language: string; durationMs: number }, scenes: { text: string; voice?: string }[], words: VoiceView['words']) {
+  const usable = new Set(voicesFor(t.language).map((v) => v.id));
+  return voiceLines(scenes.map((x) => x.text), words, t.durationMs).map((l, i) => {
+    const own = scenes[i]?.voice;
+    return { ...l, voice: own && usable.has(own) ? own : t.voice };
+  });
 }

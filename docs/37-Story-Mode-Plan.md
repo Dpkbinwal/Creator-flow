@@ -73,14 +73,25 @@ Every project that is not 9:16 now has its format stated in the storyboard promp
 | Phase | Scope | Status |
 |---|---|---|
 | A | Story writer, bible, chapters as videos, edit with versioned scripts, run one or all chapters, web pages (Story Mode list, New story, story workspace with arc strip, line editor, bible) | ✅ built |
-| B | Multi-voice: each line spoken by its speaker's voice (per-speaker TTS segments joined, one alignment), speaker-aware captions | ⬜ |
+| B | Multi-voice: each line spoken by its speaker's voice (per-speaker TTS segments joined, one alignment), speaker-aware captions | ✅ built (§7) |
 | C | Join: approved chapters concatenated (`ffmpeg concat -c copy`), one loudness pass, YouTube chapter timestamps in the description, full-story QC (length, chapter markers), publish the joined video only | ⬜ |
 | D | Consistency and polish: character reference images from the bible (reuse the scene library / video-styles character sheet once merged), hero clips (`kind = hero` → premium scene), music bed per chapter beat, cost estimate before producing | ⬜ |
 
-## 6. Known limits (phase A)
+## 6. Known limits
 
 - Every chapter counts as one video against the plan limit. A 6-chapter story uses 6 videos.
-- One narrator voice reads the whole chapter, character lines included. Character voices are stored but not used until phase B.
 - Lines of `kind = hero` are drawn as ordinary scenes until phase D.
 - The chapter count is fixed after writing. Rewriting the story with a different length means writing a new story.
 - Without real model keys, the story writer is simulated: the structure is valid but the prose is filler.
+- Multi-voice (phase B): stories written before phase B carry no per-line voices until they are edited and saved once. The project's own voice setting changes the narrator only; character voices are set on the story page.
+- Each voice turn is a separate speech call, so a chapter with lots of back-and-forth dialogue makes more calls (still one alignment). Cloud voices bill per turn.
+
+## 7. Phase B: multi-voice (built)
+
+- **Where the voice comes from.** A chapter's script scene carries `speaker` and, for a character with a voice, `voice` (`ScriptScene` gained both as optional fields, so the normal script editor keeps them). Narrator lines and characters without a voice have no `voice` and use the video's voice (the narrator). The voice step is generic: any script whose scenes name a voice gets multi-voice.
+- **Making the track.** Consecutive lines in the same voice form one turn (`voiceTurns`); each turn is one speech call; the WAVs are joined with 250 ms between turns (`joinWavs`, resampled to the first turn's rate); the joined track is aligned once, so word timings, line spans, captions, QC and the edit are unchanged downstream. One voice = exactly one call, as before. The step output adds `voices` and `turns`.
+- **Line regenerate** (FR-VO-03) speaks the line again in that line's voice, not the track's main voice.
+- **Captions.** The edit step finds where another speaker starts (`speakerBreaks`: line spans from the word timings, shifted by the intro) and every caption style ends a phrase there, so one caption never shows two people's words.
+- **Staleness.** Which voice speaks each line is part of a chapter's script key: changing a character's voice gives a new script version to the chapters that character speaks in (a narrator change: every chapter), so produced chapters show "Edited after production".
+- **Web.** Story bible: "Hear" buttons for the narrator and each character's voice (the project voice preview, cached), a warning when two speakers share a voice, and the "How a chapter is made" card names who speaks as which voice. Video voice page: when a track has several voices, each line shows its voice.
+- **Tests.** `story.spec.ts` 13/13: turns, join (with resampling), caption breaks in two styles, a chapter run with one speech call per turn and one alignment and per-line voices in the voice view, and a voice change re-scripting only the chapters that character speaks in.

@@ -29,3 +29,4 @@ export * from './intel';
 export * from './templates';
 export * from './contracts';
 export * from './story';
+export * from './voice-lines';

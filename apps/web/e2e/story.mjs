@@ -50,6 +50,11 @@ await page.waitForURL(/\/stories\/[0-9a-f-]{36}$/, { timeout: 240_000 });
 await page.getByText('Story bible').waitFor();
 await shot('3-story');
 
+// Phase B: hear the narrator's voice (the project voice preview makes a real clip).
+await page.getByRole('button', { name: 'Hear the narrator' }).click();
+await page.locator('audio[src]').first().waitFor({ state: 'attached', timeout: 120_000 });
+const heard = await page.locator('audio[src]').count();
+
 // Edit chapter 1, line 1 and save.
 const line = page.getByLabel('Line 1').first();
 await line.fill('On the night the lamps began to whisper, only Meera stayed awake to listen.');
@@ -65,5 +70,5 @@ await page.getByText('Story bible').waitFor();
 const overflow = await page.evaluate(() => document.documentElement.scrollWidth);
 await shot('5-mobile');
 await browser.close();
-console.log(JSON.stringify({ errors, mobileScrollWidth: overflow, shots: OUT }, null, 1));
+console.log(JSON.stringify({ errors, heard, mobileScrollWidth: overflow, shots: OUT }, null, 1));
 if (errors.length) process.exitCode = 1;

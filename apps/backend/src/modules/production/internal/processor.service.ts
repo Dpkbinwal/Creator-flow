@@ -3,7 +3,7 @@ import { Prisma, type Scene } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { readFile, rm, writeFile } from 'fs/promises';
 import { deflateSync } from 'zlib';
-import { BadOutputError, DEFAULT_CAPTION_STYLE, effectiveMode, formatSize, type AspectRatio, musicTrackFor, nodeDef, PermanentError, TransientError, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
+import { BadOutputError, DEFAULT_CAPTION_STYLE, effectiveMode, formatSize, type AspectRatio, musicTrackFor, nodeDef, PermanentError, speakerBreaks, TransientError, type SpokenScene, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { brandFont, withBrandFont } from '../../../platform/fonts';
@@ -112,7 +112,10 @@ export class ProductionProcessor {
     const t = await this.prisma.voiceTrack.findFirst({ where: { videoId }, orderBy: { version: 'desc' } });
     if (!t) return null;
     const words = (JSON.parse((await this.media.getBuffer(t.timingsAssetId)).toString('utf8')) as { words: WordTiming[] }).words;
-    return { track: t, words };
+    // docs/37 phase B: where another speaker starts (multi-voice story chapters), so captions break there.
+    const script = await this.prisma.script.findUnique({ where: { id: t.scriptId }, select: { scenes: true } });
+    const breaks = script ? speakerBreaks(script.scenes as unknown as SpokenScene[], words, t.durationMs) : [];
+    return { track: t, words, breaks };
   }
 
   /**
@@ -503,7 +506,7 @@ export class ProductionProcessor {
     const introS = introMs / 1000;
     const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
     const captionLook = captionStyleFor((videoRow?.captionStyle as CaptionStyle | null) ?? null, look, captionStyle);
-    const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + introMs, ...caption, style: captionLook }) : null;
+    const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + introMs, ...caption, style: captionLook, breaks: voice.breaks.map((b) => b + introS) }) : null;
     // docs/29 §7 V7: where each scene sits in the final render, so QC can blame a scene (intro + clips, after trims).
     const sceneTimeline: { sceneNo: number; startMs: number; endMs: number }[] = [];
     {

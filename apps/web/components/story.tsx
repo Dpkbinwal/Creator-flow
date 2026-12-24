@@ -1,6 +1,10 @@
 'use client';
 // docs/37 Story Mode: pieces shared by the story pages.
-import { STORY_GENRE_LABELS, type StoryChapterState, type StoryGenre, type StoryStyle } from '@cf/shared';
+import { useMutation } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
+import { STORY_GENRE_LABELS, type StoryChapterState, type StoryGenre, type StoryStyle, type VoicePreview } from '@cf/shared';
+import { api } from '../lib/api';
+import { Icon } from './icons';
 import { cx } from './list-kit';
 import { Badge } from './ui';
 
@@ -62,3 +66,30 @@ export const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(
 /** A stable colour per character id (c1, c2 …) for avatars and speaker chips. */
 const CHAR_COLORS = ['#c2410c', '#0f766e', '#7c3aed', '#b45309', '#be123c', '#1d4ed8', '#4d7c0f', '#a21caf'];
 export const charColor = (id: string) => (id === 'narrator' ? 'var(--fg-3, #888)' : CHAR_COLORS[(Number(id.slice(1)) - 1) % CHAR_COLORS.length] ?? '#888');
+
+/**
+ * docs/37 phase B: hear a voice say one of its own lines before producing (the project's voice preview, cached per
+ * voice and text, so a second press replays at once).
+ */
+const heard = new Map<string, VoicePreview>();
+export function HearVoice({ projectId, voice, text, label }: { projectId: string; voice: string; text: string; label: string }) {
+  const player = useRef<HTMLAudioElement>(null);
+  const line = text.trim().slice(0, 240) || 'Once upon a time, in a village by the river.';
+  const key = `${voice}|${line}`;
+  const hear = useMutation({
+    mutationFn: async () => heard.get(key) ?? (await api<VoicePreview>(`/projects/${projectId}/voice/preview`, { method: 'POST', body: { voice, speed: 1, text: line } })).data,
+    onSuccess: (r) => heard.set(key, r),
+  });
+  const url = hear.data?.audioUrl;
+  useEffect(() => { if (url && player.current) { player.current.load(); player.current.play().catch(() => { /* autoplay blocked */ }); } }, [url]);
+  return (
+    <>
+      <button type="button" onClick={() => (url && heard.has(key) ? player.current?.play() : hear.mutate())} disabled={hear.isPending}
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-ctl border border-line px-2 text-xs text-fg-2 hover:bg-surface-2 hover:text-fg disabled:opacity-50"
+        title={hear.isError ? 'Could not make the preview. Try again.' : `Hear ${label} say: ${line}`} aria-label={`Hear ${label}`}>
+        <Icon name="play" className="h-3 w-3" />{hear.isPending ? '…' : hear.isError ? 'Retry' : 'Hear'}
+      </button>
+      {url && <audio ref={player} src={url} preload="auto" className="hidden" />}
+    </>
+  );
+}

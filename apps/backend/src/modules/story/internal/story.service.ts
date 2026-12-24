@@ -34,9 +34,19 @@ type StoryRow = Story;
 const bibleOf = (s: StoryRow) => s.bible as unknown as StoryBible;
 const chaptersOf = (s: StoryRow) => s.chapters as unknown as StoryChapter[];
 
-/** A chapter's lines as the script the storyboard and voice steps read (one script scene per line). */
-function chapterScript(ch: StoryChapter, next: StoryChapter | undefined, language: string) {
-  const scenes = ch.lines.map((l, k) => ({ sceneNo: k + 1, text: l.text, caption: l.caption, speaker: l.speaker }));
+/** docs/37 phase B: each character's own voice (characters without one are read by the narrator). */
+const castVoices = (bible: StoryBible) => new Map(bible.characters.filter((c) => c.voice).map((c) => [c.id, c.voice!] as const));
+
+/**
+ * A chapter's lines as the script the storyboard and voice steps read (one script scene per line). A character line
+ * carries its character's voice (phase B), so the voice step speaks it in that voice; narrator lines use the video's voice.
+ */
+function chapterScript(ch: StoryChapter, next: StoryChapter | undefined, language: string, bible: StoryBible) {
+  const cast = castVoices(bible);
+  const scenes = ch.lines.map((l, k) => {
+    const voice = l.speaker === 'narrator' ? undefined : cast.get(l.speaker);
+    return { sceneNo: k + 1, text: l.text, caption: l.caption, speaker: l.speaker, ...(voice ? { voice } : {}) };
+  });
   const narration = scenes.map((s) => s.text).join(' ');
   return {
     title: ch.title,
@@ -48,8 +58,14 @@ function chapterScript(ch: StoryChapter, next: StoryChapter | undefined, languag
   };
 }
 
-/** Lines that changed between two versions of a chapter (only what the script reads). */
-const scriptKey = (ch: StoryChapter) => JSON.stringify(ch.lines.map((l) => [l.speaker, l.text, l.caption]));
+/**
+ * What a chapter's voice-over depends on: its lines and the voice that speaks each one. Two versions with different
+ * keys need a new script version (a changed character or narrator voice makes the chapter's track stale too).
+ */
+const scriptKey = (ch: StoryChapter, bible: StoryBible, narrator: string) => {
+  const cast = castVoices(bible);
+  return JSON.stringify(ch.lines.map((l) => [l.speaker, l.text, l.caption, l.speaker === 'narrator' ? narrator : cast.get(l.speaker) ?? narrator]));
+};
 
 /**
  * docs/37 Story Mode. A story is a 16:9 project whose videos are its chapters. The story writer (one AI call, on the
@@ -123,7 +139,7 @@ export class StoryService implements OnModuleInit {
         },
       });
       for (const [k, ch] of d.chapters.entries()) {
-        const s = chapterScript(ch, d.chapters[k + 1], body.language);
+        const s = chapterScript(ch, d.chapters[k + 1], body.language, d.bible);
         const video = await tx.video.create({
           data: {
             workspaceId: a.workspaceId, projectId: project.id, clientId: client.id, seq: ch.chapterNo, title: `${ch.chapterNo}. ${ch.title}`.slice(0, 200),
@@ -277,12 +293,12 @@ export class StoryService implements OnModuleInit {
       if (body.title) await tx.project.update({ where: { id: s.projectId }, data: { title: body.title } });
       for (const [k, ch] of chapters.entries()) {
         const before = old[k];
-        const linesChanged = scriptKey(ch) !== scriptKey(before);
+        const linesChanged = scriptKey(ch, bible, body.narratorVoice ?? s.narratorVoice) !== scriptKey(before, bibleOf(s), s.narratorVoice);
         const nextChanged = (chapters[k + 1]?.title ?? null) !== (old[k + 1]?.title ?? null);
         if (!linesChanged && ch.title === before.title && !nextChanged) continue;
         const video = await tx.video.findFirst({ where: { projectId: s.projectId, storyChapterNo: ch.chapterNo } });
         if (!video) continue;
-        const sc = chapterScript(ch, chapters[k + 1], s.language);
+        const sc = chapterScript(ch, chapters[k + 1], s.language, bible);
         await tx.video.update({ where: { id: video.id }, data: { title: `${ch.chapterNo}. ${ch.title}`.slice(0, 200), targetSeconds: Math.min(180, Math.max(15, Math.round(sc.estDurationMs / 1000))), version: { increment: 1 } } });
         const latest = await tx.script.findFirst({ where: { videoId: video.id, language: s.language }, orderBy: { version: 'desc' }, select: { version: true } });
         await tx.script.create({

@@ -100,3 +100,25 @@ export function resampleLinear(input: Float32Array, from: number, to: number): F
   }
   return out;
 }
+
+/**
+ * docs/37 phase B: WAVs spoken one after another (one per speaker turn) as one 16-bit mono track, with `gapMs` of
+ * silence between them. Each part is resampled to the first part's rate. `startsMs[i]` is where part i begins.
+ */
+export function joinWavs(parts: Buffer[], gapMs: number): { wav: Buffer; durationMs: number; sampleRate: number; startsMs: number[] } {
+  if (!parts.length) throw new Error('Nothing to join');
+  const decoded = parts.map((p) => decodeWav(p));
+  const rate = decoded[0]!.sampleRate;
+  const pcm = decoded.map((d) => resampleLinear(d.samples, d.sampleRate, rate));
+  const gap = Math.round((gapMs / 1000) * rate);
+  const out = new Float32Array(pcm.reduce((a, p) => a + p.length, 0) + gap * (pcm.length - 1));
+  const startsMs: number[] = [];
+  let at = 0;
+  pcm.forEach((p, i) => {
+    if (i) at += gap;
+    startsMs.push(Math.round((at / rate) * 1000));
+    out.set(p, at);
+    at += p.length;
+  });
+  return { wav: encodeWav16(out, rate), durationMs: Math.round((out.length / rate) * 1000), sampleRate: rate, startsMs };
+}

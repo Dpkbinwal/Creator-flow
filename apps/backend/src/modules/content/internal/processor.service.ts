@@ -1,11 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, CLAIM_VERDICTS, PermanentError, STORY_STYLE_PROMPTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
+import { BadOutputError, CLAIM_VERDICTS, PermanentError, STORY_STYLE_PROMPTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, voicesFor, voiceTurns, type NodeId, type ScriptLanguage } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
-import { AiGateway, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { AiGateway, joinWavs, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
 import { IntelService, quoteMatches } from '../../intel/public';
 import { LearningService } from '../../learning/public';
 import { MediaService } from '../../media/public';
@@ -413,12 +413,34 @@ export class ContentProcessor {
   private async voice(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const script = await this.latestScript(ctx, null);
     const language: ScriptLanguage = isScriptLanguage(script.language) ? script.language : 'en';
-    const text = (script.scenes as { text: string }[]).map((s) => s.text).join(' ');
+    const scenes = script.scenes as { text: string; voice?: string }[];
+    const text = scenes.map((s) => s.text).join(' ');
     const configured = ctx.project.voice ?? ctx.brand.defaultVoice;
     const voice = configured && VOICES.some((v) => v.id === configured) ? configured : defaultVoice(language);
     const speed = ctx.project.voiceSpeed || 1;
 
-    const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: 'Voice generation' }, 'speech', { kind: 'speech', text, voice, speed, language }, signal);
+    // docs/37 phase B: a line may name its own voice (a story character's); one speech call per run of lines in the
+    // same voice, joined with a short pause, then one alignment of the whole track. One voice = exactly as before.
+    const usable = new Set(voicesFor(language).map((v) => v.id));
+    const turns = voiceTurns(scenes.map((s) => s.text), scenes.map((s) => (s.voice && usable.has(s.voice) ? s.voice : voice)));
+    const spoken: { wav: Buffer; durationMs: number; providerId: string; simulated: boolean; calls: UsageCall[] } = { wav: Buffer.alloc(0), durationMs: 0, providerId: '', simulated: false, calls: [] };
+    if (turns.length === 1) {
+      const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: 'Voice generation' }, 'speech', { kind: 'speech', text, voice: turns[0]!.voice, speed, language }, signal);
+      Object.assign(spoken, { wav: tts.data.wav, durationMs: tts.data.durationMs, providerId: tts.providerId, simulated: tts.simulated, calls: [strip(tts)] });
+    } else {
+      const parts: Buffer[] = [];
+      for (const [k, t] of turns.entries()) {
+        const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: `Voice generation (${k + 1}/${turns.length})` }, 'speech', { kind: 'speech', text: t.text, voice: t.voice, speed, language }, signal);
+        parts.push(tts.data.wav);
+        spoken.calls.push(strip(tts));
+        spoken.providerId ||= tts.providerId;
+        spoken.simulated ||= tts.simulated;
+      }
+      const joined = joinWavs(parts, TURN_GAP_MS);
+      spoken.wav = joined.wav;
+      spoken.durationMs = joined.durationMs;
+    }
+    const tts = { data: spoken, providerId: spoken.providerId, simulated: spoken.simulated };
     const audio = await this.media.put({
       workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'audio', body: tts.data.wav, mime: 'audio/wav',
       durationMs: tts.data.durationMs, providerId: tts.providerId, licence: 'Apache 2.0 (Kokoro-82M)', idempotencyKey: `${ctx.sourceKey}:audio`,
@@ -428,10 +450,11 @@ export class ContentProcessor {
       workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'timings', body: Buffer.from(JSON.stringify({ words: align.data.words })), mime: 'application/json',
       providerId: align.providerId, idempotencyKey: `${ctx.sourceKey}:timings`,
     });
-    const calls = [strip(tts), strip(align)];
+    const calls = [...spoken.calls, strip(align)];
     const id = randomUUID();
+    const voices = [...new Set(turns.map((t) => t.voice))];
     return this.result(
-      { voiceTrackId: id, scriptId: script.id, scriptVersion: script.version, voice, speed, language, durationMs: tts.data.durationMs, words: align.data.words.length, audioAssetId: audio.id, timingsAssetId: timings.id, provider: tts.providerId, aligner: align.providerId, simulated: tts.simulated },
+      { voiceTrackId: id, scriptId: script.id, scriptVersion: script.version, voice, voices, turns: turns.length, speed, language, durationMs: tts.data.durationMs, words: align.data.words.length, audioAssetId: audio.id, timingsAssetId: timings.id, provider: tts.providerId, aligner: align.providerId, simulated: tts.simulated },
       calls,
       async (tx) => {
         const v = (await tx.voiceTrack.aggregate({ where: { videoId: ctx.project.videoId }, _max: { version: true } }))._max.version ?? 0;
@@ -446,6 +469,9 @@ export class ContentProcessor {
     );
   }
 }
+
+/** docs/37 phase B: the pause between two speakers' turns in a multi-voice track. */
+const TURN_GAP_MS = 250;
 
 /** A call's billing fields only (drops the payload, which may be a large audio buffer). */
 function strip(c: UsageCall & { data?: unknown; capability?: unknown }): UsageCall {

@@ -56,6 +56,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | F2 | Real Claude adapter | ✅ (needs a funded key) | 2026-11-27 | 2026-11-27 | **Done:** official `@anthropic-ai/sdk` 1.8.0 adapter for Claude Haiku/Sonnet/Opus 5.5; the gateway text path now reaches live adapters (content steps + Motion HTML); streaming, adaptive thinking, cacheable system prompt, cache-aware billing, error mapping. **8/8** against a local fake of the Messages API (incl. end to end with `AI_SIMULATE=false`); phase3 + phase4 **37/37**. Goes live with a key that has credits |
 | GA | Go-live | 🟡 ready to sign | 2026-11-27 | | **Software done; sign-offs pending:** Admin › Launch measures and records the go-live checklist (25 items) and the Business Owner's decision (refused while anything required blocks); UAT feedback per video; AI-content labels on posts (NFR-CMP-04); draft privacy/terms/data deletion pages + Meta deletion callback; production stack (Docker images, Cloudflare Tunnel, Redis password) and a start-up guard. GA API 8/8, GA browser 8/8. **M6 waits for** platform approvals, real keys, pilots/UAT and the sign-offs |
 | SM-A | Story Mode phase A ([37](37-Story-Mode-Plan.md)) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Story writer + bible + chapters-as-videos (16:9), versioned chapter scripts, run one/all chapters, web pages. story.spec 8/8; phase2/phase4/g3-formats/stage4/stage7/multi-video-p1 green. Phases B (multi-voice), C (join), D (consistency) next |
+| SM-B | Story Mode phase B: multi-voice ([37](37-Story-Mode-Plan.md) §7) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Each line in its speaker's voice (one speech call per turn, joined, one alignment), speaker-aware captions, per-line voice on line regenerate, voice change re-scripts affected chapters, "Hear" previews. story.spec 13/13; 12 voice/caption/render/contract suites 104/104 |
 
 ---
 
@@ -170,6 +171,16 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-24 — Story Mode phase B: multi-voice (docs/37 §7) ✅ built, not merged
+- Phase A committed and pushed first (`c11a63d`, `origin/feature/story-mode`).
+- **Voice step:** a script scene may carry `speaker` and `voice` (optional on `ScriptScene`). Consecutive lines in one voice form a turn (`voiceTurns`); one speech call per turn, joined with 250 ms gaps (`joinWavs`, ai-gateway public), aligned once. Single-voice scripts are unchanged (one call). Step output adds `voices`, `turns`.
+- **Story service:** character lines get their character's voice on the chapter script; the voice that speaks each line is part of the chapter's script key, so a voice change gives a new script version to the chapters that character speaks in (narrator change: all).
+- **Line regenerate** uses the line's own voice; the voice view lists each line's voice. `voiceLines` moved to `@cf/shared` with `speakerBreaks`; the edit step passes speaker breaks to captions, and every caption style ends a phrase there.
+- **Web:** "Hear" buttons for narrator and characters on the story bible, same-voice warning, updated "How a chapter is made"; voice page shows a voice chip per line when a track has several voices.
+- **Checks:** shared/backend/web `tsc` clean; `story.spec.ts` 13/13; caption-styles, g3-voice-line, g1-languages, render, phase4, phase5, stage6-voice-backlog, g3-brand-render, g3-intro-outro, stage7-contracts, g3-formats, stage2-interactive 104/104. Browser `e2e/story.mjs`: no errors, narrator preview plays, no overflow at 390 px.
+- **Not done:** phase C (join chapters), D (reference images, hero clips, music).
+
 
 ### 2026-12-24 — Story Mode phase A (docs/37) ✅ built, not merged
 - **Where:** worktree `creatorflow-story`, branch `feature/story-mode` from dev `cec6ab6`. Own databases `creatorflow_story` / `creatorflow_story_test`, ports web 3200 / API 4200, queue prefix `cfstory`. Migration range **0090–0099** reserved for Story Mode.

@@ -8,7 +8,10 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 import type TestAgent from 'supertest/lib/agent';
-import { storyChapterCount, storyProblems, StoryDraft, type StoryView } from '@cf/shared';
+import { speakerBreaks, storyChapterCount, storyProblems, StoryDraft, voiceTurns, type StoryView, type VoiceView } from '@cf/shared';
+import { joinWavs } from '../src/modules/ai-gateway/public';
+import { encodeWav16, parseWav } from '../src/modules/ai-gateway/internal/engines/wav';
+import { captionsAss } from '../src/modules/render/internal/captions';
 import { AppModule } from '../src/app.module';
 import { configureHttp } from '../src/bootstrap';
 import { hashPassword } from '../src/modules/auth/public';
@@ -72,6 +75,43 @@ describe('story writer simulator', () => {
     expect(d.chapters).toHaveLength(storyChapterCount(minutes));
     expect(storyProblems(d)).toEqual([]);
     expect(d.bible.characters.every((c) => c.voice !== 'bm_george')).toBe(true); // the narrator's voice is not reused
+  });
+});
+
+describe('multi-voice pieces (docs/37 phase B)', () => {
+  it('groups consecutive lines in the same voice into one turn', () => {
+    expect(voiceTurns(['a', 'b', 'c', 'd'], ['n', 'n', 'x', 'n'])).toEqual([
+      { voice: 'n', text: 'a b', from: 0, to: 1 }, { voice: 'x', text: 'c', from: 2, to: 2 }, { voice: 'n', text: 'd', from: 3, to: 3 },
+    ]);
+    expect(voiceTurns(['a', 'b'], ['n', 'n'])).toHaveLength(1);
+  });
+
+  it('joins turns into one track with a pause between, resampling to the first rate', () => {
+    const tone = (ms: number, rate: number) => encodeWav16(new Float32Array(Math.round((ms / 1000) * rate)).fill(0.25), rate);
+    const j = joinWavs([tone(500, 24_000), tone(300, 16_000), tone(200, 24_000)], 250);
+    expect(j.sampleRate).toBe(24_000);
+    expect(j.startsMs).toEqual([0, 750, 1300]);
+    expect(j.durationMs).toBe(1500);
+    expect(parseWav(j.wav).durationMs).toBe(1500);
+  });
+
+  it('captions break where another speaker starts, even mid-sentence', () => {
+    const words = ['The', 'lamp', 'went', 'dark', 'Who', 'is', 'there'].map((w, i) => ({ w, s: i * 0.4, e: i * 0.4 + 0.3 }));
+    const scenes = [{ text: 'The lamp went dark', speaker: 'narrator' }, { text: 'Who is there', speaker: 'c1', voice: 'af_bella' }];
+    const breaks = speakerBreaks(scenes, words, 3000);
+    expect(breaks).toHaveLength(1);
+    expect(breaks[0]).toBeGreaterThan(1.5);
+    expect(breaks[0]).toBeLessThan(1.6);
+    expect(speakerBreaks([{ text: 'a b c', speaker: 'narrator' }, { text: 'd e', speaker: 'narrator' }], words.slice(0, 5), 2000)).toEqual([]);
+    for (const style of ['karaoke', 'clean'] as const) {
+      const lines = (b?: number[]) => captionsAss({ words, width: 1920, height: 1080, style, breaks: b }).split('\n').filter((l) => l.startsWith('Dialogue:'));
+      expect(lines()).toHaveLength(1); // no punctuation, no pause: one phrase
+      const split = lines(breaks);
+      expect(split).toHaveLength(2);
+      expect(split[0]).toContain('dark');
+      expect(split[0]).not.toContain('Who');
+      expect(split[1]).toContain('Who');
+    }
   });
 });
 
@@ -170,6 +210,54 @@ describe('Story Mode (docs/37 phase A)', () => {
     expect(v.chapters[0]).toMatchObject({ state: 'in_review', runId: r.body.runId, stale: false });
     // Starting the same chapter again while it waits is refused; "start all" skips it and starts the rest.
     expect((await send(s, 'post', `/stories/${story.id}/chapters/1/runs`, {})).status).toBe(409);
+  });
+
+  it('phase B: each line is spoken in its speaker\'s voice, one speech call per turn, then one alignment', async () => {
+    story = (await get(s, `/stories/${story.id}`)).body;
+    const ch = story.chapters[0];
+    const script = await prisma.script.findFirstOrThrow({ where: { videoId: ch.videoId! }, orderBy: { version: 'desc' } });
+    const scenes = script.scenes as { text: string; speaker: string; voice?: string }[];
+    const own = new Map(story.bible.characters.map((c) => [c.id, c.voice]));
+    expect(story.bible.characters.some((c) => c.voice && c.voice !== story.narratorVoice)).toBe(true);
+    scenes.forEach((sc, k) => {
+      expect(sc.speaker).toBe(ch.lines[k].speaker);
+      expect(sc.voice).toBe(sc.speaker === 'narrator' ? undefined : own.get(sc.speaker) ?? undefined);
+    });
+    const voices = scenes.map((sc) => sc.voice ?? story.narratorVoice);
+    const turns = voiceTurns(scenes.map((sc) => sc.text), voices);
+    expect(turns.length).toBeGreaterThan(1);
+
+    const run = (await get(s, `/runs/${ch.runId}`)).body as Run;
+    const out = run.steps.find((x) => x.node === 'voice')!.output;
+    expect(out).toMatchObject({ voice: story.narratorVoice, turns: turns.length });
+    expect([...out.voices].sort()).toEqual([...new Set(voices)].sort());
+    const usage = await prisma.aiUsage.findMany({ where: { runId: ch.runId! } });
+    expect(usage.filter((u) => 'chars' in (u.units as object))).toHaveLength(turns.length);
+    expect(usage.filter((u) => 'minutes' in (u.units as object))).toHaveLength(1);
+
+    const track = (await get(s, `/videos/${ch.videoId}/voice`)).body as VoiceView;
+    expect(track.voice).toBe(story.narratorVoice);
+    expect(track.lines.map((l) => l.voice)).toEqual(voices);
+    expect(track.lines[0].startMs).toBe(0);
+    expect(track.lines.at(-1)!.endMs).toBe(track.durationMs);
+  });
+
+  it('phase B: changing a character\'s voice re-scripts only the chapters they speak in', async () => {
+    const speakerOf = (no: number) => new Set(story.chapters[no - 1].lines.map((l) => l.speaker));
+    const c = story.bible.characters.find((x) => speakerOf(1).has(x.id))!;
+    const next = story.bible.characters.map((x) => x.voice).concat('af_heart', 'am_fenrir', 'bf_emma').find((v) => v && v !== c.voice && v !== story.narratorVoice)!;
+    const counts = async () => Promise.all(story.chapters.map((x) => prisma.script.count({ where: { videoId: x.videoId! } })));
+    const before = await counts();
+    const bible = { ...story.bible, characters: story.bible.characters.map((x) => (x.id === c.id ? { ...x, voice: next } : x)) };
+    const r = await send(s, 'patch', `/stories/${story.id}`, { bible }, etag);
+    expect(r.status).toBe(200);
+    etag = r.headers.etag;
+    story = r.body;
+    const after = await counts();
+    story.chapters.forEach((x, k) => expect(after[k] - before[k]).toBe(speakerOf(x.chapterNo).has(c.id) ? 1 : 0));
+    const latest = await prisma.script.findFirstOrThrow({ where: { videoId: story.chapters[0].videoId! }, orderBy: { version: 'desc' } });
+    expect((latest.scenes as { speaker: string; voice?: string }[]).filter((x) => x.speaker === c.id).every((x) => x.voice === next)).toBe(true);
+    expect(story.chapters[0].stale).toBe(true); // its voice-over used the old voice
   });
 
   it('editing a storyboarded chapter marks it stale until it runs again', async () => {

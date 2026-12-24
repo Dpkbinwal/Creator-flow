@@ -9,7 +9,7 @@ import {
 } from '@cf/shared';
 import { Icon } from '../../../../components/icons';
 import { cx, StatTile, UnsavedBar } from '../../../../components/list-kit';
-import { ArcStrip, ChapterState, charColor, fmtDur, genreLabel, STYLE_INFO, Swatch } from '../../../../components/story';
+import { ArcStrip, ChapterState, charColor, fmtDur, genreLabel, HearVoice, STYLE_INFO, Swatch } from '../../../../components/story';
 import { Badge, Button, Card, ErrorBanner, Input, PageHeader, Select, Skeleton, Textarea } from '../../../../components/ui';
 import { api } from '../../../../lib/api';
 import { useLive } from '../../../../lib/live';
@@ -60,6 +60,11 @@ export default function StoryPage() {
   const places = draft.bible.places;
   const voices = voicesFor(story.language);
   const view = (no: number) => story.chapters.find((c) => c.chapterNo === no)!;
+  // docs/37 phase B: a sample line for each speaker's voice preview, and voices two speakers would share.
+  const firstLine = (speaker: string) => draft.chapters.flatMap((c) => c.lines).find((l) => l.speaker === speaker)?.text ?? '';
+  const sameVoice = (c: StoryBible['characters'][number]) =>
+    !c.voice ? null : c.voice === draft.narratorVoice ? 'the narrator' : chars.find((o) => o.id !== c.id && o.voice === c.voice)?.name ?? null;
+  const voiced = chars.filter((c) => c.voice);
   const estOf = (ch: StoryChapter) => Math.round(ch.lines.map((l) => l.text).join(' ').split(/\s+/).filter(Boolean).length / wordsPerSecond);
   const totalSec = draft.chapters.reduce((t, c) => t + estOf(c), 0);
   const setChapter = (no: number, f: (c: StoryChapter) => StoryChapter) => setDraft((d) => d && { ...d, chapters: d.chapters.map((c) => (c.chapterNo === no ? f(structuredClone(c)) : c)) });
@@ -207,9 +212,12 @@ export default function StoryPage() {
             <p className="mb-3 text-sm text-fg-2">These looks are repeated in every scene, so characters and places stay the same across chapters.</p>
             <label className="mb-3 block text-sm">
               <span className="mb-1 block text-fg-2">Narrator</span>
-              <Select value={draft.narratorVoice} onChange={(e) => setDraft({ ...draft, narratorVoice: e.target.value })} className="h-8 text-sm">
-                {voices.map((v) => <option key={v.id} value={v.id}>{v.label} · {v.accent}</option>)}
-              </Select>
+              <span className="flex items-center gap-1.5">
+                <Select value={draft.narratorVoice} onChange={(e) => setDraft({ ...draft, narratorVoice: e.target.value })} className="h-8 min-w-0 flex-1 text-sm">
+                  {voices.map((v) => <option key={v.id} value={v.id}>{v.label} · {v.accent}</option>)}
+                </Select>
+                <HearVoice projectId={story.projectId} voice={draft.narratorVoice} text={firstLine('narrator')} label="the narrator" />
+              </span>
             </label>
             <ul className="space-y-3">
               {chars.map((c, k) => (
@@ -220,10 +228,14 @@ export default function StoryPage() {
                   </div>
                   <p className="mb-1.5 text-xs text-fg-2">{c.role}</p>
                   <Textarea rows={3} value={c.look} maxLength={400} onChange={(e) => setBible((b) => { b.characters[k].look = e.target.value; return b; })} className="text-sm" aria-label={`${c.name}'s look`} />
-                  <Select value={c.voice ?? ''} onChange={(e) => setBible((b) => { b.characters[k].voice = e.target.value || null; return b; })} className="mt-1.5 h-7 text-sm" aria-label={`${c.name}'s voice`}>
-                    <option value="">Narrator reads their lines</option>
-                    {voices.map((v) => <option key={v.id} value={v.id}>{v.label} · {v.gender}</option>)}
-                  </Select>
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <Select value={c.voice ?? ''} onChange={(e) => setBible((b) => { b.characters[k].voice = e.target.value || null; return b; })} className="h-7 min-w-0 flex-1 text-sm" aria-label={`${c.name}'s voice`}>
+                      <option value="">Narrator reads their lines</option>
+                      {voices.map((v) => <option key={v.id} value={v.id}>{v.label} · {v.gender}</option>)}
+                    </Select>
+                    {c.voice && <HearVoice projectId={story.projectId} voice={c.voice} text={firstLine(c.id)} label={c.name} />}
+                  </div>
+                  {sameVoice(c) && <p className="mt-1 text-xs text-warn">Same voice as {sameVoice(c)}: listeners may not tell them apart.</p>}
                 </li>
               ))}
             </ul>
@@ -241,7 +253,7 @@ export default function StoryPage() {
             <p className="mb-1 font-medium text-fg">How a chapter is made</p>
             <ol className="list-decimal space-y-1 pl-4">
               <li>Storyboard from the lines and the bible (16:9).</li>
-              <li>Voice: the narrator reads the chapter{chars.some((c) => c.voice) ? `; character voices (${chars.filter((c) => c.voice).map((c) => `${c.name}: ${voiceName(c.voice)}`).join(', ')}) arrive in the next update` : ''}.</li>
+              <li>Voice: {voiceName(draft.narratorVoice)} narrates{voiced.length ? <>; {voiced.map((c) => `${c.name} speaks as ${voiceName(c.voice)}`).join(', ')}</> : ''}{chars.length > voiced.length ? '. Characters without a voice are read by the narrator' : ''}. Captions change with each speaker. Changing a voice marks the chapters it speaks in for another run.</li>
               <li>Pictures and camera moves, the edit, quality checks.</li>
               <li>The client approves the chapter. Approved chapters are joined into the full story.</li>
             </ol>
