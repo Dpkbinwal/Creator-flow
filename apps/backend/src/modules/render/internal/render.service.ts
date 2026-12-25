@@ -14,6 +14,7 @@ import { parseWavHeader } from './audio';
 import { assemble as assembleVideo, assembleFiles as assembleVideoFiles, type AssembleFiles } from './assemble';
 import { BrowserPool, LoadTimeout } from './browser';
 import { captionsAss as buildCaptions, type CaptionsInput } from './captions';
+import { cutShort as cutShortFile, extractAudio as extractAudioFile, type CutShortInput } from './clip';
 import { encodeWithFallback, ffmpeg, isJpeg, isPng, probeFile } from './ffmpeg';
 import { renderMotion as renderMotionFrames, renderMotionShared as renderMotionSharedFrames, validateMotion as validateMotionPage, type SegmentStoreFor } from './motion';
 import { cinematicFilter, frameCount, kenBurnsFilter } from './motion-still';
@@ -285,6 +286,17 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** docs/38 §3.2: the audio of a long video as 16 kHz mono WAV for speech recognition (null: the file has no sound). */
+  async extractAudio(inFile: string, outFile: string, signal: AbortSignal): Promise<{ durationMs: number } | null> {
+    return this.heavy(signal, 30 * 60_000, () => TransientError('Audio extraction timed out'), (scope) => extractAudioFile(path.resolve(inFile), path.resolve(outFile), scope));
+  }
+
+  /** docs/38 §3.2: one moment of a long video → a 9:16 short (cut, reframed by mode, captions burned in, loudness-levelled). */
+  async cutShort(inFile: string, outFile: string, input: CutShortInput, signal: AbortSignal): Promise<{ durationMs: number }> {
+    assertDims(input.width, input.height, input.fps);
+    return this.heavy(signal, 20 * 60_000, () => TransientError('Cutting the short timed out'), (scope) => cutShortFile(path.resolve(inFile), path.resolve(outFile), input, this.opts.workDir, scope));
+  }
+
   /** docs/29 §7 V12: final assembly from files on disk to `outFile` (see assembleFiles). */
   async assembleFiles(input: AssembleFiles, outFile: string, signal: AbortSignal): Promise<{ durationMs: number }> {
     assertDims(input.width, input.height, input.fps);
@@ -412,6 +424,22 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
   ): Promise<{ mp4: Buffer; durationMs: number }> {
     assertDims(input.width, input.height, input.fps);
     return this.heavy(signal, 15 * 60_000, () => TransientError('Final assembly timed out'), (scope) => assembleVideo(input, this.opts.workDir, scope));
+  }
+
+  // ---------------- documents ----------------
+
+  /**
+   * docs/38 §3.9: a static HTML document → A4 PDF in the same locked-down Chromium (no network: inline CSS and data:
+   * images only). Not on the heavy-job semaphore: a one-page document takes well under a second and a client waiting
+   * for a PDF should not queue behind video renders.
+   */
+  async pdfFromHtml(html: string, opts: { timeoutMs?: number } = {}): Promise<Buffer> {
+    const sb = await this.pool.load(html, 1240, 1754, opts.timeoutMs ?? 20_000);
+    try {
+      return Buffer.from(await sb.page.pdf({ format: 'A4', printBackground: true, preferCSSPageSize: true, margin: { top: '0', right: '0', bottom: '0', left: '0' } }));
+    } finally {
+      await sb.close();
+    }
   }
 
   // ---------------- inspection ----------------

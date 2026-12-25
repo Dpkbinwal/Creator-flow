@@ -95,7 +95,8 @@ export class RunsService implements OnModuleInit {
 
   // ───────────── start (POST /videos/:videoId/runs; POST /projects/:id/runs = the project's newest video) ─────────────
 
-  async start(a: AuthContext, ref: { videoId: string } | { projectId: string }, input: z.output<typeof StartRunBody>) {
+  /** `stepGuidance` (docs/38 Create chat): a note for a step's first run, e.g. the look the person asked for, read by the storyboard step. */
+  async start(a: AuthContext, ref: { videoId: string } | { projectId: string }, input: z.output<typeof StartRunBody>, opts: { stepGuidance?: Partial<Record<NodeId, string>> } = {}) {
     const { project, video, settings } = await resolveVideo(this.prisma, a.workspaceId, ref);
     const projectId = project.id;
     if (project.status === 'archived') throw conflict('INVALID_TRANSITION', 'This project is archived.');
@@ -123,7 +124,7 @@ export class RunsService implements OnModuleInit {
           },
         });
         await tx.workflowStep.createMany({
-          data: NODES.map((n, i) => ({ runId: r.id, workspaceId: a.workspaceId, node: n.id, position: i, status: enabled.has(n.id) ? 'pending' : 'disabled' })),
+          data: NODES.map((n, i) => ({ runId: r.id, workspaceId: a.workspaceId, node: n.id, position: i, status: enabled.has(n.id) ? 'pending' : 'disabled', guidance: opts.stepGuidance?.[n.id]?.slice(0, 1000) ?? null })),
         });
         await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'run.start', targetType: 'run', targetId: r.id, after: { projectId, videoId: video.id, templateKey: input.templateKey, nodes: [...enabled] }, ip: a.ip }, tx);
         return r;

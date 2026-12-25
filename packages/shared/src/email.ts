@@ -165,14 +165,40 @@ export const EMAIL_TEMPLATES: EmailTemplateDef[] = [
     key: 'client.report', name: 'Client results report', category: 'Team', trigger: 'A report link with "email it monthly" is due (start of each month)', canDisable: true,
     vars: [v('clientName', 'Client name', 'Brewline Coffee'), workspace, v('period', 'The period covered', 'the last 30 days'),
       v('views', 'Views in the period', '48,210'), v('posts', 'Posts in the period', '12'),
-      v('link', 'Report link', 'https://app.creatorflow.ai/report/…', { required: true, secret: true }), v('expiresAt', 'When the link stops working', 'Wed, 31 Dec 2027')],
+      v('link', 'Report link', 'https://app.creatorflow.ai/report/…', { required: true, secret: true }), v('expiresAt', 'When the link stops working', 'Wed, 31 Dec 2027'),
+      // docs/38 §3.9: the report's one-line summary of the month (empty when the summary section is off).
+      v('summary', 'The month in one line', 'Views grew 38% on the 30 days before, and Instagram brought the most views.')],
     defaults: {
       subject: '{{workspaceName}}: your results for {{period}}', preheader: '{{views}} views across {{posts}} posts.',
       blocks: [
         { type: 'heading', text: 'Your results' },
         { type: 'paragraph', text: 'Hi {{clientName}}, here is how your videos did over {{period}}: {{views}} views across {{posts}} posts.' },
+        { type: 'callout', tone: 'info', text: '{{summary}}', if: 'summary' },
         { type: 'button', label: 'Open the report', url: '{{link}}' },
         { type: 'small', text: 'A private link from {{workspaceName}}, no account needed. It works until {{expiresAt}}.' },
+      ],
+    },
+  },
+  {
+    // docs/38 §3.8 Engagement inbox: a comment the team marked as a sales lead, forwarded to the client.
+    key: 'client.lead', name: 'New lead from a comment', category: 'Team', trigger: 'The team sends a comment from the Inbox to the client as a lead', canDisable: true,
+    vars: [v('clientName', 'Client name', 'Brewline Coffee'), workspace, v('senderName', 'Who sent it', 'Arjun Mehta'),
+      v('platform', 'Where it was posted', 'Instagram'), v('authorName', 'Who wrote the comment', 'R. K.'), v('authorHandle', 'Their handle (optional)', '@rk_eats'),
+      v('comment', 'The comment', 'Do you do this setup for restaurants too? We have 3 outlets in Pune.'),
+      v('videoTitle', 'The video it is on', '3 AI tools for cafés'), v('reason', 'Why it looks like a lead', 'Asks about a service and names a business size.'),
+      v('link', 'Link to the comment or post (optional)', 'https://www.instagram.com/p/…')],
+    defaults: {
+      subject: 'New lead on {{platform}}: {{authorName}}', preheader: '{{comment}}',
+      blocks: [
+        { type: 'heading', text: 'A possible customer commented' },
+        { type: 'paragraph', text: 'Hi {{clientName}}, {{senderName}} at {{workspaceName}} spotted this comment on your video **{{videoTitle}}** and thinks it is worth a reply from you.' },
+        { type: 'callout', tone: 'info', text: '“{{comment}}”' },
+        { type: 'keyValue', rows: [
+          { label: 'From', value: '{{authorName}}' }, { label: 'Handle', value: '{{authorHandle}}', if: 'authorHandle' },
+          { label: 'Platform', value: '{{platform}}' }, { label: 'Why it looks like a lead', value: '{{reason}}', if: 'reason' },
+        ] },
+        { type: 'button', label: 'Open the comment', url: '{{link}}', if: 'link' },
+        { type: 'small', text: 'Reply to them directly on {{platform}}. Sent by {{workspaceName}} from the CreatorFlow inbox.' },
       ],
     },
   },

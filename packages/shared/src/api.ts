@@ -216,7 +216,11 @@ export type ErrorCode =
   // multi-tenant SaaS (ADR-010)
   | 'NO_WORKSPACE' | 'WORKSPACE_SUSPENDED' | 'EMAIL_UNVERIFIED' | 'READ_ONLY' | 'PLAN_LIMIT' | 'INVITE_INVALID' | 'MFA_REQUIRED'
   // docs/35 G23: a loop guard (regenerations per step) was reached
-  | 'LIMIT_REACHED';
+  | 'LIMIT_REACHED'
+  // docs/38 §3.2: a link the Clip finder will not download (YouTube and other video sites: upload the file instead)
+  | 'SOURCE_UNSUPPORTED'
+  // docs/38 §3.4 Dub studio: the source has no approved/final version; a cloned voice without the speaker's consent; a language without a voice
+  | 'DUB_SOURCE_NOT_APPROVED' | 'VOICE_CONSENT_REQUIRED' | 'LANGUAGE_UNSUPPORTED';
 export interface ApiErrorBody {
   error: { code: ErrorCode; message: string; details?: unknown; requestId?: string };
 }

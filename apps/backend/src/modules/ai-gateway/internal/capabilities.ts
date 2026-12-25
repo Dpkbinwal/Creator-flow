@@ -12,7 +12,7 @@ export function fit(def: ProviderDef, request: CallRequest): Fit {
   // Licence: weights that forbid commercial use never make client work (e.g. FLUX.1 [dev]).
   if (!def.licence.commercial) return { ok: false, reason: `its licence (${def.licence.name}) does not allow commercial use` };
   // FR-SCR-02: a voice / alignment engine that does not speak the language is skipped, never mispronounces.
-  const lang = request.kind === 'speech' || request.kind === 'transcribe' ? request.language : null;
+  const lang = request.kind === 'speech' || request.kind === 'transcribe' ? request.language : request.kind === 'asr' ? request.language ?? null : null;
   if (lang && def.languages && !def.languages.includes(lang)) return { ok: false, reason: `does not speak ${languageDef(lang).label}` };
   // docs/27: a call with images needs a model that can see them.
   if (request.kind === 'text' && request.images?.length && !def.vision) return { ok: false, reason: 'cannot read images' };

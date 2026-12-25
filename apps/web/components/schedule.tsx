@@ -21,7 +21,7 @@ const toDraft = (v: ScheduleView): Draft => {
   const b = v.schedule ?? v.defaults;
   return {
     enabled: b.enabled, timezone: b.timezone, slots: b.slots, accountIds: b.accountIds, startDate: b.startDate, endDate: b.endDate, leadHours: b.leadHours,
-    approvalMode: b.approvalMode, autoApprove: b.autoApprove, lateDefault: b.lateDefault, lateMaxHours: b.lateMaxHours, dailyBudgetCap: b.dailyBudgetCap,
+    topicSource: b.topicSource ?? 'backlog', approvalMode: b.approvalMode, autoApprove: b.autoApprove, lateDefault: b.lateDefault, lateMaxHours: b.lateMaxHours, dailyBudgetCap: b.dailyBudgetCap,
     topics: (b.topicQueue ?? []).join('\n'),
   };
 };
@@ -123,8 +123,12 @@ export function PostingScheduleCard({ project }: { project: Project }) {
             <Field label="End (optional)" error={fe.endDate}><Input type="date" value={d.endDate ?? ''} onChange={(e) => set({ endDate: e.target.value || null })} /></Field>
           </div>
 
-          <Field label="Topics to use first (one per line)" error={fe.topicQueue} hint="Each new video takes the next topic. When the list is empty, videos come from ideas researched on the project brief.">
+          <Field label="Topics to use first (one per line)" error={fe.topicQueue} hint="Each new video takes the next topic. When the list is empty, the topic comes from the source below.">
             <Textarea rows={3} value={d.topics} placeholder={'Diwali offer: 20% off mixers\nCustomer review: the 5-in-1 mixer'} onChange={(e) => set({ topics: e.target.value })} />
+          </Field>
+
+          <Field group label="When the list is empty, topics come from" hint={d.topicSource === 'backlog' ? 'Ideas researched on the project brief (researched by the run when none are left).' : d.topicSource === 'opportunities' ? "The client's best intel opportunities, never the same one twice in 60 days; then the idea backlog." : 'Intel opportunities and backlog ideas in turn, each filling in when the other runs out.'}>
+            <Segmented value={d.topicSource} onChange={(x) => set({ topicSource: x as Draft['topicSource'] })} options={[['backlog', 'Idea backlog'], ['opportunities', 'Intel opportunities'], ['both', 'Both']]} />
           </Field>
 
           <div className="grid gap-4 sm:grid-cols-2">

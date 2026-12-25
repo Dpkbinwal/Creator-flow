@@ -183,7 +183,10 @@ export const SaveScriptBody = z
     hook: ScriptBody.shape.hook,
     body: ScriptBody.shape.body,
     cta: ScriptBody.shape.cta,
-    scenes: ScriptBody.shape.scenes,
+    // docs/38 §3.3: a scene may name a Media Library picture or clip (e.g. a product photo); the Storyboard step uses
+    // it for that scene instead of generating one. Assets of other workspaces or other kinds are ignored.
+    // Scenes are renumbered in order on save, so sceneNo may be left out.
+    scenes: z.array(ScriptScene.extend({ sceneNo: ScriptScene.shape.sceneNo.optional(), assetId: z.string().uuid().nullish() })).min(3).max(20),
   })
   .strict();
 export const PatchSceneBody = z

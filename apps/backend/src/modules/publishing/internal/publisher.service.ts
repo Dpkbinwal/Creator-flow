@@ -181,7 +181,9 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
       const bytes = await this.media.getBuffer(v.assetId);
       if (sha(bytes) !== ap.sha256) throw new AppError(409, 'APPROVAL_REQUIRED', 'The file about to be uploaded does not match the approved version (hash mismatch). Upload stopped.', { mediaVersionId: v.id });
       const caption = `${p.caption}${p.hashtags.length ? `\n\n${p.hashtags.join(' ')}` : ''}`;
-      return { tag: attempt.tag, title: p.title, caption: `${caption}\n${attempt.tag}`.trim(), assetId: v.assetId, bytes, visibility: p.visibility, synthetic: p.aiDisclosure };
+      // docs/38 §3.7: Instagram takes the cover with the container (a URL Meta fetches within the hour); YouTube gets it after (applyCover).
+      const coverUrl = platform === 'instagram' && !adapter.simulated && p.coverAssetId ? await this.media.signedUrl(p.coverAssetId, 3600).catch(() => null) : null;
+      return { tag: attempt.tag, title: p.title, caption: `${caption}\n${attempt.tag}`.trim(), assetId: v.assetId, bytes, visibility: p.visibility, synthetic: p.aiDisclosure, coverUrl };
     };
 
     if (attempt.state === 'published') return this.finish(p, attempt, attempt.externalPostId!);
@@ -260,6 +262,38 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
     metrics.posts.inc({ platform, outcome: 'published' });
     await this.audit.record({ workspaceId: p.workspaceId, actorKind: 'system', action: 'post.published', targetType: 'post', targetId: p.id, after: { platform, externalId, mediaVersionId: p.mediaVersionId, accountId: p.accountId } });
     this.posts.changed({ id: p.id, workspaceId: p.workspaceId, status: 'published' });
+    // After the post is recorded as published, and never able to undo that (a throw here would reach failure()).
+    await this.applyCover(p, externalId).catch((e) => logger.warn({ postId: p.id, err: (e as Error).message }, 'post cover step failed'));
+  }
+
+  /**
+   * docs/38 §3.7: the post's cover picture (Post.coverAssetId), set on platforms that take it after the upload (YouTube
+   * thumbnails.set). Never fatal: the video is already live, so a refused cover is written to the attempt's log and
+   * audited as post.cover_failed, and the post stays published.
+   */
+  private async applyCover(p: Post, externalId: string) {
+    if (!p.coverAssetId) return;
+    const account = await this.prisma.socialAccount.findUnique({ where: { id: p.accountId } });
+    if (!account) return;
+    const adapter = this.accounts.adapterFor(account);
+    if (!adapter.setCover) return;
+    const note = async (message: string) => {
+      const attempt = await this.prisma.publishAttempt.findUnique({ where: { postId: p.id } });
+      if (attempt) await this.event(attempt, message);
+    };
+    try {
+      const asset = await this.media.findInWorkspace(p.coverAssetId, p.workspaceId);
+      if (!asset) throw new Error('the cover picture no longer exists');
+      const ref = this.accounts.ref(account);
+      ref.accessToken = await this.accounts.accessToken(account);
+      await adapter.setCover(ref, externalId, { assetId: asset.id, bytes: await this.media.getBuffer(asset.id), mime: asset.mime });
+      await note('Cover set');
+    } catch (e) {
+      const message = (e as Error).message ?? String(e);
+      logger.warn({ postId: p.id, err: message }, 'post cover not set');
+      await note(`Published, but the cover was not set: ${message}`).catch(() => {});
+      await this.audit.record({ workspaceId: p.workspaceId, actorKind: 'system', action: 'post.cover_failed', targetType: 'post', targetId: p.id, after: { platform: p.platform, error: message } }).catch(() => {});
+    }
   }
 
   private async failure(id: string, e: unknown) {

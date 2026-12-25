@@ -324,7 +324,10 @@ export class ContentProcessor {
 
   private async storyboard(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const script = await this.latestScript(ctx, 'storyboard-artist');
-    const scenes = (script.scenes as { sceneNo: number; text: string; caption: string }[]).map((s) => ({ ...s, estMs: estimateSpeechMs(s.text, script.language) }));
+    const scriptScenes = script.scenes as { sceneNo: number; text: string; caption: string; assetId?: string }[];
+    const scenes = scriptScenes.map((s) => ({ sceneNo: s.sceneNo, text: s.text, caption: s.caption, estMs: estimateSpeechMs(s.text, script.language) }));
+    // docs/38 §3.3: a script scene that names a Media Library asset (a product photo) uses it for that scene.
+    const sceneAsset = (k: number) => scriptScenes[k]?.assetId ?? null;
     const totalMs = script.estDurationMs;
     // docs/27 phase D: the project's approved look steers the storyboard (visual language, original character, mix).
     const look = await this.provide(ctx, 'storyboard-artist', 'style_look', '', () => this.looks.active(ctx.project.id));
@@ -348,7 +351,7 @@ export class ContentProcessor {
     if (main && value.scenes.some((s) => s.hasCharacter)) value.character = { description: main.description.slice(0, 600) };
     const cards = this.library.tag(value.scenes.map((s, k) => ({
       ...s, sceneNo: k + 1, durationMs: durations[k], narration: scenes[k]?.text ?? '', caption: scenes[k]?.caption ?? '',
-      videoModeOverride: s.videoModeOverride ?? (graphic.has(k + 1) ? ('motion' as const) : null),
+      videoModeOverride: s.videoModeOverride ?? (graphic.has(k + 1) ? ('motion' as const) : null), assetId: sceneAsset(k),
     })), library);
     const characterRef = main && value.character && main.referenceAssetId ? main.referenceAssetId : null;
     const id = randomUUID();
@@ -362,7 +365,7 @@ export class ContentProcessor {
           data: {
             id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, scriptId: script.id, version: v + 1, style: value.style,
             character: value.character ? json(value.character) : Prisma.DbNull, characterRefAssetId: characterRef, source: 'generated', providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
-            scenes: { create: cards.map((c) => ({ workspaceId: ctx.project.workspaceId, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt, camera: c.camera, movement: c.movement, transition: c.transition, hasCharacter: c.hasCharacter, videoModeOverride: c.videoModeOverride, entityIds: c.entityIds })) },
+            scenes: { create: cards.map((c) => ({ workspaceId: ctx.project.workspaceId, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt, camera: c.camera, movement: c.movement, transition: c.transition, hasCharacter: c.hasCharacter, videoModeOverride: c.videoModeOverride, assetId: c.assetId, entityIds: c.entityIds })) },
           },
         });
       },

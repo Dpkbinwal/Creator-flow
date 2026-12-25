@@ -22,6 +22,10 @@ export type LateDecision = (typeof LATE_DECISIONS)[number];
 export const APPROVAL_MODES = ['team', 'client'] as const;
 export type ScheduleApprovalMode = (typeof APPROVAL_MODES)[number];
 
+/** docs/38 §3.5 Autopilot: where a scheduled video's topic comes from once the topic queue is empty. */
+export const TOPIC_SOURCES = ['backlog', 'opportunities', 'both'] as const;
+export type TopicSource = (typeof TOPIC_SOURCES)[number];
+
 /** Hard ceiling for every plan and override (ADR-013): videos published per client per day, in the client's timezone. */
 export const MAX_VIDEOS_PER_CLIENT_PER_DAY = 6;
 
@@ -103,6 +107,7 @@ export const PostingScheduleBody = z
     endDate: z.string().regex(YMD).nullable().default(null),
     leadHours: z.number().int().min(1).max(168).default(36),
     topicQueue: z.array(z.string().trim().min(3).max(300)).max(500).default([]),
+    topicSource: z.enum(TOPIC_SOURCES).default('backlog'),
     approvalMode: z.enum(APPROVAL_MODES).default('team'),
     autoApprove: z.boolean().default(false),
     lateDefault: z.enum(LATE_DECISIONS).default('post_late'),

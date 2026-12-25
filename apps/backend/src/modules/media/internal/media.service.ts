@@ -427,6 +427,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
         UNION ALL SELECT 'a style' FROM style_packs WHERE character_sheet_asset_id = ${assetId}::uuid
         UNION ALL SELECT 'a style score' FROM style_scores WHERE render_asset_id = ${assetId}::uuid
         UNION ALL SELECT 'a client export' FROM client_offboardings WHERE export_asset_id = ${assetId}::uuid
+        UNION ALL SELECT 'a Clip finder video' FROM source_videos WHERE asset_id = ${assetId}::uuid
       ) u GROUP BY what ORDER BY what`;
     return rows.map((r) => ({ what: r.what, count: r.n }));
   }

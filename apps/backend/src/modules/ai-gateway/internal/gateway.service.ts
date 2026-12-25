@@ -55,6 +55,7 @@ function unitsFor(r: CallRequest, _when: 'estimate'): Record<string, number> {
     case 'text': return { tokensIn: tokens(r.system + r.user) + (r.images?.length ?? 0) * 1600, tokensOut: r.maxOutTokens };
     case 'speech': return { chars: r.text.length };
     case 'transcribe': return { minutes: r.durationMs / 60_000 };
+    case 'asr': return { minutes: r.durationMs / 60_000 };
     case 'image': return { images: 1 };
     case 'video': return { seconds: Math.round(r.durationMs / 100) / 10 };
     case 'stock': return { searches: 1 };
@@ -272,6 +273,10 @@ export class AiGatewayService {
         const r = await live.transcribe({ wav: request.wav, text: request.text, language: request.language, durationMs: request.durationMs }, key.secret!, signal);
         return { data: r.data, units: r.units, simulated: false };
       }
+      if (request.kind === 'asr' && live.asr) {
+        const r = await live.asr({ wav: request.wav, durationMs: request.durationMs, language: request.language }, key.secret!, signal);
+        return { data: r.data, units: r.units, simulated: false };
+      }
       if (request.kind === 'video' && live.video) {
         const r = await live.video({ png: request.png, prompt: request.prompt, durationMs: request.durationMs, width: request.width, height: request.height, fps: request.fps, seed: `${def.id}|${request.seed}` }, key.secret!, signal);
         return { data: r.data, units: r.units, simulated: false };
@@ -318,6 +323,18 @@ export class AiGatewayService {
         if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
         const out = await engine.align({ wav: request.wav, text: request.text, language: request.language }, signal);
         return { data: out, units: { minutes: request.durationMs / 60_000 }, simulated: def.tier !== 'local' || engine.mode === 'sim' };
+      }
+      case 'asr': {
+        // docs/38 §3.2: the local Whisper engine recognises speech for real when it runs (LOCAL_VOICE=real); otherwise
+        // (tests, demos, a simulated cloud transcriber) the caller's simulated transcript stands in.
+        const engine = voiceEngines(config.LOCAL_VOICE as 'real' | 'sim', config.VOICE_WORKERS);
+        if (fault !== 'none' && fault !== 'slow') throw FAULT_ERROR[fault]();
+        if (def.tier === 'local' && engine.recognize) {
+          const out = await engine.recognize({ wav: request.wav, language: request.language ?? 'en' }, signal);
+          return { data: out, units: { minutes: request.durationMs / 60_000 }, simulated: false };
+        }
+        await sleep(Math.round(BASE_SECONDS.voice * pace * 0.5), signal);
+        return { data: request.simulate(), units: { minutes: request.durationMs / 60_000 }, simulated: true };
       }
       case 'image': {
         // Simulated image provider: real art rendered locally (Chromium) from the prompt, so every later step works on real pixels.

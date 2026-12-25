@@ -59,13 +59,80 @@ export const CreateReportLinkBody = z
     rangeDays: z.coerce.number().int().refine((n) => [7, 30, 90].includes(n), 'rangeDays is 7, 30 or 90').default(30),
     expiresInDays: z.coerce.number().int().min(1).max(365).default(30),
     monthlyEmail: z.boolean().default(false),
+    /** docs/38 §3.9: which sections the client sees (missing keys = on) and white label (no CreatorFlow mention). */
+    sections: z.lazy(() => ReportSectionsPatch).optional(),
+    whiteLabel: z.boolean().default(false),
   })
   .strict();
 export type CreateReportLinkBody = z.infer<typeof CreateReportLinkBody>;
 
+// ───────── docs/38 §3.9: client results report v2 (narrative, sections, white label, PDF) ─────────
+export const REPORT_SECTIONS = ['summary', 'top', 'platforms', 'learned', 'next'] as const;
+export type ReportSection = (typeof REPORT_SECTIONS)[number];
+export type ReportSections = Record<ReportSection, boolean>;
+export const DEFAULT_REPORT_SECTIONS: ReportSections = { summary: true, top: true, platforms: true, learned: true, next: true };
+export const REPORT_SECTION_LABELS: Record<ReportSection, string> = {
+  summary: 'Summary and numbers', top: 'Best videos', platforms: 'By platform', learned: 'What worked', next: 'Next month\u2019s plan',
+};
+export const ReportSectionsPatch = z.object({
+  summary: z.boolean().optional(), top: z.boolean().optional(), platforms: z.boolean().optional(), learned: z.boolean().optional(), next: z.boolean().optional(),
+}).strict();
+/** Stored sections (any shape) → a full set; unknown keys dropped, missing keys on. */
+export function reportSections(v: unknown): ReportSections {
+  const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  return Object.fromEntries(REPORT_SECTIONS.map((k) => [k, o[k] === undefined ? true : o[k] === true])) as ReportSections;
+}
+
+/** PATCH /report-links/:id (admin). */
+export const UpdateReportLinkBody = z
+  .object({ sections: ReportSectionsPatch.optional(), whiteLabel: z.boolean().optional(), monthlyEmail: z.boolean().optional() })
+  .strict()
+  .refine((b) => b.sections !== undefined || b.whiteLabel !== undefined || b.monthlyEmail !== undefined, 'Change at least one setting');
+export type UpdateReportLinkBody = z.infer<typeof UpdateReportLinkBody>;
+
+/** GET/PUT /report-branding (admin): the agency name and logo on every client report of the workspace. */
+export const UpdateReportBrandingBody = z
+  .object({
+    agencyName: z.string().trim().max(80).nullable().optional(),
+    agencyLogoAssetId: z.string().uuid().nullable().optional(),
+  })
+  .strict();
+export type UpdateReportBrandingBody = z.infer<typeof UpdateReportBrandingBody>;
+export interface ReportBrandingView { agencyName: string | null; agencyLogoAssetId: string | null; workspaceName: string }
+
+/**
+ * The report's words: one line on the month, what worked, the plan for next month. Written by a job (AI, simulated
+ * in dev and tests) from the computed numbers and cached per client and month; every number in it is one of those
+ * numbers (sentences with any other number are dropped). `source: 'rules'` = written from the numbers without AI
+ * (nothing cached yet, or the AI call failed).
+ */
+export interface ClientReportNarrativeView {
+  month: string; // YYYY-MM
+  monthLabel: string; // e.g. "December 2026"
+  summary: string | null;
+  worked: string[];
+  next: string[];
+  source: 'ai' | 'rules';
+  simulated: boolean;
+  generatedAt: string | null;
+}
+export interface ClientReportBranding {
+  /** The agency's name (the workspace name when none is set). */
+  agencyName: string;
+  /** Signed URL of the agency logo (1 h), or null. */
+  logoUrl: string | null;
+  whiteLabel: boolean;
+  /** "CreatorFlow" unless white label (then null: the report never names CreatorFlow). */
+  poweredBy: string | null;
+}
+
 export interface ClientReportLinkView {
   id: string; clientId: string; rangeDays: number; monthlyEmail: boolean; expiresAt: string; revokedAt: string | null;
   createdAt: string; createdByName: string | null; lastEmailedAt: string | null; active: boolean;
+  /** docs/38 §3.9 */
+  sections: ReportSections; whiteLabel: boolean;
+  /** "Send now" works: the link's address is kept (encrypted) and the client has a contact email. */
+  canSend: boolean;
 }
 /** The URL carries the token and is shown once, when the link is made. */
 export interface CreateReportLinkResult { link: ClientReportLinkView; url: string }
@@ -79,4 +146,13 @@ export interface ClientReportView {
   top: { platform: SocialPlatform; title: string; projectTitle: string; permalink: string | null; publishedAt: string; totals: MetricTotals; engagementRate: number }[];
   videos: { projectTitle: string; posts: number; views: number; engagementRate: number }[];
   note: string | null;
+  /** docs/38 §3.9: views per platform in the period (biggest first). */
+  platforms: { platform: SocialPlatform; views: number }[];
+  /** docs/38 §3.9: sections the client sees. Data of a section that is off is left out (empty), not only hidden. */
+  sections: ReportSections;
+  narrative: ClientReportNarrativeView;
+  branding: ClientReportBranding;
+  /** True when the numbers or the words are sample data (simulated accounts or simulated AI). */
+  sample: boolean;
 }
+export interface SendReportResult { sent: boolean; to: string; link: ClientReportLinkView }

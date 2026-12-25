@@ -11,7 +11,7 @@ import { RealtimePublisher } from '../../../platform/realtime';
 import { AuditService } from '../../audit/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
 import type { AuthContext } from '../../auth/public';
-import { SimulatedPlatform, type AccountRef, type PlatformAdapter, type SimConfig, type Tokens } from './platforms';
+import { isEngagementScope, SimulatedPlatform, type AccountRef, type PlatformAdapter, type SimConfig, type Tokens } from './platforms';
 import { YouTubeAdapter } from './youtube';
 import { FacebookAdapter } from './facebook';
 import { InstagramAdapter } from './instagram';
@@ -30,7 +30,7 @@ const OAUTH_TTL_S = 600;
 const LINK_TTL_S = 7 * 86_400; // client connect links last a week
 
 /** One in-flight sign-in. `linkToken` set = started by the client from a connect link (no CreatorFlow session). */
-export type OAuthState = { workspaceId: string; userId: string | null; clientId: string; platform: SocialPlatform; returnTo: string; linkToken?: string };
+export type OAuthState = { workspaceId: string; userId: string | null; clientId: string; platform: SocialPlatform; returnTo: string; linkToken?: string; /** docs/38 §3.8: the consent screen also asked for the comment permissions. */ engagement?: boolean };
 type ConnectLinkRec = { workspaceId: string; clientId: string; createdBy: string; createdAt: string; expiresAt: string };
 export interface ConnectLinkView { url: string; createdAt: string; expiresAt: string }
 export interface ConnectPortalView {
@@ -77,6 +77,12 @@ export class AccountsService {
         (assetId) => this.media.signedUrl(assetId, config.THREADS_VIDEO_URL_TTL_S),
       );
     }
+  }
+
+  /** docs/38 §3.8: the workspace turned the engagement Inbox on, so new connections also ask for the comment permissions. */
+  private async inboxOn(workspaceId: string): Promise<boolean> {
+    const s = await this.prisma.inboxSetting.findUnique({ where: { workspaceId }, select: { enabled: true } }).catch(() => null);
+    return !!s?.enabled;
   }
 
   /** The adapter a NEW connection uses: the real platform when configured, else the simulated one. */
@@ -135,10 +141,11 @@ export class AccountsService {
     if (!reconnect) await this.entitlements.assert(a.workspaceId, 'social_account'); // Phase C: 402 PLAN_LIMIT at 100%
     const back = returnTo && /^\/(?!\/)[\w\-/?=&%.]*$/.test(returnTo) ? returnTo : '/social'; // relative paths only (no open redirect)
     const state = randomToken(24);
-    await this.redis.set(`cf:oauth:${state}`, JSON.stringify({ workspaceId: a.workspaceId, userId: a.userId, clientId, platform, returnTo: back } satisfies OAuthState), 'EX', OAUTH_TTL_S);
+    const engagement = await this.inboxOn(a.workspaceId);
+    await this.redis.set(`cf:oauth:${state}`, JSON.stringify({ workspaceId: a.workspaceId, userId: a.userId, clientId, platform, returnTo: back, engagement } satisfies OAuthState), 'EX', OAUTH_TTL_S);
     const live = this.live[platform];
     // The platform's own screen (Google, Facebook, Threads): the person picks the account there.
-    if (live?.authorizeUrl) return live.authorizeUrl(state);
+    if (live?.authorizeUrl) return live.authorizeUrl(state, { engagement });
     if (!publishSimulation) throw new AppError(400, 'DEPENDENCY_UNAVAILABLE', `Live ${PLATFORM_RULES[platform].name} publishing needs the platform's app credentials, which are not set up yet.`);
     return `/api/v1/social-accounts/sim-consent/${platform}?state=${state}`;
   }
@@ -148,11 +155,11 @@ export class AccountsService {
     const raw = await this.redis.get(`cf:oauth:${state}`);
     const name = PLATFORM_RULES[platform].name;
     if (!raw) return `<!doctype html><meta charset="utf-8"><title>${name}</title><body style="font:16px system-ui;padding:40px">This sign-in request expired. Close this tab and start again from CreatorFlow.</body>`;
-    const s = JSON.parse(raw) as { clientId: string };
+    const s = JSON.parse(raw) as { clientId: string; engagement?: boolean };
     const client = await this.prisma.client.findUnique({ where: { id: s.clientId }, select: { name: true } });
     const allow = `/api/v1/social-accounts/callback/${platform}?state=${encodeURIComponent(state)}&code=sim-${randomToken(12)}`;
     const deny = `/api/v1/social-accounts/callback/${platform}?state=${encodeURIComponent(state)}&error=access_denied`;
-    const scopes = (await this.simulatedAdapters[platform].exchangeCode('sim-preview', { clientName: client?.name ?? 'Client', clientId: s.clientId })).tokens.scopes;
+    const scopes = (await this.simulatedAdapters[platform].exchangeCode('sim-preview', { clientName: client?.name ?? 'Client', clientId: s.clientId, engagement: !!s.engagement })).tokens.scopes;
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · ${name} (simulated)</title>
 <style>body{margin:0;font:15px/1.5 system-ui,Segoe UI,Arial;background:#f4f4f6;color:#18181b;display:grid;place-items:center;min-height:100vh}
 .c{background:#fff;border:1px solid #e4e4e7;border-radius:14px;padding:28px;max-width:420px;width:calc(100% - 32px);box-shadow:0 8px 30px -12px rgba(0,0,0,.15)}
@@ -197,7 +204,7 @@ ul{padding-left:18px;color:#3f3f46}</style></head><body><main class="c">
     let got: Awaited<ReturnType<PlatformAdapter['exchangeCode']>>;
     // A simulated code (sim-…) comes from the simulated consent screen; anything else from the real platform.
     const adapter = q.code.startsWith('sim-') && publishSimulation ? this.simulatedAdapters[platform] : this.adapter(platform);
-    try { got = await adapter.exchangeCode(q.code, { clientName: client.name, clientId: client.id }); } catch (e) {
+    try { got = await adapter.exchangeCode(q.code, { clientName: client.name, clientId: client.id, engagement: !!s.engagement }); } catch (e) {
       return back('error=exchange&message=' + encodeURIComponent((e as Error).message));
     }
     const existing = (await this.prisma.socialAccount.findUnique({ where: { platform_externalId: { platform, externalId: got.externalId } } }))
@@ -314,10 +321,11 @@ ul{padding-left:18px;color:#3f3f46}</style></head><body><main class="c">
     const reconnect = await this.prisma.socialAccount.findFirst({ where: { workspaceId: r.workspaceId, clientId: r.clientId, platform, status: { not: 'disconnected' } }, select: { id: true } });
     if (!reconnect) await this.entitlements.assert(r.workspaceId, 'social_account');
     const state = randomToken(24);
-    const s: OAuthState = { workspaceId: r.workspaceId, userId: null, clientId: r.clientId, platform, returnTo: `/connect/${token}`, linkToken: token };
+    const engagement = await this.inboxOn(r.workspaceId);
+    const s: OAuthState = { workspaceId: r.workspaceId, userId: null, clientId: r.clientId, platform, returnTo: `/connect/${token}`, linkToken: token, engagement };
     await this.redis.set(`cf:oauth:${state}`, JSON.stringify(s), 'EX', OAUTH_TTL_S);
     const live = this.live[platform];
-    if (live?.authorizeUrl) return live.authorizeUrl(state);
+    if (live?.authorizeUrl) return live.authorizeUrl(state, { engagement });
     if (!publishSimulation) throw new AppError(400, 'DEPENDENCY_UNAVAILABLE', `${PLATFORM_RULES[platform].name} cannot be connected yet. Your agency needs to finish setting it up.`);
     return `/api/v1/social-accounts/sim-consent/${platform}?state=${state}`;
   }
@@ -370,7 +378,10 @@ ul{padding-left:18px;color:#3f3f46}</style></head><body><main class="c">
       throw TransientError(`${acc.displayName}: another token refresh is still running; will retry.`);
     }
     try {
-      const t = await this.adapterFor(acc).refresh(this.ref(acc), acc.refreshTokenEnc ? decryptSecret(acc.refreshTokenEnc) : null);
+      const t0 = await this.adapterFor(acc).refresh(this.ref(acc), acc.refreshTokenEnc ? decryptSecret(acc.refreshTokenEnc) : null);
+      // docs/38 §3.8: Meta and the simulator report their fixed base scopes on refresh; a comment permission granted at
+      // connect time stays (the platform refuses the call if it was revoked, and the Inbox reports that).
+      const t = { ...t0, scopes: [...new Set([...t0.scopes, ...acc.scopes.filter((x) => isEngagementScope(acc.platform as SocialPlatform, x))])] };
       const status = t.expiresAt.getTime() - Date.now() < EXPIRING_MS && !t.refreshToken ? 'expiring' : 'connected';
       await this.prisma.socialAccount.update({ where: { id: acc.id }, data: { ...this.tokenData(t), status, statusReason: null, version: { increment: 1 } } });
       return t.accessToken;

@@ -13,11 +13,12 @@ import { AppLoader } from '../../components/ui';
 import { api, setCsrf, type Client, type Me, type Page, type Project, type ThemePref, atLeast } from '../../lib/api';
 import { useApprovalCounts, useApprovalsLive } from '../../lib/approvals';
 import { useAccounts, usePublishingLive } from '../../lib/publishing';
+import { useInboxCount } from '../../lib/engagement';
 import { useMe } from '../../lib/session';
 import { applyTheme, watchSystemTheme } from '../../lib/theme';
 
 // admin: workspace admins and owners. staff: platform staff only (docs/35 G28/G30: operator pages).
-type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; staff?: boolean; soon?: string; count?: 'approvals' | 'reconnect' };
+type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; staff?: boolean; soon?: string; count?: 'approvals' | 'reconnect' | 'inbox' };
 const navVisible = (n: NavItem, isAdmin: boolean, isStaff: boolean) => (!n.admin || isAdmin) && (!n.staff || isStaff);
 type NavGroup = { title: string; items: NavItem[] };
 
@@ -30,6 +31,11 @@ const NAV: NavGroup[] = [
     { label: 'Clients', icon: 'building', href: '/clients' },
   ] },
   { title: 'Create', items: [
+    { label: 'Create', icon: 'spark', href: '/create' }, // docs/38 §3.1 Create chat
+    { label: 'Clip finder', icon: 'film', href: '/clips' }, // docs/38 §3.2 Clip finder
+    { label: 'Product ads', icon: 'layers', href: '/ads' }, // docs/38 §3.3 Product to ad
+    { label: 'Dub studio', icon: 'volume', href: '/dub' }, // docs/38 §3.4 Dub studio
+    { label: 'Trend radar', icon: 'wave', href: '/radar' }, // docs/38 §3.6 Trend and competitor radar
     { label: 'Niche Discovery', icon: 'compass', tab: 'niche' },
     { label: 'Content Research', icon: 'search', tab: 'research' },
     { label: 'Script Studio', icon: 'pen', tab: 'script' },
@@ -43,6 +49,7 @@ const NAV: NavGroup[] = [
     { label: 'Client Approval', icon: 'check', href: '/approvals', count: 'approvals' },
     { label: 'Content Calendar', icon: 'calendar', href: '/calendar' },
     { label: 'Social Accounts', icon: 'share', href: '/social', count: 'reconnect' },
+    { label: 'Inbox', icon: 'message', href: '/inbox', count: 'inbox' }, // docs/38 §3.8 Engagement inbox
     { label: 'Analytics', icon: 'chart', href: '/analytics' },
   ] },
   { title: 'Admin', items: [
@@ -111,7 +118,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const accounts = useAccounts(null, { enabled: !!me });
   usePublishingLive();
   const reconnect = accounts.data?.filter((a) => a.status === 'needs_reconnect').length;
-  const counts: Record<NonNullable<NavItem['count']>, number | undefined> = { approvals: approvalCounts.data?.open, reconnect };
+  // docs/38 §3.8: comments still waiting for a person (0 while the inbox is off).
+  const inboxCount = useInboxCount({ enabled: !!me });
+  const counts: Record<NonNullable<NavItem['count']>, number | undefined> = { approvals: approvalCounts.data?.open, reconnect, inbox: inboxCount.data };
 
   // The project the Create studios open: the one on screen, else the last one opened, else the newest.
   const pathProject = path.match(/^\/projects\/([0-9a-f-]{36})/)?.[1] ?? null;
@@ -238,6 +247,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                       >
                         <span aria-hidden>{counts[n.count]}</span>
                         <span className="sr-only">, {counts[n.count]} open{overdue ? `, ${overdue} overdue` : ''}</span>
+                      </span>
+                    )}
+                    {n.count === 'inbox' && !!counts.inbox && (
+                      <span
+                        data-testid="inbox-count"
+                        className={cx('ml-auto rounded-full px-1.5 font-mono text-[11px] leading-[18px]', rail && 'md:absolute md:-right-0.5 md:-top-0.5 md:bg-surface md:px-1 md:text-[9.5px] md:leading-[14px]', isActive(n) ? 'bg-ink text-ink-fg' : 'border border-line-2 text-fg-2')}
+                      >
+                        <span aria-hidden>{counts.inbox > 99 ? '99+' : counts.inbox}</span>
+                        <span className="sr-only">, {counts.inbox} comment{counts.inbox === 1 ? '' : 's'} need{counts.inbox === 1 ? 's' : ''} a reply</span>
                       </span>
                     )}
                   </Link>

@@ -250,14 +250,25 @@ export class ContentService implements OnModuleInit {
     }
     if (input.basedOnVersion === 0) throw Errors.precondition(`A ${input.language} script already exists (version ${latest.version}). Reload to edit it.`, { currentVersion: latest.version });
     if (latest.version !== input.basedOnVersion) throw Errors.precondition(`Version ${latest.version} was saved after the one you edited (${input.basedOnVersion}). Reload, then re-apply your changes.`, { currentVersion: latest.version });
-    const scenes = input.scenes.map((s, i) => ({ sceneNo: i + 1, text: s.text, caption: s.caption }));
+    const scenes = await this.sceneAssets(a, input.scenes);
     return this.newScriptVersion(a, sc, input.language, latest, { title: input.title, hook: input.hook, body: input.body, cta: input.cta, scenes }, 'edited');
+  }
+
+  /**
+   * docs/38 §3.3: a script scene keeps its Media Library asset (the Storyboard step binds it to that scene) only when it
+   * is a picture or clip of this workspace; anything else is dropped silently.
+   */
+  private async sceneAssets(a: AuthContext, scenes: { text: string; caption: string; assetId?: string | null }[]) {
+    const ids = [...new Set(scenes.map((s) => s.assetId).filter((x): x is string => !!x))];
+    const rows = ids.length ? await this.prisma.mediaAsset.findMany({ where: { id: { in: ids }, workspaceId: a.workspaceId }, select: { id: true, mime: true } }) : [];
+    const ok = new Set(rows.filter((m) => /^(image|video)\//.test(m.mime)).map((m) => m.id));
+    return scenes.map((s, i) => ({ sceneNo: i + 1, text: s.text, caption: s.caption, ...(s.assetId && ok.has(s.assetId) ? { assetId: s.assetId } : {}) }));
   }
 
   private async firstScript(a: AuthContext, sc: VideoScope, input: z.output<typeof SaveScriptBody>): Promise<ScriptView> {
     const projectId = sc.project.id;
     const kit = await this.prisma.brandKit.findUnique({ where: { clientId: sc.project.clientId } });
-    const scenes = input.scenes.map((s, i) => ({ sceneNo: i + 1, text: s.text, caption: s.caption }));
+    const scenes = await this.sceneAssets(a, input.scenes);
     const narration = scenes.map((s) => s.text).join(' ');
     const banned = findBanned(`${input.title} ${input.hook} ${input.body} ${input.cta} ${narration} ${scenes.map((s) => s.caption).join(' ')}`, kit?.bannedWords ?? []);
     try {
