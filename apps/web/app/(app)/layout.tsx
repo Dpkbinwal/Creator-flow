@@ -339,7 +339,7 @@ function QuickFind({ projects, clients, isAdmin }: { projects: Project[]; client
         <kbd className="hidden rounded-[5px] border border-line-2 px-1.5 font-mono text-[10.5px] text-fg-3 sm:inline">Ctrl K</kbd>
       </label>
       {open && q.trim() && (
-        <ul id="quickfind-list" role="listbox" className="absolute left-0 right-0 top-[40px] z-30 overflow-hidden rounded-[10px] border border-line bg-surface py-1 shadow-lg">
+        <ul id="quickfind-list" role="listbox" className="absolute left-0 right-0 top-[40px] z-30 overflow-hidden rounded-[10px] border border-line bg-surface-solid py-1 shadow-lg">
           {results.length === 0 && <li className="px-3 py-2 text-sm text-fg-3">No matches for “{q.trim()}”</li>}
           {results.map((r, i) => (
             <li key={`${r.kind}-${r.href}`} role="option" aria-selected={i === sel}>

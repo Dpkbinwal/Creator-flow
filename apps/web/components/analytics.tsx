@@ -218,7 +218,7 @@ export function LineChart({ days, series, label, fmtLabel = (d: string) => fmtDa
         <div
           aria-hidden
           data-testid="chart-tooltip"
-          className="pointer-events-none absolute top-2 z-10 rounded-ctl border border-line bg-surface px-3 py-2 text-sm shadow-lg"
+          className="pointer-events-none absolute top-2 z-10 rounded-ctl border border-line bg-surface-solid px-3 py-2 text-sm shadow-lg"
           style={tipStyle(X(active), W)}
         >
           <p className="font-medium">{fmtDay(days[active], { weekday: 'short', month: 'short', day: 'numeric' })} <span className="text-xs font-normal text-fg-3">UTC</span></p>

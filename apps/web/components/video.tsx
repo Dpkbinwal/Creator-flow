@@ -66,7 +66,7 @@ export function ModePicker({ value, onChange, estimates, unavailable, disabled, 
                     <span tabIndex={0} role="img" aria-label={`Why unavailable: ${why}`} className="inline-flex rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={(e) => e.preventDefault()}>
                       <Icon name="info" className="h-3.5 w-3.5" />
                     </span>
-                    <span role="tooltip" className="pointer-events-none absolute right-0 top-full z-20 mt-1 hidden w-64 whitespace-pre-line rounded-ctl border border-line-2 bg-surface px-2.5 py-2 text-left text-xs font-normal text-fg-2 shadow-lg group-hover/why:block group-focus-within/why:block">
+                    <span role="tooltip" className="pointer-events-none absolute right-0 top-full z-20 mt-1 hidden w-64 whitespace-pre-line rounded-ctl border border-line-2 bg-surface-solid px-2.5 py-2 text-left text-xs font-normal text-fg-2 shadow-lg group-hover/why:block group-focus-within/why:block">
                       <span className="mb-1 block font-medium text-fg">This mode can't run yet</span>
                       {why}
                       <span className="mt-1.5 block text-fg-3">Add a real key in AI Model Settings, or pick another mode.</span>

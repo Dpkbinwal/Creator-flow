@@ -236,7 +236,7 @@ function NotConnectedRow({ platform, clientId, returnTo, last, mode }: { platfor
       {mode === 'unavailable' ? (
         <span className="group relative">
           <span tabIndex={0} className={cx(linkCls('secondary'), 'cursor-help opacity-60')} aria-disabled="true" aria-describedby={`unset-${platform}`}><Icon name="info" className="h-3.5 w-3.5" />Not set up</span>
-          <span id={`unset-${platform}`} role="tooltip" className="pointer-events-none invisible absolute right-0 top-full z-20 mt-1.5 w-72 rounded-ctl border border-line bg-surface p-3 text-left text-xs leading-relaxed text-fg-2 opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
+          <span id={`unset-${platform}`} role="tooltip" className="pointer-events-none invisible absolute right-0 top-full z-20 mt-1.5 w-72 rounded-ctl border border-line bg-surface-solid p-3 text-left text-xs leading-relaxed text-fg-2 opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100">
             <b className="block font-medium text-fg">Connect is off: {rules.name} isn&apos;t set up on the server.</b>
             An admin adds the {UNSET_KEYS[platform]} keys to the server&apos;s <code>.env</code> for real sign-in, or sets <code>PUBLISH_SIMULATE=true</code> to try it with test accounts. Then restart the backend.
           </span>

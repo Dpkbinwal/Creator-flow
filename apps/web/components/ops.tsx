@@ -232,7 +232,7 @@ export function NotificationBell({ isAdmin }: { isAdmin: boolean }) {
           role="dialog"
           aria-label="Alerts"
           tabIndex={-1}
-          className="fixed inset-x-2 top-14 z-40 flex max-h-[min(560px,calc(100vh-72px))] flex-col overflow-hidden rounded-card border border-line bg-surface shadow-lg focus:outline-none sm:absolute sm:inset-x-auto sm:right-0 sm:top-[42px] sm:w-[400px]"
+          className="fixed inset-x-2 top-14 z-40 flex max-h-[min(560px,calc(100vh-72px))] flex-col overflow-hidden rounded-card border border-line bg-surface-solid shadow-lg focus:outline-none sm:absolute sm:inset-x-auto sm:right-0 sm:top-[42px] sm:w-[400px]"
         >
           <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
             <h2 className="font-semibold tracking-tight">Alerts</h2>
@@ -291,7 +291,7 @@ export function AlertToasts() {
   return (
     <div aria-live="polite" className="pointer-events-none fixed inset-x-3 bottom-[4.5rem] z-50 flex flex-col items-stretch gap-2 sm:inset-x-auto sm:right-4 sm:w-[360px]">
       {toasts.map((t) => (
-        <div key={t.key} data-testid="alert-toast" role="status" className="pointer-events-auto flex items-start gap-3 rounded-card border border-line bg-surface p-3.5 shadow-lg">
+        <div key={t.key} data-testid="alert-toast" role="status" className="pointer-events-auto flex items-start gap-3 rounded-card border border-line bg-surface-solid p-3.5 shadow-lg">
           <span className={cx('mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full', t.severity === 'critical' ? 'bg-bad text-bg' : 'bg-bad-soft text-bad')}><Icon name="alert" className="h-4 w-4" /></span>
           <div className="min-w-0 flex-1">
             <p className="text-xs text-fg-3">{SEVERITY_LABEL[t.severity]} · {kindLabel(t.kind)}</p>
