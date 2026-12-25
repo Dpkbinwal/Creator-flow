@@ -52,12 +52,13 @@ export class ProductionService {
     if (!r) return null;
     const names = await this.names([r.overriddenBy]);
     return {
-      id: r.id, overall: r.overall as QcReportView['overall'], checks: r.checks as unknown as QcCheck[], createdAt: r.createdAt.toISOString(),
+      id: r.id, overall: r.overall as QcReportView['overall'], checks: r.checks as unknown as QcCheck[], createdAt: r.createdAt.toISOString(), unchecked: Array.isArray(r.unchecked) ? (r.unchecked as string[]) : [],
       override: r.overriddenAt ? { by: names.get(r.overriddenBy!) ?? 'A teammate', reason: r.overrideReason!, at: r.overriddenAt.toISOString() } : null,
     };
   }
 
-  async video(a: AuthContext, ref: VideoRef): Promise<VideoView> {
+  /** `lite` (docs/35 B5): skips Motion previews (signed URLs), older versions and reframed copies; for phones. */
+  async video(a: AuthContext, ref: VideoRef, opts: { lite?: boolean } = {}): Promise<VideoView> {
     const { project: p, video, settings } = await resolveVideo(this.prisma, a.workspaceId, ref);
     const projectId = p.id;
     const videoId = video.id;
@@ -73,7 +74,7 @@ export class ProductionService {
     const costs = run ? await this.prisma.aiUsage.groupBy({ by: ['taskId'], where: { runId: run.id, taskId: { not: null } }, _sum: { cost: true } }) : [];
     const costOf = new Map(costs.map((c) => [c.taskId, Number(c._sum.cost ?? 0)]));
     const latestSb = sb ? await this.prisma.storyboard.findFirst({ where: { videoId }, orderBy: { version: 'desc' }, select: { id: true, scenes: { select: { sceneNo: true, videoModeOverride: true, assetId: true, entityIds: true } } } }) : null;
-    const motions = await this.prisma.motionVersion.findMany({ where: { videoId }, orderBy: { version: 'desc' } });
+    const motions = opts.lite ? [] : await this.prisma.motionVersion.findMany({ where: { videoId }, orderBy: { version: 'desc' } });
 
     const scenes: VideoSceneView[] = [];
     for (const s of sb?.scenes ?? []) {
@@ -113,8 +114,8 @@ export class ProductionService {
       });
     }
 
-    const versions = await this.prisma.mediaVersion.findMany({ where: { videoId, master: true }, orderBy: { version: 'desc' }, include: { qc: true } });
-    const extras = await this.prisma.mediaVersion.findMany({ where: { videoId, master: false } });
+    const versions = await this.prisma.mediaVersion.findMany({ where: { videoId, master: true }, orderBy: { version: 'desc' }, include: { qc: true }, ...(opts.lite ? { take: 1 } : {}) });
+    const extras = opts.lite ? [] : await this.prisma.mediaVersion.findMany({ where: { videoId, master: false } });
     const final = versions[0] ?? null;
     const nodes = run ? (await this.prisma.workflowStep.findMany({ where: { runId: run.id, status: { not: 'disabled' } }, select: { node: true } })).map((x) => x.node as NodeId) : [];
     // docs/35 G22: priced on this video's scenes, each in its own mode and length.

@@ -9,6 +9,7 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { BUDGETS_KEY, budgetState } from '../../../components/ai-budget';
+import { CreditsPanel } from '../../../components/credits';
 import { Dialog } from '../../../components/dialog';
 import { AskWhy } from '../../../components/assistant';
 import { Icon, type IconName } from '../../../components/icons';
@@ -88,6 +89,7 @@ function Billing() {
             <PlanCard s={s} />
             <ClientBudgets />
           </div>
+          <CreditsPanel />
           <Statements />
           <Plans s={s} />
           <BillingDetails s={s} />

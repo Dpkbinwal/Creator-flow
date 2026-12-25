@@ -3,7 +3,7 @@
 // so the adapters are exercised end to end without network access or keys.
 
 export interface VendorRequest {
-  vendor: 'gemini' | 'groq' | 'cloudflare' | 'replicate' | 'pexels' | 'pixabay' | 'unknown';
+  vendor: 'gemini' | 'groq' | 'cloudflare' | 'replicate' | 'fal' | 'pexels' | 'pixabay' | 'unknown';
   method: string;
   url: string;
   path: string;
@@ -16,7 +16,7 @@ export interface VendorReply { status?: number; json?: unknown; bytes?: Buffer; 
 
 const vendorOf = (host: string): VendorRequest['vendor'] =>
   host.includes('generativelanguage') ? 'gemini' : host.includes('groq') ? 'groq' : host.includes('cloudflare') ? 'cloudflare'
-    : host.includes('replicate') ? 'replicate' : host.includes('pexels') ? 'pexels' : host.includes('pixabay') ? 'pixabay' : 'unknown';
+    : host.includes('replicate') ? 'replicate' : host.includes('fal.run') || host.includes('fal.media') ? 'fal' : host.includes('pexels') ? 'pexels' : host.includes('pixabay') ? 'pixabay' : 'unknown';
 
 /** Default answers: a successful call for every endpoint the adapters use. */
 export function defaultReply(r: VendorRequest): VendorReply {

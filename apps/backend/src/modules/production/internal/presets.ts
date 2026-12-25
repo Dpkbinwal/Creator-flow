@@ -19,10 +19,17 @@ export const PRESET_SLOTS = {
   chat: z.object({ title: txt(24).optional(), messages: z.array(z.object({ from: z.enum(['them', 'me']), text: txt(90) }).strict()).min(2).max(4) }).strict(),
   quote: z.object({ quote: txt(150), by: txt(40).optional() }).strict(),
   sketch: z.object({ title: txt(32), points: z.array(txt(44)).min(1).max(3) }).strict(),
+  // docs/34 style kits: used when the video's style asks for them (never offered to un-styled videos).
+  comic_panel: z.object({ title: txt(32).optional(), panels: z.array(txt(70)).min(1).max(3) }).strict(),
+  lowpoly_3d: z.object({ title: txt(40), subtitle: txt(60).optional(), shape: z.enum(['gem', 'mountain', 'globe', 'cube']).optional() }).strict(),
 } as const;
 export type PresetId = keyof typeof PRESET_SLOTS;
 export type PresetSlots<P extends PresetId> = z.infer<(typeof PRESET_SLOTS)[P]>;
 export const PRESET_IDS = Object.keys(PRESET_SLOTS) as [PresetId, ...PresetId[]];
+/** docs/34: presets that belong to a video style's kit; the writer only sees them when the style allows them. */
+export const KIT_PRESET_IDS: PresetId[] = ['comic_panel', 'lowpoly_3d'];
+/** The presets any Motion scene may use (docs/26). */
+export const BASE_PRESET_IDS = PRESET_IDS.filter((p) => !KIT_PRESET_IDS.includes(p)) as [PresetId, ...PresetId[]];
 
 /** One line per preset for the writer prompt and the UI. */
 export const PRESET_GUIDE: Record<PresetId, { label: string; slots: string; use: string }> = {
@@ -34,6 +41,8 @@ export const PRESET_GUIDE: Record<PresetId, { label: string; slots: string; use:
   chat: { label: 'Chat', slots: '{"title"?: ≤24, "messages": [2–4 {"from": "them"|"me", "text": ≤90}]}', use: 'chat bubbles with typing dots, for questions and dialogue' },
   quote: { label: 'Quote', slots: '{"quote": ≤150, "by"?: ≤40}', use: 'quote card revealed word by word' },
   sketch: { label: 'Sketch explainer', slots: '{"title": ≤32, "points": [1–3 strings ≤44]}', use: 'chalk-style points with drawn ticks and a stick figure' },
+  comic_panel: { label: 'Comic panels', slots: '{"title"?: ≤32, "panels": [1–3 strings ≤70]}', use: 'inked comic panels with halftone dots; each panel text pops in a speech bubble' },
+  lowpoly_3d: { label: 'Low-poly 3D', slots: '{"title": ≤40, "subtitle"?: ≤60, "shape"?: "gem"|"mountain"|"globe"|"cube"}', use: 'a flat-shaded low-poly shape turning over a retro grid, with typed-on text' },
 };
 
 // ───────────────────────── helpers ─────────────────────────
@@ -467,7 +476,106 @@ function draw(t) {
   };
 }
 
-const BUILDERS: { [P in PresetId]: (c: Ctx, s: PresetSlots<P>) => Part } = { hook, kinetic, list_item: listItem, stat, compare, chat, quote, sketch };
+function comicPanel(c: Ctx, s: PresetSlots<'comic_panel'>): Part {
+  const { W, H, K, D, accent, onAccent } = c;
+  const n = s.panels.length;
+  const wide = W > H;
+  const top = s.title ? 0.15 : 0.07;
+  const gap = Math.round(26 * K);
+  // Panels stack in a vertical frame and sit side by side in a wide one.
+  const area = { x: W * 0.06, y: H * top, w: W * 0.88, h: H * (0.9 - top) };
+  const pw = wide ? (area.w - gap * (n - 1)) / n : area.w;
+  const ph = wide ? area.h : (area.h - gap * (n - 1)) / n;
+  const fsT = s.title ? fit(s.title, W * 0.8, H * 0.07, 70 * K, 0.62, 1.05) : 0;
+  const fsP = Math.min(...s.panels.map((p) => fit(p, pw * 0.7, ph * 0.42, 62 * K, 0.55, 1.15)));
+  const times = syncTimes(s.panels.map((p) => p.split(/\s+/)[0]!), c.i.words, D).map((x, k) => Math.max(x, k * 0.35 - 0.1));
+  const border = Math.max(4, Math.round(10 * K));
+  const dot = Math.max(6, Math.round(16 * K));
+  return {
+    css: `
+  .pn{position:absolute;background:${rgba(accent, 0.22)} radial-gradient(circle,rgba(0,0,0,.22) 24%,rgba(0,0,0,0) 26%) 0 0/${dot}px ${dot}px;border:${border}px solid #111;box-shadow:${Math.round(10 * K)}px ${Math.round(10 * K)}px 0 #111;overflow:hidden}
+  .bb{position:absolute;left:12%;right:12%;top:18%;background:#fff;color:#111;border:${Math.max(3, Math.round(6 * K))}px solid #111;border-radius:${Math.round(40 * K)}px;padding:.45em .7em;font-size:${fsP}px;font-weight:800;line-height:1.15;text-align:center}
+  .bb:after{content:'';position:absolute;left:22%;bottom:-${Math.round(34 * K)}px;border:${Math.round(18 * K)}px solid transparent;border-top:${Math.round(22 * K)}px solid #111}
+  .burst{position:absolute;right:-6%;bottom:-8%;width:46%;aspect-ratio:1;background:${accent};clip-path:polygon(50% 0,61% 30%,95% 20%,72% 47%,100% 62%,66% 68%,74% 100%,50% 78%,26% 100%,34% 68%,0 62%,28% 47%,5% 20%,39% 30%)}
+  #ttl{left:6%;right:6%;top:${(H * 0.03).toFixed(0)}px;text-align:center}
+  #ttl span{display:inline-block;background:${accent};color:${onAccent};border:${border}px solid #111;font-size:${fsT}px;font-weight:900;text-transform:uppercase;letter-spacing:.04em;padding:.15em .5em;transform:rotate(-2deg)}`,
+    body: `${s.title ? `<div id="ttl" class="abs"><span>${esc(s.title)}</span></div>` : ''}
+${s.panels.map((p, k) => {
+  const x = wide ? area.x + k * (pw + gap) : area.x;
+  const y = wide ? area.y : area.y + k * (ph + gap);
+  return `<div class="pn" id="pn${k}" style="left:${x.toFixed(0)}px;top:${y.toFixed(0)}px;width:${pw.toFixed(0)}px;height:${ph.toFixed(0)}px"><div class="burst" id="bu${k}"></div><div class="bb" id="bb${k}">${esc(p)}</div></div>`;
+}).join('\n')}`,
+    js: `
+var T = ${JSON.stringify(times)};
+function draw(t) {
+  var tt = $('ttl'); if (tt) { var a = eb(pr(t, -0.2, 0.35)); op(tt, cl(a * 2), 'scale(' + lr(1.6, 1, a) + ')'); }
+  for (var k = 0; k < T.length; k++) {
+    var p = eb(pr(t, T[k], 0.3)), b = eb(pr(t, T[k] + 0.18, 0.3));
+    op($('pn' + k), cl(p * 2), 'scale(' + lr(0.6, 1, p) + ') rotate(' + lr(k % 2 ? 4 : -4, 0, p) + 'deg)');
+    op($('bb' + k), cl(b * 2), 'scale(' + lr(0.3, 1, b) + ')');
+    $('bu' + k).style.transform = 'rotate(' + (t * 18 + k * 40) + 'deg) scale(' + lr(0.2, 1, p) + ')';
+  }
+}`,
+  };
+}
+
+const SHAPES: Record<'gem' | 'mountain' | 'globe' | 'cube', { v: number[][]; f: number[][] }> = {
+  cube: { v: [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]], f: [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]] },
+  gem: { v: [[0, -1.4, 0], [1, 0, 0], [0.5, 0, 0.87], [-0.5, 0, 0.87], [-1, 0, 0], [-0.5, 0, -0.87], [0.5, 0, -0.87], [0, 0.6, 0]], f: [[0, 2, 1], [0, 3, 2], [0, 4, 3], [0, 5, 4], [0, 6, 5], [0, 1, 6], [7, 1, 2], [7, 2, 3], [7, 3, 4], [7, 4, 5], [7, 5, 6], [7, 6, 1]] },
+  mountain: { v: [[0, -1.3, 0], [1.2, 0.8, 0], [0.37, 0.8, 1.14], [-0.97, 0.8, 0.7], [-0.97, 0.8, -0.7], [0.37, 0.8, -1.14], [0.55, -0.3, 0.2]], f: [[0, 2, 6], [6, 2, 1], [0, 6, 1], [0, 3, 2], [0, 4, 3], [0, 5, 4], [0, 1, 5]] },
+  globe: { v: [[0, -1.2, 0], [0, 1.2, 0], [1.2, 0, 0], [-1.2, 0, 0], [0, 0, 1.2], [0, 0, -1.2], [0.7, -0.7, 0.7], [-0.7, -0.7, 0.7], [0.7, 0.7, 0.7], [-0.7, 0.7, 0.7]], f: [[0, 6, 2], [0, 4, 6], [6, 4, 2], [0, 7, 4], [0, 3, 7], [7, 3, 4], [1, 2, 8], [1, 8, 4], [8, 2, 4], [1, 4, 9], [1, 9, 3], [9, 4, 3], [0, 2, 5], [0, 5, 3], [1, 5, 2], [1, 3, 5]] },
+};
+
+function lowpoly3d(c: Ctx, s: PresetSlots<'lowpoly_3d'>): Part {
+  const { W, H, K, D, bg, fg, accent } = c;
+  const shape = SHAPES[s.shape ?? 'gem'];
+  const fsT = fit(s.title, W * 0.84, H * 0.12, 96 * K, 0.62, 1.05);
+  const fsS = s.subtitle ? fit(s.subtitle, W * 0.8, H * 0.08, 52 * K, 0.55, 1.2) : 0;
+  const [ar, ag, ab] = rgb(accent) ?? [124, 108, 240];
+  const [br, bgc, bb] = rgb(bg) ?? [20, 20, 26];
+  return {
+    css: `
+  #cv{left:0;top:0}
+  #lt{left:7%;right:7%;bottom:${(H * 0.2).toFixed(0)}px;font-size:${fsT}px;font-weight:900;line-height:1.05;text-transform:uppercase;letter-spacing:.06em;color:${fg};text-shadow:${Math.round(5 * K)}px ${Math.round(5 * K)}px 0 ${accent}}
+  #ls{left:7%;right:7%;bottom:${(H * 0.13).toFixed(0)}px;font-size:${fsS}px;font-weight:700;color:${rgba(fg, 0.85)}}`,
+    body: `<canvas id="cv" class="abs" width="${W}" height="${H}"></canvas>
+<div id="lt" class="abs">${esc(s.title)}</div>${s.subtitle ? `<div id="ls" class="abs">${esc(s.subtitle)}</div>` : ''}`,
+    js: `
+var V = ${JSON.stringify(shape.v)}, F = ${JSON.stringify(shape.f)}, W = ${W}, H = ${H}, K = ${K.toFixed(3)};
+var ctx = $('cv').getContext('2d'), TT = ${JSON.stringify(s.title)}, TS = ${JSON.stringify(s.subtitle ?? '')};
+var AC = [${ar}, ${ag}, ${ab}], BG = [${br}, ${bgc}, ${bb}];
+function rgbS(c, k) { return 'rgb(' + Math.round(c[0] * k) + ',' + Math.round(c[1] * k) + ',' + Math.round(c[2] * k) + ')'; }
+function grid(t) {
+  ctx.strokeStyle = rgbS(AC, 0.55); ctx.lineWidth = Math.max(1, 2 * K);
+  var hy = H * 0.62;
+  for (var i = -10; i <= 10; i++) { ctx.beginPath(); ctx.moveTo(W / 2 + i * W * 0.02, hy); ctx.lineTo(W / 2 + i * W * 0.22, H); ctx.stroke(); }
+  for (var j = 0; j < 9; j++) { var f = ((j + (t * 0.8) % 1) / 9); var y = hy + (H - hy) * f * f; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+}
+function draw(t) {
+  var g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, rgbS(BG, 1)); g.addColorStop(0.62, rgbS(AC, 0.35)); g.addColorStop(1, rgbS(BG, 0.6));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  grid(t);
+  var ry = t * 0.9, rx = 0.35 + Math.sin(t * 0.6) * 0.12, cy = Math.cos(ry), sy = Math.sin(ry), cx = Math.cos(rx), sx = Math.sin(rx);
+  var S = Math.min(W, H) * 0.22, ox = W / 2, oy = H * 0.36 + Math.sin(t * 1.4) * 10 * K;
+  var P = V.map(function (v) { var x = v[0] * cy + v[2] * sy, z = -v[0] * sy + v[2] * cy, y = v[1] * cx - z * sx; z = v[1] * sx + z * cx; var k = 4 / (4 + z); return [ox + x * S * k, oy + y * S * k, z, x, y]; });
+  var R = V.map(function (v) { var x = v[0] * cy + v[2] * sy, z = -v[0] * sy + v[2] * cy, y = v[1] * cx - z * sx; z = v[1] * sx + z * cx; return [x, y, z]; });
+  var order = F.map(function (f, i) { var z = 0; for (var k = 0; k < f.length; k++) z += P[f[k]][2]; return [z / f.length, i]; }).sort(function (a, b) { return b[0] - a[0]; });
+  for (var o = 0; o < order.length; o++) {
+    var f = F[order[o][1]], a = R[f[0]], b = R[f[1]], c = R[f[2]];
+    var ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    var nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    if (nz / nl > 0.05) continue;
+    var shade = 0.35 + 0.65 * Math.max(0, (-nx * 0.4 - ny * 0.6 - nz * 0.7) / nl);
+    ctx.fillStyle = rgbS(AC, Math.min(1.25, shade)); ctx.strokeStyle = rgbS(AC, 0.25); ctx.lineWidth = Math.max(1, 1.5 * K);
+    ctx.beginPath(); ctx.moveTo(P[f[0]][0], P[f[0]][1]); for (var k = 1; k < f.length; k++) ctx.lineTo(P[f[k]][0], P[f[k]][1]); ctx.closePath(); ctx.fill(); ctx.stroke();
+  }
+  var n = Math.max(1, Math.ceil(TT.length * cl((t + 0.3) / Math.max(0.6, ${(D * 0.45).toFixed(2)})))); $('lt').textContent = TT.slice(0, n);
+  var ls = $('ls'); if (ls) { var m = Math.ceil(TS.length * cl((t - 0.5) / Math.max(0.6, ${(D * 0.4).toFixed(2)}))); ls.textContent = TS.slice(0, m); }
+}`,
+  };
+}
+
+const BUILDERS: { [P in PresetId]: (c: Ctx, s: PresetSlots<P>) => Part } = { hook, kinetic, list_item: listItem, stat, compare, chat, quote, sketch, comic_panel: comicPanel, lowpoly_3d: lowpoly3d };
 
 // ───────────────────────── build + grounding ─────────────────────────
 
@@ -590,6 +698,15 @@ export function choosePreset(i: MotionInput, seedHash: number): { preset: Preset
       const pts = sentences(nar).slice(0, 3).map((x) => clip(x.replace(/[.!…]+$/, ''), 44)).filter((x) => x.length > 2);
       return pts.length ? { title: clip(cap, 32), points: pts } : null;
     },
+    comic_panel: () => {
+      const panels = sentences(nar).slice(0, 3).map((x) => clip(x, 70)).filter((x) => x.length > 2);
+      return panels.length ? { ...(cap ? { title: clip(cap, 32) } : {}), panels } : { panels: [clip(cap || i.brandName, 70)] };
+    },
+    lowpoly_3d: () => {
+      const shapes = ['gem', 'mountain', 'globe', 'cube'] as const;
+      const sub = sentences(nar)[0];
+      return { title: clip(cap || i.brandName, 40), ...(sub ? { subtitle: clip(sub, 60) } : {}), shape: shapes[seedHash % shapes.length]! };
+    },
   };
   const tryFill = (p: PresetId) => {
     const s = fills[p]();
@@ -601,7 +718,7 @@ export function choosePreset(i: MotionInput, seedHash: number): { preset: Preset
   // its mix (a seeded weighted pick, then the rest by weight).
   const w = i.look?.presets;
   const weighted = !!w && Object.values(w).some((x) => (x ?? 0) > 0);
-  const used = (p: PresetId) => !weighted || (w![p] ?? 0) > 0;
+  const used = (p: PresetId) => !weighted || ((w as Partial<Record<PresetId, number>>)[p] ?? 0) > 0;
   const content = (['list_item', 'stat', 'compare', 'chat', 'quote'] as PresetId[]).filter(used);
   const free: PresetId[] = weighted ? weightedOrder(w!, seedHash) : ((seedHash % 2 ? ['sketch', 'kinetic'] : ['kinetic', 'sketch']) as PresetId[]);
   const order: PresetId[] = [
@@ -614,7 +731,9 @@ export function choosePreset(i: MotionInput, seedHash: number): { preset: Preset
   // docs/29 V10: a project template narrows the choice to its presets (it always keeps one that fits any scene).
   const allowed = i.allowedPresets?.length ? new Set(i.allowedPresets) : null;
   const ok = (p: PresetId) => !allowed || allowed.has(p);
-  for (const p of [...order, ...(allowed ? [...allowed] : [])].filter(ok)) {
+  // docs/34: a style kit is tried first when the video's style allows it; otherwise kits are never chosen.
+  const kits = allowed ? KIT_PRESET_IDS.filter((p) => allowed.has(p)) : [];
+  for (const p of [...kits, ...order, ...(allowed ? [...allowed] : [])].filter(ok)) {
     const got = tryFill(p);
     if (got) return got;
   }

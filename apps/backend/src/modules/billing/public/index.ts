@@ -5,3 +5,4 @@ export { CouponsService } from '../internal/coupons.service';
 export { EntitlementsModule } from '../entitlements.module';
 export { EntitlementsService } from '../internal/entitlements.service';
 export { PlanCatalogService } from '../internal/plan-catalog.service';
+export { CreditsService } from '../internal/credits.service';

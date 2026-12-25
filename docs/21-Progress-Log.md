@@ -60,6 +60,17 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | SM-C | Story Mode phase C: join chapters ([37](37-Story-Mode-Plan.md) §8) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Approved chapters joined into a "full story" video (stream copy, one -14 LUFS pass, chapter marks in the MP4 and a YouTube description), full-story QC, own approval → normal publishing. Migration 0091. story.spec 18/18; approval/publishing/render/voice suites 138/138 |
 | HM | Home mode switch: All · Shorts · Story · Audio | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-25 | 2026-12-25 | `projects.kind` (migration 0094), `/dashboard?mode=`, `/projects?kind=`, `projectKind` on runs; segmented switch on the dashboard, app-wide: sidebar Create group, mode badge, project switcher and Projects page follow it; kind marks on projects. Audio is a "Soon" preview. home-modes.spec 5/5; phase6/7/8 36/36; e2e/home-modes.mjs all checks |
 
+### AI Video Styles (docs/34) — branch `feature/video-styles`
+| Phase | Name | Status | Date | Notes |
+|---|---|---|---|---|
+| VS-0 | Style benchmark (real renders, blind ranking) | 🟡 harness ready | 2026-12-09 | `pnpm --filter @cf/backend style-bench` estimates for free (192 calls ≈ $133). **Waits for** a funded `FAL_KEY` and the owner's OK to spend up to $150 (`-- --run`) |
+| VS-1 | Foundations: style catalog, fal.ai adapters, style routing | ✅ | 2026-12-09 | 12 styles × 3 tiers, 11 fal models (FLUX Kontext, Kling, Veo, Hailuo, Wan, Seedance), one key per vendor (key groups), platform `FAL_KEY`, provider contract 1.3.0. Tests 19/19 + regression suites green |
+| VS-2 | Styles in the pipeline | ✅ | 2026-12-09 | Style on project/video (migration 0080), run keeps its resolved route, storyboard writes in the style, keyframes + hero clips on the style's models, FFmpeg finishing passes, new code-lane kits `comic_panel` and `lowpoly_3d`. Tests 29/29 + 9 regression suites green |
+| VS-3 | Credits | ✅ | 2026-12-09 | Wallet, append-only ledger, run holds, packs (migration 0081); plan grants and tier gating; `GET /styles`, `/credits/*`; 402 `CREDITS_NEEDED`; pack checkout on the existing billing (simulated / Razorpay link, `credits` invoice). Ledger = ai_usage in tests. Tests 7/7 + 10 regression suites green |
+| VS-4 | Style UX | ✅ | 2026-12-09 | Style gallery (12 animated previews), tier switch with plan locks, AI-motion slider, live credit estimate; project default (Style page) and per-video style (video page); Credits panel in Billing; top-up dialog on 402. Browser check `e2e/video-styles.mjs` 8/8 |
+| VS-5 | Quality loop | ✅ | 2026-12-09 | Safe zones (shared), scene judge `scene-qc@3` (style adherence + UI overlap), QC "not checked" list, pilot → style lock → series, post kit per render, own-voice upload (migration 0082). Tests 7/7 + 13 regression suites (103 tests) green |
+| VS-6 | Mobile | 🟡 M0 ✅, M1–M4 to do | 2026-12-10 | [35-Mobile-App-Plan.md](35-Mobile-App-Plan.md). **M0:** app sign-in tokens (B1, migration 0083), lite Studio view (B5), `apps/mobile` Expo app with sign-in and home. Tests 8/8 + app unit tests 5/5. Store-billing decision D-M1 for the owner |
+
 ---
 
 ## 2. Decisions log
@@ -347,6 +358,75 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 - **stop:** stops each app's whole process tree, including a copy started by hand that holds port 3000 or 4000 (only node processes), then runs `docker compose stop`. `-KeepInfra` leaves Docker running for other checkouts that share the database.
 - README: new "Start and stop" section.
 - Tested: status, cold start (132 s, both apps up), `stop -KeepInfra` (ports freed, no processes left), `npm run status`. `docker compose stop` itself was not run, so the parallel video-styles session's database stays up.
+
+### 2026-12-10 — Mobile app, M0: sign-in tokens, lite Studio view, Expo app ✅ (docs/35)
+- **Sign-in tokens for apps (B1, migration 0083):** `POST /auth/token`, `POST /auth/token/refresh`, `DELETE /auth/token`. A mobile session is a `sessions` row with `client = 'mobile'`: a 60-minute access token (`cfm_…`) and a 60-day refresh token (`cfr_…`) that rotates on every use. Re-using an old refresh token ends the session. Settings `MOBILE_ACCESS_TTL_MIN`, `MOBILE_REFRESH_TTL_DAYS`.
+- **Kept apart from the web:** a cookie never opens a mobile session and a bearer token never opens a web one. Bearer calls need no CSRF token (there is no cookie to forge). The Admin Panel refuses bearer tokens; an account with no workspace cannot sign in to the app. Sign-out, removal from the workspace and deactivation end mobile sessions as they do web ones. The WebSocket takes the token in the handshake.
+- **Lite Studio view (B5):** `GET /videos/:id/studio?lite=1` leaves out Motion scene previews, older versions and extras.
+- **`apps/mobile`:** Expo SDK 58 + Expo Router + React Query, in the pnpm workspace, reusing `@cf/shared` types. Tokens in the device's secure store; the API client refreshes once, just before expiry or on a 401, and signs out if the refresh is refused. Screens: sign in, and home (workspace, credits available, videos that need you, sign out). Colours copied from the web's light and dark themes.
+- **Tests:** `test/mobile-auth.spec.ts` 8/8 (sign-in, web/mobile separation, refresh rotation and reuse, expiry, sign-out and removal, workspace switch, WebSocket, lite view); app client unit tests 5/5 (`node --test`); 13 regression suites (137 tests) green: `phase2` TC-ORC-03 (scene retry, unrelated to auth) failed once while the machine was busy installing and passed on re-run. Backend, web and app typechecks clean; the app bundles for Android offline (`expo export`, 1,182 modules). The lockfile now also records Next's optional React Compiler peer (brought in by Expo); Next itself is unchanged.
+- **Not done here:** running the app on a simulator or phone (no simulator on this machine). To try it: `cd apps/mobile`, set `EXPO_PUBLIC_API_URL` (Android emulator: `http://10.0.2.2:4100`), `npx expo start`. Next: M1 (new video, style gallery and estimate, start run, run progress).
+
+### 2026-12-09 — AI Video Styles, Phase 6: mobile plan 📝 (docs/35)
+- New [35-Mobile-App-Plan.md](35-Mobile-App-Plan.md): an Expo (React Native) app in `apps/mobile` that reuses `@cf/shared`. Scope: make, follow, record your own voice, review, post. Admin, billing setup and the canvas stay on the web.
+- Backend needs only 5 small additions (B1–B5), listed in the plan; everything else already exists in docs/09.
+- **Owner decisions:** D-M1 (selling credits in the app triggers App Store / Play billing rules: the proposal is no in-app selling at first), D-M2 (who the app is for), D-M3 (both platforms at once).
+- Nothing was built for mobile; the BRD still lists native apps as out of scope for v1.
+
+### 2026-12-09 — AI Video Styles, Phase 5: quality loop ✅ (docs/34 §1c, §5)
+- **Safe zones** (`shared/quality-loop.ts`): the bands the platform UI covers, per frame shape (vertical: top 10 %, bottom 20 %, right rail 12 %). The caption safe-area check now uses them and says what it needs. The scene judge is told them too.
+- **Scene judge `scene-qc@3`**: given the video's named style. `off_style` fails a scene only when a style is named, so V8 remakes that scene automatically; `ui_overlap` (text or a face under the app's buttons) warns. Simulation flag `sceneQcOffStyle` for tests.
+- **Honest QC**: every report stores `unchecked` (migration 0082). It holds what QC never checks (facts and claims, how the voice sounds, the hook, rights to uploads) plus checks that could not run. The Studio QC card lists it under "Not checked automatically".
+- **Pilot → style lock → series**: `POST/GET/DELETE /projects/:id/style-lock` locks a finished pilot's style, tier, recipe version, character and reference image, and caption style. A video's style is its own, else the lock, else the project default. Runs copy the lock; the storyboard takes the locked character and reference image; the render takes the locked caption style.
+- **Post kit**: `GET/POST /videos/:id/post-kit` writes a caption, 3–5 hashtags and a cover line, plus the cover frame, for the newest render. It runs on the interactive worker lane, billed like other editor actions, with a deterministic simulated answer. The Publish form's defaults use it.
+- **Own voice**: `PUT /videos/:id/own-voice` with an uploaded MP3/WAV/M4A. The Voice step converts it (FFmpeg → 24 kHz mono WAV, at most 3 min), aligns it for captions and makes no speech call, so it uses no credits.
+- **Web**: on the video page, a Series look card (lock or re-lock to this video, unlock), a Post kit card (cover preview, copy caption) and a Your own voice card (upload, play, back to the AI voice). The project Style page shows the lock. The video style card says when it follows the lock.
+- **Tests**: `test/quality-loop.spec.ts` 7/7; 13 regression suites (103 tests: scene QC, formats, phase 5, styles pipeline, credits, publishing, voice, multi-video) green. Backend and web typecheck clean.
+- **Checked in a browser** on the isolated stack (:4100 / :3100), desktop and 390 px: a simulated storybook run, then the Series look, Post kit and own-voice cards, locking, the post kit, the QC "not checked" list and the lock on the Style page. Fixed: badge wrapping and an overflowing character line.
+- **Not built yet**: a separate pre-render frame check (today the judge reads the finished render and only failing scenes are remade), a style-score dashboard, and the ≥ 80 % style-pass benchmark (needs Phase 0's real models).
+
+### 2026-12-09 — AI Video Styles, Phase 4: style UX ✅ (docs/34 §6)
+- **Style gallery** (`components/video-style.tsx`): 12 styles + "No named style", each with a small animated preview drawn in SVG (no assets; still for reduced motion), its description and the credits of a 60 s video per tier (locked tiers marked). Search box; works at phone width and in dark theme.
+- **Style card**: preview, Change style, the quality tier switch (tiers outside the plan are locked with a hint), the AI-motion slider for AI-video tiers (hook, ending and longest scenes first), and a live estimate from the server (credits, ≈ $, what it is made of, share of available credits; "not enough" links to top up; a lowered tier names the plan it needs).
+- **Where**: the project's Style page sets the default for new videos; the video page sets one video's own style ("Use project's" goes back). Saves use If-Match like the other settings.
+- **Billing → Credits** (`components/credits.tsx`): available / plan credits with renewal date / purchased / set aside; three packs with USD and INR prices and the per-1,000 price (the cheapest per credit is marked); history from the ledger with links to runs. Buying needs admin.
+- **402 CREDITS_NEEDED** anywhere opens a dialog: needed, available, short by, and a one-click buy of the smallest pack that covers it.
+- **Checked in a browser** on an isolated stack (this worktree's backend on :4100 with the test database, queues prefixed, AI and payments simulated, real keys blanked; web on :3100): `node e2e/video-styles.mjs` 8/8. Web typecheck clean.
+- **Not built yet**: per-scene style override in the storyboard editor, the "preview one scene" button (needs a paid preview endpoint), watermark / 720p enforcement on Free.
+- **Next**: Phase 5, the quality loop.
+
+### 2026-12-09 — AI Video Styles, Phase 3: credits ✅ (docs/34 §4)
+- **Data** (migration 0081): `credit_wallets` (plan credits this period, purchased credits, held), `credit_ledger` (append-only, unique idempotency key, balances after each change), `credit_holds` (one per paid-tier run), `credit_purchases` (one per paid pack, keyed by its invoice).
+- **Rules** (`packages/shared/src/credits.ts`): 1 credit = $0.01; a paid call costs ceil(vendor cost × 100 × 2.5). Plan grants per period: Free 100, Starter 1,000, Creator 3,000, Agency/Enterprise 12,000 (the rest expires at the period end). Packs: 1k $10/₹899, 5k $45/₹3,999, 20k $160/₹13,999, valid 12 months. Tiers by plan: Free and Starter up to Pro, Creator and above get Ultra (a higher tier is lowered, and the run says which plan it needs).
+- **Flow**: run start estimates the credits (stills per scene + hero seconds on the route's first models) and sets them aside in the start transaction, or answers 402 `CREDITS_NEEDED` {needed, available, packs} and starts nothing. Each paid style call is charged in the transaction that writes its ai_usage row, with the same key, so it is never charged twice and the ledger always matches ai_usage. The run's unspent hold comes back when it completes, fails or is stopped. Standard and code-lane styles use no credits; a workspace's own fal key (BYOK) is not charged.
+- **Buying**: `POST /credits/packs/:id/checkout` uses the existing checkout (simulated test cards or a Razorpay payment link, GST for Indian buyers, account credit applied); the pack is credited once with a `credits` invoice, from the browser return or the webhook.
+- **API**: `GET /styles`, `/credits/wallet`, `/credits/ledger`, `/credits/packs`, `/credits/estimate` (docs/09 §2.13). Tables in docs/08 §3.11.
+- **Tests**: credits 7/7 (maths, plan gating, grant once per period, pack bought once and declined card, 402 then pack then run, Pro run reconciles with ai_usage and releases its hold, Standard spends nothing); regression billing 12/12, billing-phase2 8/8, billing-phase3 8/8, video-styles 19/19, video-styles-pipeline 10/10, live-adapters 15/15, g2-video 13/13, phase3 20/20, phase4 17/17.
+- **Follow-ups**: expiry job for packs older than 12 months, Admin credit adjustments screen (`CreditsService.adjust` exists), margin dashboard, re-hold when a failed run is retried.
+- **Next**: Phase 4, the style gallery and wallet in the web app.
+
+### 2026-12-09 — AI Video Styles, Phase 2: styles in the pipeline ✅ (docs/34)
+- **Data** (migration 0080): `projects.default_style / default_quality_tier`, `videos.style / quality_tier / hero_seconds` (CHECK constraints). A video's own choice wins over its project's; no style = the pipeline is unchanged.
+- **Run start**: the style route (lane, provider order, hero seconds) is resolved once and kept in `workflow_runs.options.styleRoute`; the run's video mode follows the lane (code → motion, hybrid → cheap, ai_video → premium).
+- **Storyboard**: the style's look and vocabulary go first in the prompt (replacing the 4 generic looks); look graphics are skipped for a named style.
+- **Scenes**: heroes are picked without randomness (hook first, then the last scene, then the longest) up to the hero seconds; hero scenes become AI clips on the style's video models, the rest use the lane's cheap path. Image prompts carry the style and its negative prompt; the character reference is drawn in the style; stock footage only for the realistic style.
+- **Finishing passes** (`RenderService.postFx`): `frame_step_12` (stop-motion), `paper_grain`, `halftone`, `film_grade`, `scanlines`; frame count stays exact.
+- **Code-lane kits**: `comic_panel` (panels, halftone, speech bubbles) and `lowpoly_3d` (flat-shaded canvas mesh over a retro grid). Kits are offered only to videos of their style (`motion@4`), never to un-styled videos.
+- **Edit**: the style's caption style and music mood apply unless the video chose its own.
+- **Tests**: video-styles 19/19, video-styles-pipeline 10/10 (incl. a Pro claymation run end to end on simulated fal models, and real FFmpeg for postFx); regression motion-presets 17/17, style-look 6/6, stage6-templates 5/5, stage6-scene-library 3/3, phase4 17/17, phase5 15/15, g2-stock 5/5, caption-styles 13/13, multi-video-p2 5/5.
+- **Next**: Phase 3, credits.
+
+### 2026-12-09 — AI Video Styles, Phase 1: catalog, fal.ai, style routing ✅ (docs/34)
+- **Plan**: [34-AI-Video-Styles-Plan](34-AI-Video-Styles-Plan.md). Owner decisions: credits on top of plans, fal.ai first (Replicate backup), all 12 styles, Auto model choice with a quality tier (Standard / Pro / Ultra).
+- **Style catalog** (`packages/shared/src/video-styles.ts`): 12 styles with versioned recipes (style prompt, negative prompt, camera, motion, caption style, music), a scene kit, FFmpeg finishing passes, and a render plan per tier: `code` (Claude HTML), `hybrid` (AI stills + Ken Burns) or `ai_video` (image-to-video on hero scenes). `resolveStyleRoute` turns style + tier + plan into the provider order and hero seconds, and lowers a tier the plan does not allow.
+- **IP-safe prompts**: `styleTermProblems` blocks studio, brand and franchise names; a test checks every recipe ("global illumination" stays allowed).
+- **fal.ai** (`ai-gateway/internal/fal.ts`): queue submit → poll → result → CDN download; cancel on stop; per-model clip lengths (Veo "6s", Kling "10"), sound off; error classes (content refusal → next provider). FLUX Kontext uses the edit endpoint when a reference is given (closes docs/29 V4 once live).
+- **Key groups**: all fal models share one key; a workspace stores it once. The platform's `FAL_KEY` serves credit-billed tiers when the workspace has none. `FAL_KEY` is blanked in tests.
+- **Gateway**: `preferList` + `paidStyle` on the call scope: a paid style tier may use its paid providers even when the workspace route is free-only; every other rule (fit, key, quota, breaker, budget) still applies.
+- **Phase 0 harness**: `style-bench` (estimate free; `--run` spends with a hard cap, blind review sheet + key).
+- **Tests**: video-styles 19/19; regression live-adapters 15/15, g2-video 13/13, phase3 20/20, stage4-capabilities 4/4, stage7-contracts 5/5 (own test DB `creatorflow_vstyles_test`, so the parallel session's Jest is untouched).
+- **Next**: Phase 2, styles in the pipeline.
+
 
 ### 2026-12-08 — Stage exit review ✅
 - Checked docs/29 §11 against what is built. **Stage 2 and Stage 7 exit criteria are met**; docs/29 status updated.

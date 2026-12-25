@@ -56,6 +56,12 @@ export class EntitlementsService {
     return { sub, planId, periodStart, periodEnd, overrides };
   }
 
+  /** docs/34: the workspace's plan and billing period (credits are granted per period). */
+  async plan(workspaceId: string, db: Db = this.prisma): Promise<{ planId: PlanId; periodStart: Date; periodEnd: Date }> {
+    const s = await this.state(workspaceId, db);
+    return { planId: s.planId, periodStart: s.periodStart, periodEnd: s.periodEnd };
+  }
+
   private merge(plan: PlanDef, o: LimitOverrides): EffectiveLimits {
     const pick = <K extends 'videos' | 'clients' | 'socialAccounts' | 'seats'>(k: K) => (k in o ? (o[k] ?? null) : plan[k]);
     return {

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, CLAIM_VERDICTS, PermanentError, STORY_KIND_MODE, STORY_STYLE_PROMPTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, voicesFor, voiceTurns, type NodeId, type ScriptLanguage, type StoryKind } from '@cf/shared';
+import { BadOutputError, CLAIM_VERDICTS, PermanentError, STORY_KIND_MODE, STORY_STYLE_PROMPTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, storyboardStyleLines, styleLine, videoStyleDef, VOICES, voicesFor, voiceTurns, type NodeId, type ScriptLanguage, type StoryKind, type StyleRoute } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
@@ -9,6 +9,7 @@ import { AiGateway, joinWavs, type CallScope, type NodeRequest, type NodeResult,
 import { IntelService, quoteMatches } from '../../intel/public';
 import { LearningService } from '../../learning/public';
 import { MediaService } from '../../media/public';
+import { RenderService } from '../../render/public';
 import { graphicScenes, lookRef, storyboardLookLines, storyboardStyle, StyleLookService } from '../../style/public';
 import { digest, SKILL_PINS, skillByVersion, skillNamed, type ContextProvider } from './skills';
 import { factCheckPrompt, fitDurations, nichePrompt, repairSystem, researchPrompt, scriptPrompt, splitSentences, storyboardPrompt, type Prompt, type TrendSignal } from './prompts';
@@ -25,7 +26,7 @@ const findBanned = (text: string, banned: string[]) =>
   banned.filter((w) => new RegExp(`(^|[^\\p{L}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu').test(text));
 
 interface Ctx {
-  req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number; skills?: Record<string, string> };
+  req: NodeRequest; scope: CallScope; sourceKey: string; runOptions: { topic?: string; targetSeconds?: number; skills?: Record<string, string>; styleRoute?: StyleRoute; styleLock?: { id: string; character: { description?: string } | null; characterRefAssetId: string | null } };
   /** docs/29 §5.4: digest of the step's main skill input (its first structured call), recorded with the output. */
   inputDigest?: string;
   /** docs/29 §5.4 context providers: loads made for this step (once each) and the providers they came from. */
@@ -50,6 +51,7 @@ export class ContentProcessor {
     private readonly learning: LearningService,
     private readonly intel: IntelService,
     private readonly library: SceneLibraryService,
+    private readonly render: RenderService,
   ) {}
 
   handles(node: string) {
@@ -334,10 +336,13 @@ export class ContentProcessor {
     // docs/37: a story chapter is drawn from the story bible (fixed looks), with who and where per line.
     const story = await this.storyChapter(ctx);
     const aspect = (['9x16', '16x9', '1x1'] as const).find((x) => x === ctx.project.aspectRatio) ?? '9x16';
+    // docs/34: the run's named video style (resolved when the run started).
+    const named = ctx.runOptions.styleRoute ? videoStyleDef(ctx.runOptions.styleRoute.style) ?? null : null;
     const { value, calls } = await this.structured(ctx, storyboardPrompt, {
       title: script.title, niche: null, tone: ctx.brand.tone, scenes, totalMs, seed: ctx.sourceKey, guidance: ctx.guidance,
       look: look ? { lines: storyboardLookLines(look.pack), style: storyboardStyle(look.pack) } : null,
       aspect, story: story?.prompt ?? null,
+      videoStyle: named ? { lines: storyboardStyleLines(named), style: styleLine(named) } : null,
     }, signal);
     if (story) {
       value.style = story.prompt.style;
@@ -345,13 +350,15 @@ export class ContentProcessor {
       // docs/37 phase D: each line's kind decides its scene's mode, whatever the project's: still = picture + camera
       // move (Cheap), motion = Motion scene, hero = an AI video clip (Premium).
       value.scenes = value.scenes.map((sc, k) => ({ ...sc, videoModeOverride: STORY_KIND_MODE[story.kinds[k] as StoryKind] ?? sc.videoModeOverride ?? null }));
+    } else if (named && !look) {
+      value.style = styleLine(named); // docs/34: the named style is the storyboard's style line
     } else if (look) {
-      value.style = storyboardStyle(look.pack);
+      value.style = named ? styleLine(named) : storyboardStyle(look.pack);
       const brief = look.pack.characterBrief?.trim();
       if (brief) value.character = { description: brief.slice(0, 600) };
     }
     // The references' picture/graphic mix: graphic-suited scenes become Motion scenes (a Motion project already is).
-    const graphic = look && ctx.project.videoMode !== 'motion' ? new Set(graphicScenes(look.pack, scenes)) : new Set<number>();
+    const graphic = look && !named && ctx.project.videoMode !== 'motion' ? new Set(graphicScenes(look.pack, scenes)) : new Set<number>();
     // Durations are re-fitted to the script length; scene numbering follows the script (FR-SB-01).
     const durations = fitDurations(value.scenes.map((s) => s.durationMs), totalMs);
     // docs/29 §7 V6: scenes are tagged with the client's library entities they mention; the main character joins
@@ -363,7 +370,14 @@ export class ContentProcessor {
       ...s, sceneNo: k + 1, durationMs: durations[k], narration: scenes[k]?.text ?? '', caption: scenes[k]?.caption ?? '',
       videoModeOverride: s.videoModeOverride ?? (graphic.has(k + 1) ? ('motion' as const) : null), assetId: sceneAsset(k),
     })), library);
-    const characterRef = main && value.character && main.referenceAssetId ? main.referenceAssetId : null;
+    let characterRef = main && value.character && main.referenceAssetId ? main.referenceAssetId : null;
+    // docs/34 Phase 5: a style lock (pilot → series) wins: the pilot's character and its reference image, so every video
+    // of the series shows the same face.
+    const locked = ctx.runOptions.styleLock;
+    if (locked?.character?.description && value.scenes.some((s) => s.hasCharacter)) {
+      value.character = { description: locked.character.description.slice(0, 600) };
+      characterRef = locked.characterRefAssetId ?? null;
+    }
     const id = randomUUID();
     return this.result(
       { storyboardId: id, scriptId: script.id, scriptVersion: script.version, style: value.style, character: value.character, totalMs, scenes: cards, promptVersion: storyboardPrompt.version, stylePack: lookRef(look), graphicScenes: [...graphic], entities: library.filter((e) => cards.some((c) => c.entityIds.includes(e.id))).map((e) => ({ id: e.id, kind: e.kind, name: e.name })) },
@@ -422,6 +436,9 @@ export class ContentProcessor {
     const configured = ctx.project.voice ?? ctx.brand.defaultVoice;
     const voice = configured && VOICES.some((v) => v.id === configured) ? configured : defaultVoice(language);
     const speed = ctx.project.voiceSpeed || 1;
+    // docs/34 Phase 5: the creator's own recording replaces speech synthesis (no paid call; aligned for captions).
+    const own = (await this.prisma.video.findUnique({ where: { id: ctx.project.videoId }, select: { ownVoiceAssetId: true } }))?.ownVoiceAssetId;
+    if (own) return this.ownVoice(ctx, script, text, language, own, signal);
 
     // docs/37 phase B: a line may name its own voice (a story character's); one speech call per run of lines in the
     // same voice, joined with a short pause, then one alignment of the whole track. One voice = exactly as before.
@@ -497,6 +514,40 @@ export class ContentProcessor {
       },
     );
   }
+
+  /** docs/34 Phase 5: the voice-over from the creator's own recording: converted, aligned to the script, stored as a voice track. */
+  private async ownVoice(ctx: Ctx, script: { id: string; version: number }, text: string, language: ScriptLanguage, assetId: string, signal: AbortSignal): Promise<NodeResult> {
+    const t0 = Date.now();
+    const src = await this.prisma.mediaAsset.findFirst({ where: { id: assetId, workspaceId: ctx.project.workspaceId } });
+    if (!src) throw BadOutputError('The own-voice recording was deleted. Upload it again or switch back to the synthetic voice.');
+    const { wav, durationMs } = await this.render.toVoiceWav(await this.media.getBuffer(src.id), { maxMs: 180_000 }, signal);
+    const audio = await this.media.put({
+      workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'audio', body: wav, mime: 'audio/wav',
+      durationMs, providerId: 'own-voice', licence: 'Creator recording', idempotencyKey: `${ctx.sourceKey}:audio`,
+    });
+    const align = await this.gateway.call<{ words: { w: string; s: number; e: number }[] }>({ ...ctx.scope, label: 'Own voice word timings' }, 'transcribe', { kind: 'transcribe', wav, text, language, durationMs }, signal);
+    const timings = await this.media.put({
+      workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'timings', body: Buffer.from(JSON.stringify({ words: align.data.words })), mime: 'application/json',
+      providerId: align.providerId, idempotencyKey: `${ctx.sourceKey}:timings`,
+    });
+    const convert: UsageCall = { providerId: 'own-voice', model: 'ffmpeg-pcm', costUsd: 0, latencyMs: Date.now() - t0, units: { calls: 1 }, holdId: null, notes: ["Voice-over: the creator's own recording (no speech synthesis)"], simulated: false };
+    const calls = [convert, strip(align)];
+    const id = randomUUID();
+    return this.result(
+      { voiceTrackId: id, scriptId: script.id, scriptVersion: script.version, voice: 'own', speed: 1, language, durationMs, words: align.data.words.length, audioAssetId: audio.id, timingsAssetId: timings.id, provider: 'own-voice', aligner: align.providerId, simulated: false, ownVoiceAssetId: src.id },
+      calls,
+      async (tx) => {
+        const v = (await tx.voiceTrack.aggregate({ where: { videoId: ctx.project.videoId }, _max: { version: true } }))._max.version ?? 0;
+        await tx.voiceTrack.createMany({
+          data: [{
+            id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, scriptId: script.id, version: v + 1, voice: 'own', speed: 1, language,
+            providerId: 'own-voice', alignerId: align.providerId, simulated: false, audioAssetId: audio.id, timingsAssetId: timings.id, durationMs, sourceKey: ctx.sourceKey,
+          }],
+          skipDuplicates: true,
+        });
+      },
+    );
+  }
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -508,7 +559,7 @@ const TURN_CONCURRENCY = 3;
 
 /** A call's billing fields only (drops the payload, which may be a large audio buffer). */
 function strip(c: UsageCall & { data?: unknown; capability?: unknown }): UsageCall {
-  return { providerId: c.providerId, model: c.model, costUsd: c.costUsd, latencyMs: c.latencyMs, units: c.units, holdId: c.holdId, notes: c.notes, simulated: c.simulated };
+  return { providerId: c.providerId, model: c.model, costUsd: c.costUsd, latencyMs: c.latencyMs, units: c.units, holdId: c.holdId, notes: c.notes, simulated: c.simulated, ...(c.paidStyle ? { paidStyle: true } : {}) };
 }
 
 /**

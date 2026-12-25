@@ -28,6 +28,8 @@ export const Errors = {
   emailUnverified: () => new AppError(403, 'EMAIL_UNVERIFIED', 'Verify your email address to do this. Check your inbox for the link.'),
   readOnly: () => new AppError(403, 'READ_ONLY', 'Support view is read-only.'),
   planLimit: (details: unknown, message = 'Your plan limit is reached. Upgrade to continue.') => new AppError(402, 'PLAN_LIMIT', message, details),
+  /** docs/34 §4: a paid style tier needs more credits than the wallet has (details: CreditsNeededDetails). */
+  creditsNeeded: (details: unknown, message = 'Not enough credits for this video. Top up or choose the Standard tier.') => new AppError(402, 'CREDITS_NEEDED', message, details),
   mfaRequired: (setup: boolean) =>
     new AppError(403, 'MFA_REQUIRED', setup ? 'Set up two-factor authentication to open the Admin Panel.' : 'Enter your authenticator code to open the Admin Panel.', { setup }),
   inviteInvalid: (message = 'This invite link is invalid, expired or already used.') => new AppError(410, 'INVITE_INVALID', message),

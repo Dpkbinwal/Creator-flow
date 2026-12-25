@@ -7,6 +7,8 @@ import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher, type RealtimeEvent } from '../../../platform/realtime';
 import { refreshVideoStatus } from '../../../platform/videos';
 import { AiBudget, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { CreditsService } from '../../billing/public/entitlements';
+import { creditsFor } from '@cf/shared';
 import { currentTraceparent } from '../../../platform/trace';
 
 const GATE_MESSAGE: Record<string, string> = {
@@ -41,6 +43,7 @@ export class EngineService {
     private readonly prisma: PrismaService,
     private readonly realtime: RealtimePublisher,
     private readonly budget: AiBudget,
+    private readonly credits: CreditsService,
   ) {}
 
   /** Transaction wrapper: realtime events are published only after commit. */
@@ -91,6 +94,8 @@ export class EngineService {
     });
     if (r.count) {
       emit({ type: 'run.status', payload: { runId, status: to, at: new Date().toISOString() } });
+      // docs/34 §4: a run that ends gives back what is left of its credit hold.
+      if (to === 'completed' || to === 'failed' || to === 'cancelled') await this.credits.release(tx, runId, `Run ${to}: unspent credits returned`);
       // docs/23: the video's status follows its runs (producing / failed / …).
       const run = await tx.workflowRun.findUnique({ where: { id: runId }, select: { videoId: true } });
       if (run) await refreshVideoStatus(tx, run.videoId);
@@ -241,6 +246,11 @@ export class EngineService {
         skipDuplicates: true,
       });
       if (u.count && c.costUsd) await tx.workflowRun.update({ where: { id: step.runId }, data: { costActual: { increment: c.costUsd } } });
+      // docs/34 §4: a paid style call is charged in credits with its ai_usage row (same key: never twice).
+      if (u.count && c.paidStyle && c.costUsd > 0) {
+        const n = await this.credits.spend(tx, { workspaceId: step.workspaceId, runId: step.runId, credits: creditsFor(c.costUsd), costUsd: c.costUsd, key: sha256(`${step.runId}|${step.id}|${taskId ?? '-'}|${key}`), reason: `${nodeDef(step.node)?.label ?? step.node}: ${c.providerId}` });
+        if (n) await this.event(tx, emit, { runId: step.runId, workspaceId: step.workspaceId, stepId: step.id, taskId: taskId ?? undefined, type: 'credits.spent', message: `${n} credits: ${nodeDef(step.node)?.label ?? step.node} (${c.providerId})`, provider: c.providerId });
+      }
       if (c.holdId) await this.budget.settle(tx, emit, c.holdId, c.costUsd, u.count > 0);
       if (!u.count) continue;
       for (const note of c.notes) {

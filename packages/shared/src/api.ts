@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import { providerDef } from './ai';
 import { CAPTION_STYLE_IDS } from './media';
+import { QUALITY_TIERS, VIDEO_STYLE_IDS } from './video-styles';
 
 export const THEME_PREFS = ['system', 'light', 'dark'] as const;
 /** Workspace roles, highest first. A route marked @Roles('admin') also admits the owner (rank check). */
@@ -190,6 +191,9 @@ export const CreateProjectBody = z
     aspectRatio: z.enum(ASPECT_RATIOS).optional(),
     // docs/29 V10: the workspace Motion template its Motion scenes use (latest version); null = brand kit and look only
     motionTemplateKey: z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}$/).nullish(),
+    // docs/34: the named video style and quality tier new videos use (null = no named style / Standard)
+    defaultStyle: z.enum(VIDEO_STYLE_IDS).nullish(),
+    defaultQualityTier: z.enum(QUALITY_TIERS).nullish(),
   })
   .strict();
 export const UpdateProjectBody = CreateProjectBody.omit({ clientId: true, opportunityId: true })
@@ -222,7 +226,7 @@ export type ErrorCode =
   | 'PRECONDITION_FAILED' | 'INSUFFICIENT_SCOPE' | 'RATE_LIMITED' | 'DEPENDENCY_UNAVAILABLE' | 'INTERNAL'
   | 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION' | 'PRESET_UNAVAILABLE' | 'CLAUDE_CODE_UNAVAILABLE' | 'REVIEW_LINK_INVALID' | 'APPROVAL_REQUIRED'
   // multi-tenant SaaS (ADR-010)
-  | 'NO_WORKSPACE' | 'WORKSPACE_SUSPENDED' | 'EMAIL_UNVERIFIED' | 'READ_ONLY' | 'PLAN_LIMIT' | 'INVITE_INVALID' | 'MFA_REQUIRED'
+  | 'NO_WORKSPACE' | 'WORKSPACE_SUSPENDED' | 'EMAIL_UNVERIFIED' | 'READ_ONLY' | 'PLAN_LIMIT' | 'CREDITS_NEEDED' | 'INVITE_INVALID' | 'MFA_REQUIRED'
   // docs/35 G23: a loop guard (regenerations per step) was reached
   | 'LIMIT_REACHED'
   // docs/38 §3.2: a link the Clip finder will not download (YouTube and other video sites: upload the file instead)

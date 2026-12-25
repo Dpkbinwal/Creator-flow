@@ -10,7 +10,7 @@ This document is for engineers who build or review a CreatorFlow extension: an A
 
 | Contract | What it adds | Current version | Built-in examples |
 |---|---|---|---|
-| `provider` | An AI vendor behind the gateway: text, image, video, speech, transcribe, stock, embed, vision | 1.2.0 | Gemini, Groq, Kokoro, Pexels |
+| `provider` | An AI vendor behind the gateway: text, image, video, speech, transcribe, stock, embed, vision | 1.3.0 (1.3: `lora`, `i2v`, `audio`, `band` features, docs/34) | Gemini, Groq, Kokoro, Pexels |
 | `social` | A publishing platform: connect, upload, publish, find a lost post, metrics | 1.1.0 | YouTube, Instagram, Facebook, Threads |
 | `skill` | A versioned prompt with evals (Agent Skills `SKILL.md` plus a typed sidecar) | 1.1.0 | script-writer, storyboard, fact-check |
 | `tool` | An action that agents and MCP clients can call, bound to one policy action | 1.0.0 | `create_project`, `start_run` |

@@ -1,5 +1,5 @@
 // Typed API client for /api/v1 (docs/09). Same-origin; the session cookie is HttpOnly.
-import type { ApiErrorBody, AppearancePrefs, CaptionStyle, ErrorCode, ProjectKind } from '@cf/shared';
+import type { ApiErrorBody, AppearancePrefs, CaptionStyle, ErrorCode, ProjectKind, QualityTier, VideoStyleId } from '@cf/shared';
 
 let csrfToken: string | null = null;
 export const setCsrf = (t: string | null) => { csrfToken = t; };
@@ -80,6 +80,9 @@ export interface Project { aspectRatio?: '9x16' | '16x9' | '1x1'; id: string; cl
   topic?: string | null; targetSeconds?: number; voice?: string | null; voiceSpeed?: number;
   /** docs/23: the brief every video and idea in the project is generated for. */
   brief?: string | null;
+  /** docs/34: the named style and quality tier new videos use (null = none / Standard). */
+  defaultStyle?: VideoStyleId | null;
+  defaultQualityTier?: QualityTier | null;
   /** List view only: videos in the project (not cancelled), how many have a final render, how many are live. */
   videos?: { total: number; rendered: number; published: number };
   /** Migration 0094: shorts | story | audio (the home mode switch). Optional so an older backend still type-checks. */

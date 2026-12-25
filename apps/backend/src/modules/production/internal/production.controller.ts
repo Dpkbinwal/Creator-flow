@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Put } from '@nestjs/common';
-import { ProjectModeBody } from '@cf/shared';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Put, Query } from '@nestjs/common';
+import { isLite, ProjectModeBody, StudioQuery } from '@cf/shared';
 import { parse } from '../../../platform/http';
 import { AuthContext, CurrentAuth } from '../../auth/public';
 import { ProductionService } from './production.service';
@@ -14,8 +14,9 @@ export class ProductionController {
 
   @Get('projects/:id/video')
   video(@CurrentAuth() a: AuthContext, @Param('id', ParseUUIDPipe) id: string) { return this.production.video(a, { projectId: id }); }
+  /** `?lite=1` (docs/35 B5, the mobile app): no Motion previews or older versions. */
   @Get('videos/:videoId/studio')
-  videoStudio(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string) { return this.production.video(a, { videoId }); }
+  videoStudio(@CurrentAuth() a: AuthContext, @Param('videoId', ParseUUIDPipe) videoId: string, @Query() q: unknown) { return this.production.video(a, { videoId }, { lite: isLite(parse(StudioQuery, q)) }); }
 
   /** Project route = the project default mode; video route = that video's own mode. */
   @Put('projects/:id/video-mode')
