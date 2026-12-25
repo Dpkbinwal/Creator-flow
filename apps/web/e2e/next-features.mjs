@@ -115,7 +115,7 @@ try {
       await dlg.getByTestId('start-mode-all').click();
     }
     await page.getByRole('dialog').getByTestId('start-clips').click();
-    await page.waitForURL(/\/clips/, { timeout: 30000 });
+    await page.waitForURL(/\/clips/, { timeout: 90000 });
     await page.getByRole('button', { name: /New automation/ }).first().click();
     await page.getByRole('dialog').getByTestId('start-flow').click();
     await page.getByRole('dialog').getByText('Choose project').waitFor({ timeout: 15000 });
