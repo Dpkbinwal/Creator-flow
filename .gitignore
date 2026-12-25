@@ -26,3 +26,6 @@ apps/backend/chaos/logs/
 
 # Local run state from dev.cmd (logs, process ids)
 .dev/
+
+# local test-run lists (scripts write these next to the .dev-*.log files)
+.dev-*.txt
