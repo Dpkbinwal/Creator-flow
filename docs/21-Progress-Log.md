@@ -174,6 +174,11 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-25 — feature/next-features merged into dev ✅
+- **Commits on dev:** `64f060f` (the pending publishing error classes, dialog portal, solid floating layers, email notes, which had been left uncommitted) and `52c2781` (merge of `feature/next-features`: Story Mode, home modes, Claude Code switch, the nine docs/38 features and the start picker). Conflicts: imports only, in the Facebook, Instagram, Threads and YouTube adapters (both sides kept). Both tsc clean, boundaries OK, secrets clean.
+- **Dev DB (`creatorflow`):** it has no `_prisma_migrations` table (built with `db push`), so `migrate deploy` would replay 0001. Applied only the missing migration files 0090–0094 and 0100–0108 with psql (one transaction each); a schema diff then shows no missing tables or columns. Do not run `prisma db push` there: its diff drops the hand-written full-text indexes (`intel_*_tsv_idx`). Backup before the change: `AI-Agent/db-backups/creatorflow-before-next-merge-2026-12-25.dump`.
+- **Tests on the merge:** hook-lab, engagement, youtube, g4-meta and publish-classes pass. phase7 timed out at its setup run (render retried 5×, QC never picked up) while another suite was rendering; rerun on a quiet machine.
+
 ### 2026-12-25 — One app: Story Mode merged into next features; wave 3 done ✅ (branch feature/next-features)
 - **Wave 3:** Hook lab (0106, `learning/hook-lab`; hook + thumbnail variants, YouTube `thumbnails.set` / Instagram `cover_url`; spec 14/14), Engagement inbox (0107, module `engagement`, `/inbox` with nav count, optional engagement scopes, `client.lead` email; spec 18/18), Client report v2 (0108, analytics; AI narrative, branded HTML + PDF via `pdfFromHtml`, share link with `?t=` redacted in logs; spec 7/7). All nine docs/38 features are done (commit `d4b4a7d`).
 - **Merge (`f05d7b4`):** `feature/story-mode` merged into `feature/next-features`. Conflicts in schema.prisma (both sides kept; a missing `}` at the seam fixed), app.module.ts (+StoryModule), shared index.ts (+story, voice-lines), sidebar layout (story NavItem modes + `inbox` count; new features sit at the top of Create with SHORTS/VIDEO modes). Backend + web tsc clean, boundaries OK, secrets clean.
