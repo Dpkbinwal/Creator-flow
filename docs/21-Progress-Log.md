@@ -185,6 +185,11 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 
 ## 4. Journal (newest first)
 
+### 2026-12-25 — feature/video-styles merged into dev ✅
+- **Merge `fd01780`:** AI video styles (docs/34: catalog, fal adapters, style routing, credits, gallery, quality loop, style lock, post kits) and mobile M0 (docs/35, `apps/mobile`) joined dev, which already had Story Mode and the docs/38 features. 19 conflicts: lists and imports kept from both sides; the storyboard step does story chapter → named style → reference look, in that order; image calls keep the story references and add the style's provider order; captions keep speaker breaks and add the style-lock caption; run start keeps the simulation guard and Create-chat step guidance and adds the style route, style lock and credit estimate; routing still puts Claude Code first when it is on. Schema: both sides' fields and models. Shared, backend and web tsc clean, boundaries OK, secrets clean.
+- **Dev DB:** 0080–0083 applied by hand with psql (no `_prisma_migrations` there); the schema diff shows nothing missing. Backup: `AI-Agent/db-backups/creatorflow-before-video-styles-merge-2026-12-25.dump`. :3000 and :4000 answer.
+- **Not done yet:** the full backend suite on this merge; `apps/mobile` dependencies are not installed in this checkout (`npx pnpm@9 install` before working on the app).
+
 ### 2026-12-25 — feature/next-features merged into dev ✅
 - **Commits on dev:** `64f060f` (the pending publishing error classes, dialog portal, solid floating layers, email notes, which had been left uncommitted) and `52c2781` (merge of `feature/next-features`: Story Mode, home modes, Claude Code switch, the nine docs/38 features and the start picker). Conflicts: imports only, in the Facebook, Instagram, Threads and YouTube adapters (both sides kept). Both tsc clean, boundaries OK, secrets clean.
 - **Dev DB (`creatorflow`):** it has no `_prisma_migrations` table (built with `db push`), so `migrate deploy` would replay 0001. Applied only the missing migration files 0090–0094 and 0100–0108 with psql (one transaction each); a schema diff then shows no missing tables or columns. Do not run `prisma db push` there: its diff drops the hand-written full-text indexes (`intel_*_tsv_idx`). Backup before the change: `AI-Agent/db-backups/creatorflow-before-next-merge-2026-12-25.dump`.
