@@ -13,6 +13,7 @@
 import { PermanentError, TransientError } from '@cf/shared';
 import { exchangeLongLived, facebookAuthorizeUrl, facebookUserToken, Graph, insightValues, type Fetch } from './meta-graph';
 import { richOf, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
+import { publishError } from './publish-errors';
 
 export const INSTAGRAM_SCOPES = ['instagram_basic', 'instagram_content_publish', 'instagram_manage_insights', 'pages_show_list', 'pages_read_engagement', 'business_management'];
 export interface InstagramConfig { appId: string; appSecret: string; redirectUri: string; version: string; graphBase: string }
@@ -33,7 +34,7 @@ export class InstagramAdapter implements PlatformAdapter {
   }
 
   private token(account: AccountRef) {
-    if (!account.accessToken) throw PermanentError('Instagram: no access token (reconnect the account).');
+    if (!account.accessToken) throw publishError('reconnect', 'Instagram: no access token (reconnect the account).');
     return account.accessToken;
   }
 

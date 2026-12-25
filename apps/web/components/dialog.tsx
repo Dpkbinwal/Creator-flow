@@ -1,6 +1,7 @@
 'use client';
 // A small accessible modal shared by the app and the public review portal (no data-layer imports here).
 import { useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from './icons';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
@@ -31,8 +32,10 @@ export function Dialog({ open, onClose, title, children, wide, footer }: { open:
     document.body.style.overflow = 'hidden';
     return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = overflow; prev?.focus?.(); };
   }, [open]);
-  if (!open) return null;
-  return (
+  if (!open || typeof document === 'undefined') return null;
+  // Portal to <body>: in glass mode `.bg-surface` cards carry backdrop-filter, which makes them the containing block
+  // for `position: fixed` — an inline dialog would then be trapped (and clipped) inside whatever card opened it.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-6" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={panel}
@@ -49,6 +52,7 @@ export function Dialog({ open, onClose, title, children, wide, footer }: { open:
         <div className="min-h-0 flex-1 overflow-auto px-5 py-4">{children}</div>
         {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

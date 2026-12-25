@@ -43,7 +43,7 @@ export const PostSimulate = z
   .object({
     crashAfterAccept: z.boolean().optional(), // CH-09: the worker dies right after the platform accepted the post
     timeoutAfterAccept: z.boolean().optional(), // TC-PUB-04: the publish call times out although the platform did post
-    failUpload: z.enum(['transient', 'permanent']).optional(),
+    failUpload: z.enum(['transient', 'permanent', 'reconnect', 'quota']).optional(), // docs/29 §10.1 #1: one failure of that publish class
     slowProcessingMs: z.number().int().min(0).max(60_000).optional(),
   })
   .strict();

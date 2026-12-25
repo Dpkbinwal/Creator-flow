@@ -93,7 +93,7 @@ export function WorkspaceMenu({ me, clientCount, projectCount }: { me: Me; clien
         <span aria-hidden className="flex flex-col text-fg-3"><Icon name="up" className="-mb-1 h-3 w-3" /><Icon name="down" className="h-3 w-3" /></span>
       </button>
       {open && (
-        <div role="menu" aria-label="Workspace" className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-[12px] border border-line bg-surface shadow-xl animate-menu-in">
+        <div role="menu" aria-label="Workspace" className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-[12px] border border-line bg-surface-solid shadow-xl animate-menu-in">
           <div className="border-b border-line bg-surface-2/60 px-3 py-3">
             <p className="text-xs font-medium uppercase tracking-[0.06em] text-fg-3">Workspace</p>
             <p className="mt-1 truncate font-semibold">{ws.name}</p>
@@ -186,7 +186,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
         <span className="shrink-0 text-[11px] text-fg-3">Switch</span>
       </button>
       {open && (
-        <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-[12px] border border-line bg-surface shadow-xl animate-menu-in">
+        <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-[12px] border border-line bg-surface-solid shadow-xl animate-menu-in">
           <label className="flex items-center gap-2 border-b border-line px-3 py-2">
             <Icon name="search" className="h-4 w-4 text-fg-3" />
             <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a project or client" aria-label="Find a project" className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none" />

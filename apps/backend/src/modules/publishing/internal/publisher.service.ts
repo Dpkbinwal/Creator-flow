@@ -13,6 +13,7 @@ import { MediaService } from '../../media/public';
 import { AccountsService } from './accounts.service';
 import type { Handle, UploadInput } from './platforms';
 import { PostsService } from './posts.service';
+import { publishClassOf, publishError, PublishError, type PublishClass } from './publish-errors';
 
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 type Sim = PostSimulate & { crashed?: boolean; timedOut?: boolean; failedOnce?: boolean };
@@ -23,10 +24,15 @@ const startedAt = (a: PublishAttempt) => { const t = Date.parse((a.events as Ev[
 
 /** Thrown by the chaos hook: behaves like the process dying (no state written, lease left to expire). */
 class SimulatedCrash extends Error {}
-const isPermanent = (e: unknown) => {
-  const c = (e as { errorClass?: string }).errorClass;
-  return c === 'permanent' || c === 'PermanentError' || c === 'BadOutputError' || (e as { code?: string }).code === 'APPROVAL_REQUIRED';
-};
+/** A quota or rate-limit hold with no reset time from the platform waits this long. */
+const QUOTA_HOLD_DEFAULT_MS = 3600_000;
+/** Simulation hooks for the typed failures (docs/29 §10.1 #1): what the platform would answer. */
+const simFailure = (kind: NonNullable<PostSimulate['failUpload']>) => ({
+  transient: () => publishError('retry', 'Simulated network error during upload'),
+  permanent: () => publishError('bad_content', 'Simulated: the platform rejected the file'),
+  reconnect: () => publishError('reconnect', 'Simulated: the platform says the access token was revoked (code 190). Reconnect the account.'),
+  quota: () => publishError('quota_hold', 'Simulated: the daily upload quota is used up', QUOTA_HOLD_DEFAULT_MS),
+}[kind]());
 
 /**
  * The publish worker (docs/07 §7.3, FR-PUB-04..08). Postgres is the queue: a post is claimed with a lease
@@ -211,7 +217,7 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
       input ??= await loadInput();
       if (sim.failUpload && !sim.failedOnce) {
         await setSim({ failedOnce: true });
-        throw sim.failUpload === 'transient' ? Object.assign(new Error('Simulated network error during upload'), { errorClass: 'transient' }) : Object.assign(new Error('Simulated: the platform rejected the file'), { errorClass: 'permanent' });
+        throw simFailure(sim.failUpload);
       }
       await adapter.upload(ref, handle(), input);
       attempt = await this.event(attempt, 'Upload accepted; the platform is processing the video', { state: 'processing' });
@@ -232,13 +238,23 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
         attempt = await this.event(attempt, `Upload session ${st.status}; a new one will be created`, { state: 'initiated', containerId: null, uploadUri: null });
         return this.release(p.id, { status: 'queued', version: { increment: 1 } });
       }
-      if (st.status === 'failed') throw Object.assign(new Error('The platform could not process the video.'), { errorClass: 'permanent' });
+      if (st.status === 'failed') throw publishError('bad_content', 'The platform could not process the video.');
       if (st.status !== 'ready') return this.release(p.id, { nextTryAt: new Date(Date.now() + config.PUBLISH_POLL_MS) });
+      // docs/29 §10.1 #1: the last publish call may have posted without us hearing back. Look first; never post twice.
+      if (attempt.errorClass === 'unconfirmed') {
+        const live = await adapter.findByTag(ref, attempt.tag, startedAt(attempt));
+        if (live) return this.finish(p, await this.event(attempt, 'Checked before publishing again: the post is already published (recovered)'), live);
+        attempt = await this.event(attempt, `Checked ${PLATFORM_RULES[platform].name}: the earlier publish did not go through; publishing again`, { errorClass: null });
+      }
       const timeout = !!sim.timeoutAfterAccept && !sim.timedOut;
       if (timeout) await setSim({ timedOut: true });
       // The caption without re-downloading the file (Facebook takes the text when the Reel is published).
       const caption = `${p.caption}${p.hashtags.length ? `\n\n${p.hashtags.join(' ')}` : ''}\n${attempt.tag}`.trim();
-      const res = await adapter.publish(ref, handle(), { timeoutAfterAccept: timeout }, { caption });
+      const res = await adapter.publish(ref, handle(), { timeoutAfterAccept: timeout }, { caption }).catch((e: unknown) => {
+        // A network error or 5xx on the publish call itself: the platform may have posted. Mark it, so the next try looks first.
+        if (publishClassOf(e) === 'retry') throw publishError('unconfirmed', `Could not confirm the publish: ${(e as Error).message}`, (e as PublishError).retryAfterMs);
+        throw e;
+      });
       if (sim.crashAfterAccept && !sim.crashed) {
         await setSim({ crashed: true });
         throw new SimulatedCrash('crash after the platform accepted the post'); // CH-09
@@ -262,21 +278,66 @@ export class PublisherService implements OnApplicationBootstrap, OnModuleDestroy
     this.posts.changed({ id: p.id, workspaceId: p.workspaceId, status: 'published' });
   }
 
+  /**
+   * One failed step, handled by its publish class (publish-errors.ts, docs/29 §10.1 #1):
+   * - reconnect: the account is flagged needs_reconnect and this post is held (no retry is used up);
+   * - quota_hold: held until the quota resets (no retry is used up);
+   * - retry / unconfirmed: back off (at least the platform's Retry-After) and try again, up to PUBLISH_MAX_ATTEMPTS.
+   *   An unconfirmed post that runs out of tries asks a person instead of failing: it may be live;
+   * - bad_content (and a changed approval): fails now with the reason.
+   */
   private async failure(id: string, e: unknown) {
-    const p = await this.prisma.post.findUnique({ where: { id }, include: { attempt: true } });
+    const p = await this.prisma.post.findUnique({ where: { id }, include: { attempt: true, account: true } });
     if (!p) return;
     const message = (e as Error).message ?? String(e);
-    const permanent = isPermanent(e);
-    const errorClass = (e as { code?: string }).code === 'APPROVAL_REQUIRED' ? 'APPROVAL_REQUIRED' : permanent ? 'permanent' : 'transient';
+    const approval = (e as { code?: string }).code === 'APPROVAL_REQUIRED';
+    let kind: PublishClass = approval ? 'bad_content' : publishClassOf(e);
+    // Once a publish call went unanswered, every later retry must look before posting, until the post is confirmed.
+    if (kind === 'retry' && p.attempt?.errorClass === 'unconfirmed') kind = 'unconfirmed';
+    const errorClass = approval ? 'APPROVAL_REQUIRED' : kind;
+    const waitMs = (e as { retryAfterMs?: number }).retryAfterMs;
+    const changed = (status: string) => this.posts.changed({ id, workspaceId: p.workspaceId, status });
+
+    if (kind === 'reconnect') {
+      const flagged = await this.accounts.flagReconnect(p.account, message);
+      if (p.attempt) await this.event(p.attempt, `Paused: ${message}`, { errorClass, error: message });
+      await this.release(id, { status: 'held', holdReason: `Reconnect ${p.account.displayName} to publish`, error: message, nextTryAt: null, version: { increment: 1 } });
+      metrics.posts.inc({ platform: p.platform, outcome: 'held' });
+      logger.warn({ postId: id, accountId: p.accountId, errorClass, err: message, flagged }, 'publish paused: the account needs reconnecting');
+      return changed('held');
+    }
+    if (kind === 'quota_hold') {
+      const at = new Date(Date.now() + (waitMs && waitMs > 0 ? waitMs : QUOTA_HOLD_DEFAULT_MS));
+      if (p.attempt) await this.event(p.attempt, `Holding until ${at.toISOString()}: ${message}`, { errorClass, error: message });
+      await this.release(id, { status: 'held', holdReason: `${PLATFORM_RULES[p.platform as SocialPlatform].name} quota or rate limit reached, will post at ${at.toISOString()}`, error: message, nextTryAt: at, version: { increment: 1 } });
+      metrics.posts.inc({ platform: p.platform, outcome: 'held' });
+      logger.warn({ postId: id, errorClass, err: message, until: at.toISOString() }, 'publish held on a platform quota');
+      return changed('held');
+    }
+
     const failures = p.dispatchSeq + 1;
-    const giveUp = permanent || failures >= config.PUBLISH_MAX_ATTEMPTS;
-    if (p.attempt) await this.event(p.attempt, `${giveUp ? 'Failed' : 'Will retry'}: ${message}`, { ...(giveUp ? { state: 'failed' } : {}), errorClass, error: message });
-    const next = giveUp ? null : new Date(Date.now() + config.PUBLISH_BACKOFF_MS * 2 ** (failures - 1));
+    const retryable = kind === 'retry' || kind === 'unconfirmed';
+    const giveUp = !retryable || failures >= config.PUBLISH_MAX_ATTEMPTS;
+    if (giveUp && kind === 'unconfirmed') {
+      // The platform may have the post. Re-posting blind could duplicate it, failing could hide a live post: ask.
+      const reason = `Could not confirm whether this posted to ${p.account.displayName} after ${failures} tries. Check the account, then publish again or cancel.`;
+      if (p.attempt) await this.event(p.attempt, `Needs a decision: ${message}`, { errorClass, error: message });
+      await this.release(id, { status: 'needs_decision', holdReason: reason, error: message, nextTryAt: null, dispatchSeq: failures, version: { increment: 1 } });
+      metrics.posts.inc({ platform: p.platform, outcome: 'unconfirmed' });
+      logger.warn({ postId: id, errorClass, err: message }, 'publish unconfirmed after the last try; a person decides');
+      return changed('needs_decision');
+    }
+    if (p.attempt) {
+      const label = giveUp ? 'Failed' : kind === 'unconfirmed' ? 'Unconfirmed, will check before retrying' : 'Will retry';
+      await this.event(p.attempt, `${label}: ${message}`, { ...(giveUp ? { state: 'failed' } : {}), errorClass, error: message });
+    }
+    const backoff = config.PUBLISH_BACKOFF_MS * 2 ** (failures - 1);
+    const next = giveUp ? null : new Date(Date.now() + Math.max(backoff, waitMs ?? 0));
     await this.release(id, { ...(giveUp ? { status: 'failed' } : {}), error: message, nextTryAt: next, dispatchSeq: failures, version: { increment: 1 } });
     if (giveUp) {
       metrics.posts.inc({ platform: p.platform, outcome: 'failed' });
       await this.audit.record({ workspaceId: p.workspaceId, actorKind: 'system', action: 'post.failed', targetType: 'post', targetId: id, after: { errorClass, error: message } });
-      this.posts.changed({ id, workspaceId: p.workspaceId, status: 'failed' });
+      changed('failed');
     }
     logger.warn({ postId: id, errorClass, err: message, giveUp }, 'publish attempt failed');
   }

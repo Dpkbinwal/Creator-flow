@@ -384,17 +384,27 @@ ul{padding-left:18px;color:#3f3f46}</style></head><body><main class="c">
         if (acc.expiresAt && acc.expiresAt.getTime() > Date.now() + 30_000) return decryptSecret(acc.accessTokenEnc);
         throw TransientError(`${acc.displayName}: token refresh failed temporarily (${message}); will retry.`);
       }
-      const reason = `Token refresh failed: ${message}`;
-      const r = await this.prisma.socialAccount.update({ where: { id: acc.id }, data: { status: 'needs_reconnect', statusReason: reason, version: { increment: 1 } } });
-      await this.audit.record({ workspaceId: acc.workspaceId, actorKind: 'system', action: 'social_account.needs_reconnect', targetType: 'social_account', targetId: acc.id, after: { reason } });
-      this.realtime.workspace(acc.workspaceId, { type: 'alert', payload: { kind: 'account.needs_reconnect', accountId: acc.id, message: `${acc.displayName} needs to be reconnected; publishing to it is paused.`, at: new Date().toISOString() } });
-      this.changed(r);
+      await this.flagReconnect(acc, `Token refresh failed: ${message}`);
       logger.warn({ accountId: acc.id, err: message }, 'social token refresh refused; account needs reconnect');
       return null;
     } finally {
       // Release only our own lock.
       if ((await this.redis.get(lockKey)) === lock) await this.redis.del(lockKey);
     }
+  }
+
+  /**
+   * The platform no longer accepts this account's token (refresh refused, or a publish call answered "reconnect",
+   * docs/29 §10.1 #1): mark it needs_reconnect, audit, and alert the workspace once. Only a still-connected account
+   * changes (the version check), so two workers that both see the refusal flag it once; returns whether this call did.
+   */
+  async flagReconnect(acc: SocialAccount, reason: string): Promise<boolean> {
+    const r = await this.prisma.socialAccount.updateMany({ where: { id: acc.id, version: acc.version, status: { in: ['connected', 'expiring'] } }, data: { status: 'needs_reconnect', statusReason: reason, version: { increment: 1 } } });
+    if (!r.count) return false;
+    await this.audit.record({ workspaceId: acc.workspaceId, actorKind: 'system', action: 'social_account.needs_reconnect', targetType: 'social_account', targetId: acc.id, after: { reason } });
+    this.realtime.workspace(acc.workspaceId, { type: 'alert', payload: { kind: 'account.needs_reconnect', accountId: acc.id, message: `${acc.displayName} needs to be reconnected; publishing to it is paused.`, at: new Date().toISOString() } });
+    this.changed(await this.prisma.socialAccount.findUniqueOrThrow({ where: { id: acc.id } }));
+    return true;
   }
 
   // ───────────────────────── Meta data deletion callback (App Review requirement) ─────────────────────────

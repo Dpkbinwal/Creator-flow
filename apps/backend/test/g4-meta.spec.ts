@@ -100,11 +100,11 @@ describe('Instagram (Reels via Graph API)', () => {
     expect(await ig.metrics(account('ig-77'), 'gone')).toBeNull();
   });
 
-  it('errors: an expired/revoked token (190) is permanent and says reconnect; rate limits (4/17/32) and 5xx retry', async () => {
+  it('errors (docs/29 §10.1 #1): an expired/revoked token (190) means reconnect; rate limits (4/17/32) hold; 5xx retries', async () => {
     const run = (reply: Reply) => new InstagramAdapter(cfg, fakeMeta(() => reply).fetch).limits(account('ig-77'));
     await expect(run({ status: 400, json: { error: { message: 'Error validating access token', type: 'OAuthException', code: 190, error_subcode: 463 } } }))
-      .rejects.toMatchObject({ errorClass: 'PermanentError', message: expect.stringMatching(/reconnect the account/) });
-    await expect(run({ status: 400, json: { error: { message: 'Application request limit reached', code: 4 } } })).rejects.toMatchObject({ errorClass: 'TransientError' });
+      .rejects.toMatchObject({ errorClass: 'AuthError', publishClass: 'reconnect', message: expect.stringMatching(/reconnect the account/) });
+    await expect(run({ status: 400, json: { error: { message: 'Application request limit reached', code: 4 } } })).rejects.toMatchObject({ errorClass: 'QuotaError', publishClass: 'quota_hold' });
     await expect(run({ status: 500, json: { error: { message: 'Unknown error', code: 1, is_transient: true } } })).rejects.toMatchObject({ errorClass: 'TransientError' });
     await expect(run({ status: 400, json: { error: { message: 'Invalid parameter', code: 100 } } })).rejects.toMatchObject({ errorClass: 'PermanentError' });
   });
@@ -113,7 +113,7 @@ describe('Instagram (Reels via Graph API)', () => {
     const ok = fakeMeta((r) => (r.url.searchParams.get('fb_exchange_token') === 'long-1' ? { json: { access_token: 'long-2', expires_in: 5_184_000 } } : undefined));
     expect(await new InstagramAdapter(cfg, ok.fetch).refresh(account('ig-77'), 'long-1')).toMatchObject({ accessToken: 'long-2', refreshToken: 'long-2' });
     const bad = fakeMeta(() => ({ status: 400, json: { error: { message: 'Session has expired', code: 190 } } }));
-    await expect(new InstagramAdapter(cfg, bad.fetch).refresh(account('ig-77'), 'long-1')).rejects.toMatchObject({ errorClass: 'PermanentError' });
+    await expect(new InstagramAdapter(cfg, bad.fetch).refresh(account('ig-77'), 'long-1')).rejects.toMatchObject({ errorClass: 'AuthError' }); // a refusal: needs_reconnect upstream
   });
 });
 

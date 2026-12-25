@@ -5,6 +5,10 @@
 import { PermanentError, TransientError } from '@cf/shared';
 import type { PrismaService } from '../../../platform/platform.module';
 import type { AccountRef, Handle, PlatformAdapter, PostMetrics, RemoteStatus, Tokens, UploadInput } from './platforms';
+import { publishError, retryAfterMs, untilPacificMidnightMs } from './publish-errors';
+
+/** 403 reasons that mean "the day's quota is spent" (project quota or the channel's own upload cap), not a bad request. */
+const QUOTA_REASONS = new Set(['quotaExceeded', 'dailyLimitExceeded', 'uploadLimitExceeded']);
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -58,14 +62,19 @@ export class YouTubeAdapter implements PlatformAdapter {
       const reason = typeof err?.error === 'object' ? err.error.errors?.[0]?.reason : undefined;
       const msg = typeof err?.error === 'object' ? err.error.message : err?.error_description ?? (typeof err?.error === 'string' ? err.error : `HTTP ${res.status}`);
       const full = `${what}: ${msg}${reason ? ` (${reason})` : ''}`;
-      if (res.status === 429 || res.status >= 500 || reason === 'rateLimitExceeded' || reason === 'backendError') throw TransientError(full);
-      throw PermanentError(full); // 400/401/403 (incl. quotaExceeded, uploadLimitExceeded), 404
+      // Typed publish classes (publish-errors.ts, docs/29 §10.1 #1).
+      if (reason && QUOTA_REASONS.has(reason)) throw publishError('quota_hold', `${full}. YouTube's daily quota is used up; posting resumes after it resets (midnight Pacific time).`, untilPacificMidnightMs());
+      if (res.status === 429 || res.status >= 500 || reason === 'rateLimitExceeded' || reason === 'userRateLimitExceeded' || reason === 'backendError') throw publishError('retry', full, retryAfterMs(res.headers) ?? undefined);
+      // 401 on an API call = the access token is no longer accepted; a missing scope = the person unticked a box.
+      // (The token endpoint answers 400 invalid_grant for a revoked refresh token: that stays a refusal, below.)
+      if ((res.status === 401 && url !== TOKEN_URL) || reason === 'insufficientPermissions' || reason === 'authError') throw publishError('reconnect', `${full}. Reconnect the YouTube account.`);
+      throw PermanentError(full); // 400/403 (bad metadata, forbidden), 404
     }
     return { status: res.status, body: body as T, headers: res.headers };
   }
 
   private auth(account: AccountRef) {
-    if (!account.accessToken) throw PermanentError('YouTube: no access token (reconnect the account).');
+    if (!account.accessToken) throw publishError('reconnect', 'YouTube: no access token (reconnect the account).');
     return { Authorization: `Bearer ${account.accessToken}` };
   }
 

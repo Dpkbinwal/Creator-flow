@@ -12,6 +12,7 @@ import { PermanentError, TransientError } from '@cf/shared';
 import type { PrismaService } from '../../../platform/platform.module';
 import { exchangeLongLived, facebookAuthorizeUrl, facebookUserToken, Graph, insightValues, type Fetch } from './meta-graph';
 import { richOf, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
+import { publishError } from './publish-errors';
 
 export const FACEBOOK_SCOPES = ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'publish_video', 'read_insights', 'business_management'];
 export interface FacebookConfig { appId: string; appSecret: string; redirectUri: string; version: string; graphBase: string; dailyReels: number }
@@ -40,7 +41,7 @@ export class FacebookAdapter implements PlatformAdapter {
   }
 
   private token(account: AccountRef) {
-    if (!account.accessToken) throw PermanentError('Facebook: no Page token (reconnect the account).');
+    if (!account.accessToken) throw publishError('reconnect', 'Facebook: no Page token (reconnect the account).');
     return account.accessToken;
   }
 
@@ -66,7 +67,7 @@ export class FacebookAdapter implements PlatformAdapter {
     if (!refreshToken) throw PermanentError('Facebook: no token to refresh; connect the account again.');
     const user = await exchangeLongLived(this.graph, this.cfg, refreshToken, 'Facebook token refresh');
     const page = (await this.pages(user.token)).find((p) => p.id === account.externalId);
-    if (!page) throw PermanentError('Facebook: this Page is no longer shared with CreatorFlow; reconnect it.');
+    if (!page) throw publishError('reconnect', 'Facebook: this Page is no longer shared with CreatorFlow; reconnect it.');
     return { accessToken: page.access_token!, refreshToken: user.token, expiresAt: user.expiresAt, scopes: FACEBOOK_SCOPES };
   }
 

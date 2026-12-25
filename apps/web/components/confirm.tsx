@@ -66,7 +66,7 @@ export function ConfirmHost() {
   return (
     <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/50 backdrop-blur-[2px] animate-fade-in sm:items-center sm:p-6" onMouseDown={(e) => e.target === e.currentTarget && answer(false)}>
       <div role="alertdialog" aria-modal="true" aria-labelledby="cf-confirm-title" aria-describedby={p.body ? 'cf-confirm-body' : undefined}
-        className="w-full rounded-t-card border border-line bg-surface p-5 shadow-2xl animate-pop-in sm:max-w-md sm:rounded-card">
+        className="w-full rounded-t-card border border-line bg-surface-solid p-5 shadow-2xl animate-pop-in sm:max-w-md sm:rounded-card">
         <div className="flex gap-4">
           <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-full ${t.ring}`}><Icon name={p.icon ?? t.icon} className="h-5 w-5" /></span>
           <div className="min-w-0 flex-1 pt-0.5">

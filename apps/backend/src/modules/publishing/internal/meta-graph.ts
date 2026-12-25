@@ -1,25 +1,36 @@
 // Shared plumbing for the Meta adapters (Instagram, Facebook Pages, Threads), docs/22 G4. Plain fetch, no SDK.
 //
-// Graph API errors come back as { error: { message, type, code, error_subcode, is_transient } }. Mapping (docs/07 §6):
-// - code 190 (token expired / revoked / password changed) or 102 → PermanentError "…: reconnect". The next token
-//   refresh fails the same way, which marks the account needs_reconnect and pauses only its posts (FR-PUB-08).
-// - is_transient, HTTP 5xx, or rate limits (codes 4, 17, 32, 613, 80001-80014) → TransientError (the publisher retries).
-// - anything else (bad parameters, permissions, unsupported media, daily limit reached) → PermanentError.
+// Graph API errors come back as { error: { message, type, code, error_subcode, is_transient } }. Mapping into the
+// typed publish classes (publish-errors.ts, docs/29 §10.1 #1):
+// - code 190 (token expired / revoked / password changed) or 102 → reconnect: the account becomes needs_reconnect and
+//   only its posts pause (FR-PUB-08).
+// - rate limits (codes 4, 17, 32, 613, 80001-80014) → quota_hold for as long as Meta's usage header says (else 15 min),
+//   so a throttled app does not burn the post's retries.
+// - Instagram's 24 h publishing cap (code 9, subcode 2207042) → quota_hold for an hour; the limit check then holds
+//   the post until the next free slot.
+// - is_transient or HTTP 5xx → retry (after Retry-After when given).
+// - anything else (bad parameters, permissions, unsupported media) → bad_content.
 // Access tokens travel in the Authorization header, never in URLs we log.
-import { PermanentError, TransientError } from '@cf/shared';
+import { TransientError } from '@cf/shared';
+import { metaRegainMs, publishError, retryAfterMs } from './publish-errors';
 
 export type Fetch = typeof fetch;
 interface GraphError { message?: string; type?: string; code?: number; error_subcode?: number; is_transient?: boolean; error_user_msg?: string }
 
 const RATE_CODES = new Set([4, 17, 32, 613]);
+const RATE_HOLD_MS = 15 * 60_000;
 
-export function graphError(what: string, status: number, err: GraphError | null): Error {
+export function graphError(what: string, status: number, err: GraphError | null, headers?: Headers | null): Error {
   const msg = err?.error_user_msg || err?.message || `HTTP ${status}`;
   const code = err?.code;
   const full = `${what}: ${msg}${code ? ` (code ${code}${err?.error_subcode ? `/${err.error_subcode}` : ''})` : ''}`;
-  if (code === 190 || code === 102) return PermanentError(`${full}. The connection expired or was revoked: reconnect the account.`);
-  if (err?.is_transient || status >= 500 || (code !== undefined && (RATE_CODES.has(code) || (code >= 80001 && code <= 80014)))) return TransientError(full);
-  return PermanentError(full);
+  if (code === 190 || code === 102) return publishError('reconnect', `${full}. The connection expired or was revoked: reconnect the account.`);
+  if (code !== undefined && (RATE_CODES.has(code) || (code >= 80001 && code <= 80014))) {
+    return publishError('quota_hold', `${full}. Meta is rate-limiting this app; posting resumes automatically.`, metaRegainMs(headers) ?? retryAfterMs(headers) ?? RATE_HOLD_MS);
+  }
+  if (code === 9 && err?.error_subcode === 2207042) return publishError('quota_hold', `${full}. The account reached its 24-hour publishing limit.`, 3600_000);
+  if (err?.is_transient || status >= 500) return publishError('retry', full, retryAfterMs(headers) ?? undefined);
+  return publishError('bad_content', full);
 }
 
 export class Graph {
@@ -49,7 +60,7 @@ export class Graph {
     const text = await res.text();
     let json: unknown = null;
     try { json = text ? JSON.parse(text) : null; } catch { json = null; }
-    if (!res.ok) throw graphError(what, res.status, (json as { error?: GraphError } | null)?.error ?? null);
+    if (!res.ok) throw graphError(what, res.status, (json as { error?: GraphError } | null)?.error ?? null, res.headers);
     return json as T;
   }
 
@@ -98,7 +109,7 @@ export class Graph {
         const j = JSON.parse(text) as { error?: GraphError; debug_info?: { message?: string } };
         err = j.error ?? (j.debug_info?.message ? { message: j.debug_info.message } : null);
       } catch { /* not JSON */ }
-      throw graphError(what, res.status, err);
+      throw graphError(what, res.status, err, res.headers);
     }
   }
 }
