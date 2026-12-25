@@ -1,7 +1,8 @@
 'use client';
-// The home dashboard's mode switch (All · Shorts · Story · Audio) and the small kind mark shown next to projects, like a
-// food app's veg / non-veg switch and dot. Projects carry a kind (migration 0094); the choice is remembered per browser.
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+// The app-wide mode (All · Shorts · Story · Audio) and the small kind mark shown next to projects, like a food app's
+// veg / non-veg switch and dot. The switch sits on the dashboard; the sidebar's Create group, its project switcher and the
+// Projects page follow the same mode. Projects carry a kind (migration 0094); the choice is remembered per browser.
+import { useRef, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { LIVE_PROJECT_KINDS, PROJECT_KINDS, type ProjectKind } from '@cf/shared';
 import { Icon, type IconName } from './icons';
 import { cx } from './list-kit';
@@ -71,21 +72,35 @@ export const MODE: Record<HomeMode, ModeSpec> = {
 
 export const isLiveKind = (k: HomeMode) => k === 'all' || LIVE_PROJECT_KINDS.includes(k);
 
-/** The remembered mode. Starts at All on the server and on first paint, then reads the browser's choice. */
-export function useHomeMode(): [HomeMode, (m: HomeMode) => void] {
-  const [mode, setMode] = useState<HomeMode>('all');
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(KEY) as HomeMode | null;
-      if (saved && HOME_MODES.includes(saved)) setMode(saved);
-    } catch { /* private mode */ }
-  }, []);
-  const set = useCallback((m: HomeMode) => {
-    setMode(m);
-    try { localStorage.setItem(KEY, m); } catch { /* private mode */ }
-  }, []);
-  return [mode, set];
+// One shared store, so every component that reads the mode changes together (and other tabs follow via 'storage').
+const listeners = new Set<() => void>();
+let memory: HomeMode | null = null; // used when localStorage is unavailable (private mode)
+function read(): HomeMode {
+  try {
+    const saved = localStorage.getItem(KEY) as HomeMode | null;
+    return saved && HOME_MODES.includes(saved) ? saved : 'all';
+  } catch { return memory ?? 'all'; }
 }
+function subscribe(fn: () => void) {
+  listeners.add(fn);
+  const onStorage = (e: StorageEvent) => { if (e.key === KEY) fn(); };
+  window.addEventListener('storage', onStorage);
+  return () => { listeners.delete(fn); window.removeEventListener('storage', onStorage); };
+}
+export function setHomeMode(m: HomeMode) {
+  memory = m;
+  try { localStorage.setItem(KEY, m); } catch { /* private mode */ }
+  listeners.forEach((fn) => fn());
+}
+
+/** The remembered mode. All on the server and on first paint, then the browser's choice; shared app-wide. */
+export function useHomeMode(): [HomeMode, (m: HomeMode) => void] {
+  const mode = useSyncExternalStore(subscribe, read, () => 'all' as HomeMode);
+  return [mode, setHomeMode];
+}
+
+/** Whether a project of this kind belongs in the mode (projects from before migration 0094 count as shorts). */
+export const inHomeMode = (mode: HomeMode, kind: ProjectKind | undefined) => mode === 'all' || (kind ?? 'shorts') === mode;
 
 /**
  * The kind mark, like the veg dot: a square outline in the kind's colour holding its shape (a tall bar for 9:16 shorts,

@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useMemo, useState } from 'react';
 import { Dialog } from '../../../components/dialog';
 import { Icon } from '../../../components/icons';
-import { KindMark } from '../../../components/home-mode';
+import { KindMark, MODE, TONE, useHomeMode } from '../../../components/home-mode';
 import { Avatar, cx, EmptyHero, fmtAgo, NoMatches, SearchBox, SearchPicker, Segmented, StatTile, useView, ViewToggle } from '../../../components/list-kit';
 import { PlatformMark } from '../../../components/publishing';
 import { RunStatusBadge } from '../../../components/run';
@@ -29,13 +29,16 @@ function ProjectsInner() {
   const [status, setStatus] = useState<StatusFilter>('all');
   const [view, setView] = useView('projects');
   const [form, setForm] = useState({ clientId: clientFilter, title: '', videoMode: '' });
+  // The home mode (All · Shorts · Story · Audio) narrows the list on the server (GET /projects?kind=).
+  const [mode, setMode] = useHomeMode();
+  const spec = MODE[mode];
 
   const clients = useQuery({ queryKey: ['clients'], queryFn: async () => (await api<Page<Client>>('/clients?limit=100')).data });
   // docs/35 G24: every project page by page (Load more), not just the first 100; AI spend summed on the server.
   const list = useInfiniteQuery({
-    queryKey: ['projects', clientFilter, 'pages'],
+    queryKey: ['projects', clientFilter, 'pages', mode],
     initialPageParam: null as string | null,
-    queryFn: async ({ pageParam }) => (await api<Page<Project>>(`/projects?limit=100${clientFilter ? `&clientId=${clientFilter}` : ''}${pageParam ? `&cursor=${pageParam}` : ''}`)).data,
+    queryFn: async ({ pageParam }) => (await api<Page<Project>>(`/projects?limit=100${clientFilter ? `&clientId=${clientFilter}` : ''}${mode !== 'all' ? `&kind=${mode}` : ''}${pageParam ? `&cursor=${pageParam}` : ''}`)).data,
     getNextPageParam: (last) => last.nextCursor,
   });
   const runs = useQuery({ queryKey: ['runs', 'all'], queryFn: async () => (await api<{ items: RunSummary[] }>(`/runs?limit=200${clientFilter ? `&clientId=${clientFilter}` : ''}`)).data.items });
@@ -93,9 +96,18 @@ function ProjectsInner() {
         subtitle={filterName ? 'Every video for this client.' : 'Every video starts as a project. Open one to edit its content, or start a run to automate it.'}
         actions={<>
           {clientFilter && <Link href="/projects"><Button variant="secondary">Show all clients</Button></Link>}
-          <Button onClick={openCreate} disabled={!activeClients.length}><Icon name="plus" className="h-4 w-4" />New project</Button>
+          {mode === 'story' ? <Link href="/stories/new"><Button><Icon name="plus" className="h-4 w-4" />New story</Button></Link>
+            : <Button onClick={openCreate} disabled={!activeClients.length || spec.soon} title={spec.soon ? 'Audio projects arrive with Audio mode' : undefined}><Icon name="plus" className="h-4 w-4" />New project</Button>}
         </>}
       />
+
+      {mode !== 'all' && (
+        <div role="status" data-testid="projects-mode" className={cx('mb-4 flex flex-wrap items-center gap-2 rounded-card border border-line px-4 py-2.5 text-sm', TONE[spec.tone].soft)}>
+          <KindMark kind={mode} title={false} />
+          <span className="mr-auto">Showing <b className="font-medium">{spec.label}</b> projects only{spec.soon ? '. Audio mode is coming soon, so there are none yet.' : ', as chosen on the dashboard.'}</span>
+          <button type="button" onClick={() => setMode('all')} className="rounded-full border border-line-2 bg-surface px-3 py-0.5 text-xs font-medium text-fg-2 hover:text-fg">Show all</button>
+        </div>
+      )}
 
       {list.isLoading ? (
         <>
@@ -107,8 +119,16 @@ function ProjectsInner() {
       {!clients.isLoading && !activeClients.length ? (
         <EmptyHero icon="building" title="Add a client first" body="Projects belong to a client: the brand the video is for." action={<Link href="/clients"><Button>Go to clients</Button></Link>} />
       ) : list.data && (all.length === 0 ? (
+        mode !== 'all' ? (
+          <EmptyHero icon={mode === 'story' ? 'film' : mode === 'audio' ? 'wave' : 'video'} title={`No ${spec.label.toLowerCase()} projects${filterName ? ` for ${filterName}` : ''} yet`}
+            body={mode === 'story' ? 'A story becomes one project with a video per chapter. Write one from an idea.' : spec.soon ? 'Audio mode is planned: episodes made from a script, voices and music.' : 'Shorts projects make vertical videos for Reels, Shorts and TikTok.'}
+            action={mode === 'story' ? <Link href="/stories/new"><Button><Icon name="plus" className="h-4 w-4" />New story</Button></Link>
+              : spec.soon ? <Button variant="secondary" onClick={() => setMode('all')}>Show all projects</Button>
+                : <Button onClick={openCreate}><Icon name="plus" className="h-4 w-4" />New project</Button>} />
+        ) : (
         <EmptyHero icon="folder" title={filterName ? `No projects for ${filterName} yet` : 'Create your first project'} body="A project is one video: its script, voice, scenes and publishing. Create one, then start an automation to build it."
           action={<Button onClick={openCreate}><Icon name="plus" className="h-4 w-4" />New project</Button>} />
+        )
       ) : (
         <>
           <div className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

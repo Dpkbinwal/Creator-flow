@@ -98,10 +98,53 @@ await page.reload();
 await sw.waitFor();
 await page.waitForFunction(() => document.querySelector('[role=radio][data-mode=story]')?.getAttribute('aria-checked') === 'true', null, { timeout: 5000 }).then(() => check('remembered after reload', true), () => check('remembered after reload', false));
 
-// Projects page shows the kind marks.
+// The sidebar follows the mode (Create group, mode badge, project switcher). Story is the remembered mode here.
+const navHas = (label) => page.locator('#main-nav').getByRole('link', { name: label, exact: true }).count().then((n) => n > 0);
+const navSoon = (label) => page.locator('#main-nav [aria-disabled=true]', { hasText: label }).count().then((n) => n > 0);
+await page.locator('#main-nav').waitFor();
+check('Story: nav badge', await page.getByTestId('nav-mode').isVisible());
+check('Story: Stories + New story', (await navHas('Stories')) && (await navHas('New story')));
+check('Story: no niche / research', !(await navHas('Niche Discovery')) && !(await navHas('Content Research')));
+check('Story: studios stay', (await navHas('Script Studio')) && (await navHas('AI Video Studio')));
+check('Story: no duplicate Story Mode link', !(await navHas('Story Mode')));
+const switcherKind = await page.locator('#main-nav button[title="Switch the project the studios open"] [data-kind]').getAttribute('data-kind').catch(() => null);
+check('Story: switcher opens a story', switcherKind === 'story', String(switcherKind));
+await page.locator('#main-nav').screenshot({ path: path.join(OUT, '6-nav-story.png') });
+
+// Projects page follows too: server-side filter, banner, only story marks.
 await page.goto(`${BASE}/projects`);
-await page.locator('[data-kind]').first().waitFor({ timeout: 15000 }).catch(() => {});
-results['marks on /projects'] = await page.locator('[data-kind]').count();
+await page.getByTestId('projects-mode').waitFor({ timeout: 15000 });
+await page.locator('main li [data-kind]').first().waitFor({ timeout: 20000 }).catch(() => {});
+const projKinds = await page.locator('main li [data-kind]').evaluateAll((els) => els.map((e) => e.getAttribute('data-kind')));
+check('Projects: only stories', projKinds.length > 0 && projKinds.every((k) => k === 'story'), projKinds.join(','));
+check('Projects: New story button', await page.getByRole('link', { name: 'New story' }).first().isVisible());
+results['marks on /projects (Story)'] = projKinds.length;
+await shot('7-projects-story');
+
+// Audio: planned tools as Soon, no studios, no switcher.
+await page.goto(`${BASE}/`);
+await radio('Audio').click();
+check('Audio: Soon tools', (await navSoon('Episodes')) && (await navSoon('Mastering')));
+check('Audio: no studios', !(await navHas('Script Studio')) && !(await navHas('Niche Discovery')));
+check('Audio: no switcher', (await page.locator('#main-nav button[title="Switch the project the studios open"]').count()) === 0);
+await page.locator('#main-nav').screenshot({ path: path.join(OUT, '6-nav-audio.png') });
+
+// Shorts: the idea-to-video studios, no story links.
+await radio('Shorts').click();
+check('Shorts: niche back, no Stories', (await navHas('Niche Discovery')) && !(await navHas('Stories')) && !(await navHas('Story Mode')));
+
+// The badge's × goes back to All, and the dashboard switch follows (one shared store).
+await page.getByRole('button', { name: /Leave Shorts mode/ }).click();
+check('badge × → All', (await radio('All').getAttribute('aria-checked')) === 'true' && (await page.getByTestId('nav-mode').count()) === 0);
+check('All: full Create group', (await navHas('Niche Discovery')) && (await navHas('Story Mode')) && !(await navHas('Stories')));
+await page.goto(`${BASE}/projects`);
+await page.locator('main li [data-kind]').first().waitFor({ timeout: 20000 }).catch(() => {});
+check('All: no projects banner', (await page.getByTestId('projects-mode').count()) === 0);
+results['marks on /projects (All)'] = await page.locator('main li [data-kind]').count();
+await radio('Story').click().catch(() => {});
+await page.goto(`${BASE}/`);
+await sw.waitFor();
+await radio('Story').click();
 
 // Phone width: no sideways scroll, the switch fits.
 await page.setViewportSize({ width: 390, height: 860 });

@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, type IconName } from '../../components/icons';
 import { AssistantPanel } from '../../components/assistant';
+import { inHomeMode, KindMark, MODE, TONE, useHomeMode, type HomeMode } from '../../components/home-mode';
 import { AlertToasts, NotificationBell } from '../../components/ops';
 import { NewAutomationDialog, openNewAutomation, ProjectSwitcher, SidebarResizer, useSidebar, WorkspaceMenu } from '../../components/shell';
 import { ImpersonationBanner, NoWorkspaceScreen, SuspendedScreen, VerifyEmailBanner } from '../../components/tenancy';
@@ -17,11 +18,18 @@ import { useMe } from '../../lib/session';
 import { applyTheme, watchSystemTheme } from '../../lib/theme';
 
 // admin: workspace admins and owners. staff: platform staff only (docs/35 G28/G30: operator pages).
-type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; staff?: boolean; soon?: string; count?: 'approvals' | 'reconnect' };
-const navVisible = (n: NavItem, isAdmin: boolean, isStaff: boolean) => (!n.admin || isAdmin) && (!n.staff || isStaff);
+// modes: the home modes that show the item (components/home-mode; none = every mode).
+type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; staff?: boolean; soon?: string; count?: 'approvals' | 'reconnect'; modes?: HomeMode[] };
+const navVisible = (n: NavItem, isAdmin: boolean, isStaff: boolean, mode: HomeMode) => (!n.admin || isAdmin) && (!n.staff || isStaff) && (!n.modes || n.modes.includes(mode));
+const SHORTS: HomeMode[] = ['all', 'shorts'];
+const VIDEO: HomeMode[] = ['all', 'shorts', 'story'];
 type NavGroup = { title: string; items: NavItem[] };
 
-/** The prototype's navigation (docs/18 §3). Create items open the current project's studio; Deliver arrives in later phases. */
+/**
+ * The prototype's navigation (docs/18 §3). Create items open the current project's studio; Deliver arrives in later phases.
+ * Create follows the home mode: Shorts keeps the idea-to-video studios, Story drops niche and research (chapters skip them)
+ * and leads with its stories, Audio shows its planned tools as Soon. Workspace, Deliver and Admin are shared by every mode.
+ */
 const NAV: NavGroup[] = [
   { title: 'Workspace', items: [
     { label: 'Dashboard', icon: 'dashboard', href: '/' },
@@ -30,15 +38,20 @@ const NAV: NavGroup[] = [
     { label: 'Clients', icon: 'building', href: '/clients' },
   ] },
   { title: 'Create', items: [
-    { label: 'Niche Discovery', icon: 'compass', tab: 'niche' },
-    { label: 'Content Research', icon: 'search', tab: 'research' },
-    { label: 'Script Studio', icon: 'pen', tab: 'script' },
-    { label: 'Storyboard Studio', icon: 'board', tab: 'storyboard' },
-    { label: 'Voice Studio', icon: 'mic', tab: 'voice' },
-    { label: 'AI Video Studio', icon: 'video', tab: 'video' },
-    { label: 'Story Mode', icon: 'film', href: '/stories' },
-    { label: 'Media Library', icon: 'image', href: '/media' },
-    { label: 'Motion templates', icon: 'palette', href: '/templates' },
+    { label: 'Stories', icon: 'film', href: '/stories', modes: ['story'] },
+    { label: 'New story', icon: 'plus', href: '/stories/new', modes: ['story'] },
+    { label: 'Niche Discovery', icon: 'compass', tab: 'niche', modes: SHORTS },
+    { label: 'Content Research', icon: 'search', tab: 'research', modes: SHORTS },
+    { label: 'Script Studio', icon: 'pen', tab: 'script', modes: VIDEO },
+    { label: 'Storyboard Studio', icon: 'board', tab: 'storyboard', modes: VIDEO },
+    { label: 'Voice Studio', icon: 'mic', tab: 'voice', modes: VIDEO },
+    { label: 'AI Video Studio', icon: 'video', tab: 'video', modes: VIDEO },
+    { label: 'Story Mode', icon: 'film', href: '/stories', modes: ['all'] },
+    { label: 'Media Library', icon: 'image', href: '/media', modes: VIDEO },
+    { label: 'Motion templates', icon: 'palette', href: '/templates', modes: VIDEO },
+    { label: 'Episodes', icon: 'wave', soon: 'Audio mode', modes: ['audio'] },
+    { label: 'Music beds', icon: 'volume', soon: 'Audio mode', modes: ['audio'] },
+    { label: 'Mastering', icon: 'sliders', soon: 'Audio mode', modes: ['audio'] },
   ] },
   { title: 'Deliver', items: [
     { label: 'Client Approval', icon: 'check', href: '/approvals', count: 'approvals' },
@@ -121,7 +134,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     else setLastProject(readLast());
   }, [pathProject]);
   const items = projects.data?.items ?? [];
-  const current = pathProject ?? (lastProject && items.some((p) => p.id === lastProject) ? lastProject : items[0]?.id ?? null);
+  const [mode, setMode] = useHomeMode();
+  // The studios open a project of the current mode: the one on screen, else the last one opened if it fits, else the newest.
+  const modeItems = items.filter((p) => inHomeMode(mode, p.kind));
+  const current = pathProject ?? (lastProject && modeItems.some((p) => p.id === lastProject) ? lastProject : modeItems[0]?.id ?? null);
+  // The switcher lists the mode's projects, plus the one on screen when it is of another kind (so it can still be named).
+  const onScreen = pathProject && !modeItems.some((p) => p.id === pathProject) ? items.find((p) => p.id === pathProject) : undefined;
+  const switcherItems = onScreen ? [onScreen, ...modeItems] : modeItems;
 
   useEffect(() => {
     // Signed out: the bare site address shows the public homepage (platform reviews need one); other pages ask to sign in.
@@ -165,6 +184,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     if (n.href === '/') return path === '/';
     if (n.href === '/projects') return path === '/projects' || (!!pathProject && !path.endsWith('/automation') && !NAV[1].items.some((x) => x.tab && path.endsWith(`/${x.tab}`)));
     if (n.href === '/runs') return path.startsWith('/runs') || path.endsWith('/automation');
+    if (n.href === '/stories' && n.modes?.includes('story')) return path.startsWith('/stories') && !path.startsWith('/stories/new');
     return path.startsWith(n.href!);
   };
   const clientCount = clients.data?.items.filter((c) => !c.archivedAt).length;
@@ -203,12 +223,29 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <nav className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden cf-sidebar-scroll">
           {NAV.map((g) => (
             <div key={g.title} className="flex flex-col gap-px">
-              <p className={cx('whitespace-nowrap px-2.5 pb-1.5 pt-4 text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-3', rail && 'md:hidden')}>{g.title}</p>
-              {rail && <span aria-hidden className="mx-2 my-2.5 hidden h-px bg-line md:block" />}
-              {g.title === 'Create' && (
-                <div className={cx(rail && 'md:hidden')}><ProjectSwitcher projects={items} currentId={current} onPick={pickProject} /></div>
+              {g.title === 'Create' && mode !== 'all' ? (
+                // The mode badge: which mode Create follows; × goes back to All.
+                <div className={cx('flex items-center gap-2 px-2.5 pb-1.5 pt-4', rail && 'md:hidden')} data-testid="nav-mode">
+                  <p className="whitespace-nowrap text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-3">{g.title}</p>
+                  <span className={cx('inline-flex min-w-0 items-center gap-1 rounded-full py-px pl-1.5 pr-0.5 text-[11px] font-medium', TONE[MODE[mode].tone].soft, TONE[MODE[mode].tone].text)}>
+                    <KindMark kind={mode} title={false} className="scale-90" /><span className="truncate">{MODE[mode].label}</span>
+                    <button type="button" onClick={() => setMode('all')} aria-label={`Leave ${MODE[mode].label} mode and show everything`} title="Show everything (All)" className="grid h-4 w-4 place-items-center rounded-full hover:bg-surface/70">
+                      <Icon name="x" className="h-2.5 w-2.5" />
+                    </button>
+                  </span>
+                </div>
+              ) : (
+                <p className={cx('whitespace-nowrap px-2.5 pb-1.5 pt-4 text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-3', rail && 'md:hidden')}>{g.title}</p>
               )}
-              {g.items.filter((n) => navVisible(n, atLeast(me.role, 'admin'), me.platformRole !== 'none')).map((n) =>
+              {rail && <span aria-hidden className="mx-2 my-2.5 hidden h-px bg-line md:block" />}
+              {g.title === 'Create' && !MODE[mode].soon && (
+                <div className={cx(rail && 'md:hidden')}>
+                  {/* While projects load, a placeholder: never "create one" before we know there are none. */}
+                  {projects.isLoading ? <div aria-hidden className="mx-0.5 mb-1 h-[42px] animate-pulse rounded-ctl bg-surface-2" /> : <ProjectSwitcher projects={switcherItems} currentId={current} onPick={pickProject}
+                    empty={mode === 'story' ? { text: 'Write a story to use the studios', href: '/stories/new' } : mode === 'shorts' ? { text: 'Create a shorts project to use the studios', href: '/projects' } : undefined} />}
+                </div>
+              )}
+              {g.items.filter((n) => navVisible(n, atLeast(me.role, 'admin'), me.platformRole !== 'none', mode)).map((n) =>
                 n.soon ? (
                   <span key={n.label} aria-disabled="true" title={`${n.label}: coming in ${n.soon}`} className={cx('flex cursor-default items-center gap-2.5 rounded-ctl px-2.5 py-1.5 text-base text-fg-3', rail && 'md:justify-center md:px-0')}>
                     <Icon name={n.icon} className="h-4 w-4 shrink-0 opacity-70" />
@@ -336,7 +373,8 @@ function QuickFind({ projects, clients, isAdmin, isStaff }: { projects: Project[
   const results = useMemo(() => {
     const t = q.trim().toLowerCase();
     if (!t) return [];
-    const pages = NAV.flatMap((g) => g.items).filter((n) => n.href && navVisible(n, isAdmin, isStaff) && n.label.toLowerCase().includes(t)).map((n) => ({ kind: 'Page', label: n.label, href: n.href! }));
+    // Quick find searches every page, whatever the home mode.
+    const pages = NAV.flatMap((g) => g.items).filter((n) => n.href && navVisible(n, isAdmin, isStaff, 'all') && n.label.toLowerCase().includes(t)).map((n) => ({ kind: 'Page', label: n.label, href: n.href! }));
     const ps = projects.filter((p) => p.title.toLowerCase().includes(t)).map((p) => ({ kind: 'Project', label: p.title, href: `/projects/${p.id}` }));
     const cs = clients.filter((c) => c.name.toLowerCase().includes(t)).map((c) => ({ kind: 'Client', label: c.name, href: `/clients/${c.id}` }));
     return [...ps, ...cs, ...pages].slice(0, 8);
