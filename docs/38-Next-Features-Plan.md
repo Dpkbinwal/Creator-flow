@@ -110,12 +110,14 @@ Three builders run at once, each on its own feature, its own migration number an
 ## 5. Progress
 | Wave | Feature | State |
 |---|---|---|
-| 1 | Create chat | ⬜ |
-| 1 | Clip finder | ⬜ |
-| 1 | Product to ad | ⬜ |
-| 2 | Dub studio | ⬜ |
-| 2 | Autopilot | ⬜ |
-| 2 | Radar | ⬜ |
-| 3 | Hook lab | ⬜ |
-| 3 | Inbox | ⬜ |
-| 3 | Client report | ⬜ |
+| 1 | Create chat | ✅ |
+| 1 | Clip finder | ✅ |
+| 1 | Product to ad | ✅ |
+| 2 | Dub studio | ✅ |
+| 2 | Autopilot | ✅ |
+| 2 | Radar | ✅ |
+| 3 | Hook lab | ✅ |
+| 3 | Inbox | ✅ |
+| 3 | Client report | ✅ |
+
+All nine are built (commit `d4b4a7d`). On 2026-12-25 `feature/story-mode` was merged in (`f05d7b4`), so this branch is the one app: Story Mode + home modes + Claude Code switch + these nine features.

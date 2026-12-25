@@ -88,6 +88,7 @@ try {
   const pages = [
     ['/create', 'create'], ['/clips', 'clips'], ['/ads', 'ads'], ['/dub', 'dub'],
     ['/calendar?view=autopilot', 'autopilot'], ['/radar', 'radar'], ['/inbox', 'inbox'], ['/settings', 'settings'],
+    ['/stories', 'stories'], ['/stories/new', 'story-new'], ['/media', 'media'], ['/', 'home'],
   ];
   for (const [route, name] of pages) await step(`page ${route}`, () => check(route, name));
 
