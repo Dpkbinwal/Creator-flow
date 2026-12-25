@@ -222,8 +222,14 @@ describe('chaos', () => {
     } finally {
       delete process.env.DISK_FREE_OVERRIDE_PCT;
     }
-    await alerts.scan();
-    expect(await prisma.alert.count({ where: { kind: 'disk_low', resolvedAt: null } })).toBe(0);
+    // "Space back" is simulated too, so the result does not depend on how full the test machine's real disk is.
+    process.env.DISK_FREE_OVERRIDE_PCT = '50';
+    try {
+      await alerts.scan();
+      expect(await prisma.alert.count({ where: { kind: 'disk_low', resolvedAt: null } })).toBe(0);
+    } finally {
+      delete process.env.DISK_FREE_OVERRIDE_PCT;
+    }
   });
 
   it('CH-14: a job written by a newer deploy (schemaVersion 2) is left for a compatible worker, untouched', async () => {
