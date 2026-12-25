@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, type IconName } from '../../components/icons';
 import { AssistantPanel } from '../../components/assistant';
+import type { ProjectKind } from '@cf/shared';
 import { inHomeMode, KindMark, MODE, TONE, useHomeMode, type HomeMode } from '../../components/home-mode';
 import { AlertToasts, NotificationBell } from '../../components/ops';
 import { NewAutomationDialog, openNewAutomation, ProjectSwitcher, SidebarResizer, useSidebar, WorkspaceMenu } from '../../components/shell';
@@ -20,7 +21,8 @@ import { applyTheme, watchSystemTheme } from '../../lib/theme';
 
 // admin: workspace admins and owners. staff: platform staff only (docs/35 G28/G30: operator pages).
 // modes: the home modes that show the item (components/home-mode; none = every mode).
-type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; staff?: boolean; soon?: string; count?: 'approvals' | 'reconnect' | 'inbox'; modes?: HomeMode[] };
+// kind: the one kind of video the item makes; in All mode it shows that kind's mark, so Shorts-only tools read as such.
+type NavItem = { label: string; icon: IconName; href?: string; tab?: string; admin?: boolean; staff?: boolean; soon?: string; count?: 'approvals' | 'reconnect' | 'inbox'; modes?: HomeMode[]; kind?: ProjectKind };
 const navVisible = (n: NavItem, isAdmin: boolean, isStaff: boolean, mode: HomeMode) => (!n.admin || isAdmin) && (!n.staff || isStaff) && (!n.modes || n.modes.includes(mode));
 const SHORTS: HomeMode[] = ['all', 'shorts'];
 const VIDEO: HomeMode[] = ['all', 'shorts', 'story'];
@@ -39,11 +41,11 @@ const NAV: NavGroup[] = [
     { label: 'Clients', icon: 'building', href: '/clients' },
   ] },
   { title: 'Create', items: [
-    { label: 'Create', icon: 'spark', href: '/create', modes: VIDEO }, // docs/38 §3.1 Create chat
-    { label: 'Clip finder', icon: 'film', href: '/clips', modes: SHORTS }, // docs/38 §3.2 Clip finder
-    { label: 'Product ads', icon: 'layers', href: '/ads', modes: SHORTS }, // docs/38 §3.3 Product to ad
+    { label: 'Create', icon: 'spark', href: '/create', modes: SHORTS, kind: 'shorts' }, // docs/38 §3.1 Create chat (9:16 only)
+    { label: 'Clip finder', icon: 'film', href: '/clips', modes: SHORTS, kind: 'shorts' }, // docs/38 §3.2 Clip finder
+    { label: 'Product ads', icon: 'layers', href: '/ads', modes: SHORTS, kind: 'shorts' }, // docs/38 §3.3 Product to ad
     { label: 'Dub studio', icon: 'volume', href: '/dub', modes: VIDEO }, // docs/38 §3.4 Dub studio
-    { label: 'Trend radar', icon: 'wave', href: '/radar', modes: SHORTS }, // docs/38 §3.6 Trend and competitor radar
+    { label: 'Trend radar', icon: 'wave', href: '/radar', modes: SHORTS, kind: 'shorts' }, // docs/38 §3.6 Trend and competitor radar
     { label: 'Stories', icon: 'film', href: '/stories', modes: ['story'] },
     { label: 'New story', icon: 'plus', href: '/stories/new', modes: ['story'] },
     { label: 'Niche Discovery', icon: 'compass', tab: 'niche', modes: SHORTS },
@@ -52,7 +54,7 @@ const NAV: NavGroup[] = [
     { label: 'Storyboard Studio', icon: 'board', tab: 'storyboard', modes: VIDEO },
     { label: 'Voice Studio', icon: 'mic', tab: 'voice', modes: VIDEO },
     { label: 'AI Video Studio', icon: 'video', tab: 'video', modes: VIDEO },
-    { label: 'Story Mode', icon: 'film', href: '/stories', modes: ['all'] },
+    { label: 'Story Mode', icon: 'film', href: '/stories', modes: ['all'], kind: 'story' },
     { label: 'Media Library', icon: 'image', href: '/media', modes: VIDEO },
     { label: 'Motion templates', icon: 'palette', href: '/templates', modes: VIDEO },
     { label: 'Episodes', icon: 'wave', soon: 'Audio mode', modes: ['audio'] },
@@ -271,6 +273,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   >
                     <Icon name={n.icon} className="h-4 w-4 shrink-0" />
                     <span className={cx('truncate whitespace-nowrap', rail && 'md:sr-only')}>{n.label}</span>
+                    {n.kind && mode === 'all' && <KindMark kind={n.kind} title={`Makes ${MODE[n.kind].label.toLowerCase()}`} className={cx('ml-auto scale-90 opacity-80', rail && 'md:hidden')} />}
                     {n.count === 'reconnect' && !!counts.reconnect && (
                       <span data-testid="reconnect-count" title={`${counts.reconnect} account${counts.reconnect > 1 ? 's' : ''} need${counts.reconnect > 1 ? '' : 's'} a reconnect`} className={cx('ml-auto rounded-full bg-bad px-1.5 font-mono text-[11px] font-semibold leading-[18px] text-bg', rail && 'md:absolute md:-right-0.5 md:-top-0.5 md:px-1 md:text-[9.5px] md:leading-[14px]')}>
                         <span aria-hidden>{counts.reconnect}</span>
@@ -341,7 +344,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={openNewAutomation}
             className="inline-flex h-8 items-center gap-1.5 rounded-ctl bg-ink px-3 text-sm font-medium text-ink-fg hover:opacity-90"
-            title="Pick a project, then set up a run"
+            aria-label="New automation"
+            title="Choose what to make: full automation, clips, product ad, story or dub"
           >
             <Icon name="plus" className="h-4 w-4" /><span className="hidden sm:inline">New automation</span>
           </button>

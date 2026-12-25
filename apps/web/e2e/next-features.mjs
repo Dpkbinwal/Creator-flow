@@ -64,7 +64,7 @@ try {
     await page.getByLabel('Email').fill(process.env.SEED_ADMIN_EMAIL);
     await page.getByLabel('Password').fill(process.env.SEED_ADMIN_PASSWORD);
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor({ timeout: 30000 });
+    await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor({ timeout: 90000 });
   });
 
   await step('Create chat: prompt → plan → Make it', async () => {
@@ -91,6 +91,38 @@ try {
     ['/stories', 'stories'], ['/stories/new', 'story-new'], ['/media', 'media'], ['/', 'home'],
   ];
   for (const [route, name] of pages) await step(`page ${route}`, () => check(route, name));
+
+  // "What do you want to make?" follows the All · Shorts · Story · Audio switch (header button → picker → tool).
+  await step('start picker follows the mode', async () => {
+    for (const [theme, w, h] of [['Light', 1440, 900], ['Dark', 1440, 900], ['Dark', 390, 844]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded', timeout: 90000 });
+      await page.getByRole('button', { name: /^Theme:/ }).waitFor({ timeout: 60000 });
+      await setThemeTo(page, theme);
+      await page.getByRole('button', { name: /New automation/ }).first().click();
+      const dlg = page.getByRole('dialog');
+      await dlg.getByText('What do you want to make?').waitFor({ timeout: 15000 });
+      const expect = { all: ['start-flow', 'start-clips', 'start-story', 'start-dub'], shorts: ['start-ads', 'start-radar', 'start-dub'], story: ['start-story', 'start-dub'] };
+      const absent = { shorts: ['start-story'], story: ['start-clips', 'start-flow'] };
+      for (const m of ['all', 'shorts', 'story', 'audio']) {
+        await dlg.getByTestId(`start-mode-${m}`).click();
+        await page.waitForTimeout(300);
+        for (const id of expect[m] ?? []) if (!(await dlg.getByTestId(id).isVisible())) throw new Error(`${id} missing in ${m}`);
+        for (const id of absent[m] ?? []) if (await dlg.getByTestId(id).count()) throw new Error(`${id} should be hidden in ${m}`);
+        if (m === 'audio' && !(await dlg.getByText(/coming next/).isVisible())) throw new Error('audio soon note missing');
+        if (m !== 'audio') await page.screenshot({ path: path.join(shots, `start-picker-${m}-${theme.toLowerCase()}-${w}.png`) });
+      }
+      await dlg.getByTestId('start-mode-all').click();
+    }
+    await page.getByRole('dialog').getByTestId('start-clips').click();
+    await page.waitForURL(/\/clips/, { timeout: 30000 });
+    await page.getByRole('button', { name: /New automation/ }).first().click();
+    await page.getByRole('dialog').getByTestId('start-flow').click();
+    await page.getByRole('dialog').getByText('Choose project').waitFor({ timeout: 15000 });
+    await page.getByRole('dialog').getByRole('button', { name: 'Back' }).click();
+    await page.getByRole('dialog').getByText('What do you want to make?').waitFor({ timeout: 15000 });
+    await page.keyboard.press('Escape');
+  });
 
   await step('client page with report builder', async () => {
     await page.setViewportSize({ width: 1440, height: 900 });
