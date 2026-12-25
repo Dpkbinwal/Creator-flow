@@ -26,6 +26,7 @@ const NOT_PER_WORKSPACE: Record<string, string> = {
   oauth_codes: 'child of oauth_grants (which carries workspace_id); deleted with it (ON DELETE CASCADE)',
   oauth_tokens: 'child of oauth_grants (which carries workspace_id); deleted with it (ON DELETE CASCADE)',
   claim_evidence: 'child of claims (which carries workspace_id); deleted with it (ON DELETE CASCADE, docs/29 §8.3)',
+  support_ticket_messages: 'child of support_tickets (which carries workspace_id); deleted with it (ON DELETE CASCADE, docs/35 G32)',
   _prisma_migrations: 'Prisma\'s own bookkeeping (test database only)',
 };
 
