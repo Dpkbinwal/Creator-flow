@@ -77,6 +77,11 @@ export type CallRequest =
       images?: TextImage[] }
   | { kind: 'speech'; text: string; voice: string; speed: number; language: ScriptLanguage }
   | { kind: 'transcribe'; wav: Buffer; text: string; language: ScriptLanguage; durationMs: number }
+  /**
+   * docs/38 §3.2: free speech recognition (no script) on the `transcribe` route: words with times, for the Clip finder.
+   * `simulate` is the transcript a simulated provider returns (the local Whisper engine runs for real when LOCAL_VOICE=real).
+   */
+  | { kind: 'asr'; wav: Buffer; durationMs: number; language?: ScriptLanguage; simulate: () => AsrOutput }
   /** A still per scene (Cheap and Premium modes). Returns a PNG. */
   | { kind: 'image'; prompt: string; caption: string; palette: { bg: string; fg: string; accent: string }; sceneNo: number; seed: string; width: number; height: number;
       /** FR-SB-03: the storyboard's character reference image, for providers that accept an image input. */
@@ -90,6 +95,9 @@ export type CallRequest =
   | { kind: 'stock'; query: string; durationMs: number; png: Buffer; orientation?: 'portrait' | 'landscape' | 'square' }
   /** Phase 2/3 stand-in for nodes whose real processors arrive later (image, video). */
   | { kind: 'node'; req: NodeRequest };
+
+/** Recognised words (seconds) and the plain text. */
+export interface AsrOutput { words: { w: string; s: number; e: number }[]; text: string }
 
 export interface CallResult<T = unknown> extends UsageCall {
   data: T;

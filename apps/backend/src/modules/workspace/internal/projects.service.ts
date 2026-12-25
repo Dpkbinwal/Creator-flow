@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Project } from '@prisma/client';
-import { opportunityDefaults, type CreateProjectBody, type ListQuery, type UpdateProjectBody } from '@cf/shared';
+import { opportunityDefaults, type CreateProjectBody, type ProjectListQuery, type UpdateProjectBody } from '@cf/shared';
 import type { z } from 'zod';
 import { Errors } from '../../../platform/errors';
 import { page } from '../../../platform/http';
@@ -34,12 +34,12 @@ export class ProjectsService {
     return p;
   }
 
-  async list(a: AuthContext, q: z.infer<typeof ListQuery>) {
+  async list(a: AuthContext, q: z.infer<typeof ProjectListQuery>) {
     Policy.assert(a, 'project.read');
-    const { cursor, limit, clientId } = q;
+    const { cursor, limit, clientId, kind } = q;
     const db = this.prisma.tenant(a.workspaceId);
     const rows = await db.project.findMany({
-      where: { ...(clientId ? { clientId } : {}), ...(cursor ? { id: { lt: cursor } } : {}) },
+      where: { ...(clientId ? { clientId } : {}), ...(kind ? { kind } : {}), ...(cursor ? { id: { lt: cursor } } : {}) },
       orderBy: { id: 'desc' },
       take: limit + 1,
       include: { client: { select: { name: true } } },

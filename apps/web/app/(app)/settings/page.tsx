@@ -11,6 +11,7 @@ import { HelpCard } from '../../../components/help-card';
 import { WorkspaceDataCard } from '../../../components/workspace-data';
 import { SecurityCard } from '../../../components/security-card';
 import { NotificationSettingsCard } from '../../../components/notification-settings';
+import { AgencyBrandingCard } from '../../../components/agency-branding';
 import { initials } from '../../../components/shell';
 import { Badge, Button, Card, ErrorBanner, Field, Input, MODE_LABEL, PageHeader, Select, Skeleton } from '../../../components/ui';
 import { api, ApiError, type AiRoutesView, type Me, type ThemePref, type Workspace, atLeast } from '../../../lib/api';
@@ -26,6 +27,8 @@ const SECTIONS: { id: string; label: string; icon: IconName; admin?: boolean }[]
   { id: 'appearance', label: 'Appearance', icon: 'palette' },
   { id: 'workspace', label: 'Workspace', icon: 'building' },
   { id: 'notifications', label: 'Notifications', icon: 'bell', admin: true },
+  // docs/38 §3.9: the agency name and logo on client reports.
+  { id: 'reports', label: 'Client reports', icon: 'chart', admin: true },
   // docs/35 G37: everyone sees (and can revoke) the AI apps they connected; admins see the workspace's.
   { id: 'apps', label: 'Connected apps', icon: 'link' },
   { id: 'developers', label: 'Developers', icon: 'code', admin: true },
@@ -187,6 +190,12 @@ export default function SettingsPage() {
           {isAdmin && (
             <Section id="notifications" title="Notifications" desc="Who hears about failed runs, approvals and publishing problems.">
               <NotificationSettingsCard />
+            </Section>
+          )}
+
+          {isAdmin && (
+            <Section id="reports" title="Client reports" desc="Your agency's name and logo at the top of every results report you share with clients.">
+              <AgencyBrandingCard />
             </Section>
           )}
 

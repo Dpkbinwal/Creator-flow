@@ -20,7 +20,7 @@ export default function ContentLayout({ children }: { children: React.ReactNode 
   const { connected, active, latest } = useContentLive(id);
   const p = project.data?.data;
   const slug = usePathname().split('/').pop();
-  const section = CONTENT_PAGES.find((c) => c.slug === slug)?.title ?? (slug === 'publish' ? 'Publish' : 'Content');
+  const section = CONTENT_PAGES.find((c) => c.slug === slug)?.title ?? (slug === 'publish' ? 'Publish' : slug === 'dub' ? 'Dub studio' : slug === 'hooks' ? 'Hook lab' : 'Content');
 
   return (
     <>

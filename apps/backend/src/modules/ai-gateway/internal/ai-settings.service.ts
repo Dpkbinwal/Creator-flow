@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PRESET_ROUTES, providerDef, type AiRoutesView, type PutBudgetsBody, type PutProviderOverrideBody, type PutRoutesBody, type SimFault, type UsageQuery } from '@cf/shared';
+import { isClaudeCode, PRESET_ROUTES, providerDef, type AiRoutesView, type ClaudeCodeModel, type ClaudeCodeView, type PutBudgetsBody, type PutProviderOverrideBody, type PutRoutesBody, type SimFault, type UsageQuery } from '@cf/shared';
 import type { z } from 'zod';
-import { aiSimulation, localGpu } from '../../../platform/config';
+import { aiSimulation, config, localGpu } from '../../../platform/config';
 import { AppError, Errors } from '../../../platform/errors';
 import { PrismaService } from '../../../platform/platform.module';
 import { RealtimePublisher } from '../../../platform/realtime';
@@ -10,6 +10,7 @@ import { plainTx } from '../../../platform/tenant';
 import { AuditService } from '../../audit/public';
 import { Policy, type AuthContext } from '../../auth/public';
 import { BudgetService } from './budget.service';
+import { claudeCodeStatus } from './engines/claude-code';
 import { AiGatewayService } from './gateway.service';
 import { BreakerService, KeysService, month, OverridesService, RoutesService, SimulationService } from './state.services';
 
@@ -119,8 +120,36 @@ export class AiSettingsService {
   // ───────────────────────── routes ─────────────────────────
 
   private async routesView(ws: string): Promise<AiRoutesView> {
-    const { preset, routes } = await this.routes.all(ws);
-    return { preset, simulation: aiSimulation, machine: { gpu: localGpu }, routes };
+    const { preset, routes, claudeCode } = await this.routes.all(ws);
+    return { preset, simulation: aiSimulation, machine: { gpu: localGpu }, routes, claudeCode: await this.claudeCodeView(claudeCode) };
+  }
+
+  private async claudeCodeView(model: ClaudeCodeModel | null): Promise<ClaudeCodeView> {
+    const st = await claudeCodeStatus();
+    const blocked = config.NODE_ENV === 'production' ? 'Claude Code runs only on a developer laptop, never in production.'
+      : !st.installed ? `${st.reason ?? 'Claude Code is not installed on this machine'}. Install it, run \`claude\` once to sign in, then try again.`
+      : null;
+    return { model, installed: st.installed, version: st.version, blocked };
+  }
+
+  /**
+   * AI models → Claude Code: on (with a model) or off. When on, writing, Motion scenes and pictures go to the signed-in
+   * `claude` CLI on this machine first (billed to that person's subscription); the rest of each route stays as the fallback.
+   */
+  async putClaudeCode(a: AuthContext, model: ClaudeCodeModel | null): Promise<AiRoutesView> {
+    Policy.assert(a, 'ai.manage');
+    const before = (await this.routes.all(a.workspaceId)).claudeCode;
+    if (model) {
+      const view = await this.claudeCodeView(model);
+      if (view.blocked) throw new AppError(409, 'CLAUDE_CODE_UNAVAILABLE', view.blocked);
+    }
+    if (before !== model) {
+      await this.prisma.workspace.update({ where: { id: a.workspaceId }, data: { claudeCode: model, version: { increment: 1 } } });
+      await this.routes.invalidate(a.workspaceId);
+      await this.record(a, 'ai.claude_code.set', 'workspace', a.workspaceId, { before: { model: before }, after: { model } });
+      this.changed(a);
+    }
+    return this.routesView(a.workspaceId);
   }
 
   async getRoutes(a: AuthContext): Promise<AiRoutesView> {
@@ -141,16 +170,18 @@ export class AiSettingsService {
         this.prisma.aiRoute.deleteMany({ where: { workspaceId: a.workspaceId } }),
       ]);
     } else {
-      for (const r of input.routes) {
+      // The Claude Code switch owns its providers' place in the routes; a saved route never holds them.
+      const routesIn = input.routes.map((r) => ({ ...r, order: r.order.filter((id) => !isClaudeCode(id)) }));
+      for (const r of routesIn) {
         const wrong = r.order.filter((id) => !providerDef(id)!.capabilities.includes(r.capability));
         if (wrong.length) throw bad(`${wrong.join(', ')} cannot do ${r.capability}.`);
         if (new Set(r.order).size !== r.order.length) throw bad('A provider appears twice in one route.');
       }
       // A route identical to the preset's default is stored as "no custom row", so it reads as not customized.
       const d = PRESET_ROUTES[before.preset];
-      const same = (r: (typeof input.routes)[number]) => r.mode === d[r.capability].mode && r.order.join() === d[r.capability].order.join();
+      const same = (r: (typeof routesIn)[number]) => r.mode === d[r.capability].mode && r.order.join() === d[r.capability].order.join();
       await db.$transaction(async (tx) => {
-        for (const r of input.routes) {
+        for (const r of routesIn) {
           if (same(r)) await tx.aiRoute.deleteMany({ where: { capability: r.capability } });
           else {
             await tx.aiRoute.upsert({

@@ -77,6 +77,34 @@ export function groqWhisperAdapter(model = providerDef('groq-whisper')!.model): 
         units: { minutes: (r.duration ?? durationS) / 60 },
       };
     },
+    /**
+     * docs/38 §3.2: plain recognition for the Clip finder. Groq takes at most 25 MB per request, so the audio goes up in
+     * 10-minute windows of 16 kHz mono WAV (~19 MB each) and the word times are offset back into the source.
+     */
+    async asr(input, key, signal) {
+      const { samples, sampleRate } = decodeWav(input.wav);
+      const audio = sampleRate === WHISPER_RATE ? samples : resampleLinear(samples, sampleRate, WHISPER_RATE);
+      const windowS = 600;
+      const words: { w: string; s: number; e: number }[] = [];
+      let billedS = 0;
+      for (let at = 0; at * WHISPER_RATE < audio.length; at += windowS) {
+        const piece = audio.subarray(at * WHISPER_RATE, Math.min(audio.length, (at + windowS) * WHISPER_RATE));
+        const form = new FormData();
+        form.append('file', new Blob([new Uint8Array(encodeWav16(piece, WHISPER_RATE))], { type: 'audio/wav' }), 'source.wav');
+        form.append('model', model);
+        form.append('response_format', 'verbose_json');
+        form.append('timestamp_granularities[]', 'word');
+        if (input.language) form.append('language', input.language);
+        form.append('temperature', '0');
+        const r = await vendorJson<TranscriptionResponse>(VENDOR, `${config.GROQ_BASE_URL}/audio/transcriptions`, { method: 'POST', headers: auth(key), body: form }, signal);
+        billedS += r.duration ?? piece.length / WHISPER_RATE;
+        for (const w of r.words ?? []) {
+          const t = w.word.trim();
+          if (t) words.push({ w: t, s: Math.round((at + w.start) * 1000) / 1000, e: Math.round((at + Math.max(w.start + 0.05, w.end)) * 1000) / 1000 });
+        }
+      }
+      return { data: { words, text: words.map((w) => w.w).join(' ') }, units: { minutes: billedS / 60 } };
+    },
     test: testKey,
   };
 }

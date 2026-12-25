@@ -10,7 +10,7 @@
 // - Crash recovery: our hidden tag in the text; findByTag looks through the profile's latest threads.
 import { PermanentError, TransientError } from '@cf/shared';
 import { Graph, insightValues, type Fetch } from './meta-graph';
-import type { AccountRef, Handle, PlatformAdapter, PostMetrics, RemoteStatus, Tokens, UploadInput } from './platforms';
+import { ENGAGEMENT_SCOPES, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteComment, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
 import { publishError } from './publish-errors';
 
 export const THREADS_SCOPES = ['threads_basic', 'threads_content_publish', 'threads_manage_insights'];
@@ -28,8 +28,9 @@ export class ThreadsAdapter implements PlatformAdapter {
     this.graph = new Graph(`${cfg.graphBase}/v1.0`, http);
   }
 
-  authorizeUrl(state: string): string {
-    const q = new URLSearchParams({ client_id: this.cfg.appId, redirect_uri: this.cfg.redirectUri, scope: THREADS_SCOPES.join(','), response_type: 'code', state });
+  authorizeUrl(state: string, opts?: { engagement?: boolean }): string {
+    const scopes = opts?.engagement ? [...THREADS_SCOPES, ...ENGAGEMENT_SCOPES.threads] : THREADS_SCOPES; // docs/38 §3.8
+    const q = new URLSearchParams({ client_id: this.cfg.appId, redirect_uri: this.cfg.redirectUri, scope: scopes.join(','), response_type: 'code', state });
     return `https://threads.net/oauth/authorize?${q}`;
   }
 
@@ -38,7 +39,9 @@ export class ThreadsAdapter implements PlatformAdapter {
     return account.accessToken;
   }
 
-  async exchangeCode(code: string): Promise<{ tokens: Tokens; externalId: string; displayName: string; handle: string }> {
+  /** Threads' consent screen has no optional boxes: what was asked for (engagement included) is what was granted. */
+  async exchangeCode(code: string, hint?: { engagement?: boolean }): Promise<{ tokens: Tokens; externalId: string; displayName: string; handle: string }> {
+    const scopes = hint?.engagement ? [...THREADS_SCOPES, ...ENGAGEMENT_SCOPES.threads] : THREADS_SCOPES;
     const short = await this.graph.call<{ access_token: string; user_id?: string | number }>('POST', `${this.cfg.graphBase}/oauth/access_token`, {
       client_id: this.cfg.appId, client_secret: this.cfg.appSecret, grant_type: 'authorization_code', redirect_uri: this.cfg.redirectUri, code,
     }, null, 'Threads sign-in');
@@ -47,7 +50,7 @@ export class ThreadsAdapter implements PlatformAdapter {
     }, null, 'Threads long-lived token');
     const me = await this.graph.call<{ id: string; username?: string; name?: string }>('GET', 'me', { fields: 'id,username,name' }, long.access_token, 'Threads profile');
     return {
-      tokens: { accessToken: long.access_token, refreshToken: long.access_token, expiresAt: new Date(Date.now() + (long.expires_in ?? 60 * 86_400) * 1000), scopes: THREADS_SCOPES },
+      tokens: { accessToken: long.access_token, refreshToken: long.access_token, expiresAt: new Date(Date.now() + (long.expires_in ?? 60 * 86_400) * 1000), scopes },
       externalId: me.id,
       displayName: me.name || me.username || me.id,
       handle: me.username ? `@${me.username}` : me.id,
@@ -111,6 +114,30 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   permalink(externalId: string) { return this.links.get(externalId) ?? 'https://www.threads.net/'; }
+
+  // docs/38 §3.8 Engagement inbox: needs threads_read_replies / threads_manage_replies (ENGAGEMENT_SCOPES).
+  /** GET /{media-id}/replies: direct replies to the post, newest first. */
+  async comments(account: AccountRef, postExternalId: string, opts: { limit: number }): Promise<RemoteComment[]> {
+    const r = await this.graph.call<{ data?: { id: string; text?: string; username?: string; timestamp?: string; is_reply_owned_by_me?: boolean }[] }>(
+      'GET', `${postExternalId}/replies`, { fields: 'id,text,username,timestamp,is_reply_owned_by_me', reverse: true, limit: Math.min(100, opts.limit) }, this.token(account), 'Threads replies');
+    return (r.data ?? [])
+      .filter((c) => !c.is_reply_owned_by_me)
+      .map((c) => ({ externalId: c.id, parentExternalId: null, authorName: c.username ?? 'Threads user', authorHandle: c.username ? `@${c.username}` : null, text: c.text ?? '', publishedAt: c.timestamp ? new Date(c.timestamp) : new Date() }));
+  }
+
+  /** A TEXT container with reply_to_id, then threads_publish (Threads has no one-call reply). */
+  async replyToComment(account: AccountRef, commentExternalId: string, text: string): Promise<{ externalId: string }> {
+    const c = await this.graph.call<{ id?: string }>('POST', `${account.externalId}/threads`, { media_type: 'TEXT', text: text.slice(0, 500), reply_to_id: commentExternalId }, this.token(account), 'Threads reply container');
+    if (!c.id) throw TransientError('Threads reply: no container id returned');
+    const r = await this.graph.call<{ id?: string }>('POST', `${account.externalId}/threads_publish`, { creation_id: c.id }, this.token(account), 'Threads reply publish');
+    if (!r.id) throw TransientError('Threads reply: not published');
+    return { externalId: r.id };
+  }
+
+  /** POST /{reply-id}/manage_reply hide=true. */
+  async hideComment(account: AccountRef, commentExternalId: string): Promise<void> {
+    await this.graph.call('POST', `${commentExternalId}/manage_reply`, { hide: true }, this.token(account), 'Threads hide reply');
+  }
 
   /** DELETE /{threads-media-id} (docs/35 G18). Needs the threads_delete permission on the token. */
   async unpublish(account: AccountRef, externalId: string): Promise<void> {

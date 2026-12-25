@@ -2,7 +2,8 @@ import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy }
 import { Prisma, type PostingSchedule, type Project, type Video } from '@prisma/client';
 import {
   expandSlots, localDate, MAX_VIDEOS_PER_CLIENT_PER_DAY, PostingScheduleBody, slotsPerWeekday, WEEKDAYS, zonedTimeToUtc,
-  type LateDecision, type NodeId, type PostingScheduleView, type ScheduleCapacity, type SchedulePreview, type ScheduleSlot, type ScheduleView,
+  OPPORTUNITY_REUSE_DAYS, type LateDecision, type NodeId, type PostingScheduleView, type ScheduleCapacity, type SchedulePreview, type ScheduleSlot, type ScheduleView,
+  type TopicSource,
 } from '@cf/shared';
 import { config, runsWorker } from '../../../platform/config';
 import { PeriodicJobs } from '../../../platform/scheduler';
@@ -15,6 +16,7 @@ import { AuditService } from '../../audit/public';
 import { AlertsService } from '../../ops/public';
 import type { AuthContext } from '../../auth/public';
 import { EntitlementsService } from '../../billing/public/entitlements';
+import { IntelService } from '../../intel/public';
 import { RunsService } from './runs.service';
 
 const DAY = 86_400_000;
@@ -53,6 +55,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     private readonly audit: AuditService,
     private readonly batch: BatchReviewService,
     private readonly alerts: AlertsService,
+    private readonly intel: IntelService,
   ) {}
 
   onApplicationBootstrap() {
@@ -74,6 +77,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     return {
       id: s.id, projectId: s.projectId, version: s.version, enabled: s.enabled, timezone: s.timezone, slots: parseSlots(s), accountIds: s.accountIds,
       startDate: ymd(s.startDate), endDate: s.endDate ? ymd(s.endDate) : null, leadHours: s.leadHours, topicQueue: (s.topicQueue as string[]) ?? [],
+      topicSource: s.topicSource as TopicSource,
       approvalMode: s.approvalMode as PostingScheduleView['approvalMode'], autoApprove: s.autoApprove, lateDefault: s.lateDefault as PostingScheduleView['lateDefault'],
       lateMaxHours: s.lateMaxHours, dailyBudgetCap: s.dailyBudgetCap === null ? null : Number(s.dailyBudgetCap), pausedReason: s.pausedReason,
       lastPlannedAt: s.lastPlannedAt?.toISOString() ?? null, updatedAt: s.updatedAt.toISOString(),
@@ -136,7 +140,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
     const data = {
       enabled: input.enabled, timezone: input.timezone, slots: input.slots as unknown as Prisma.InputJsonValue, accountIds: input.accountIds,
       startDate: new Date(`${input.startDate}T00:00:00Z`), endDate: input.endDate ? new Date(`${input.endDate}T00:00:00Z`) : null,
-      leadHours: input.leadHours, topicQueue: input.topicQueue as Prisma.InputJsonValue, approvalMode: input.approvalMode, autoApprove: input.autoApprove,
+      leadHours: input.leadHours, topicQueue: input.topicQueue as Prisma.InputJsonValue, topicSource: input.topicSource, approvalMode: input.approvalMode, autoApprove: input.autoApprove,
       lateDefault: input.lateDefault, lateMaxHours: input.lateMaxHours, dailyBudgetCap: input.dailyBudgetCap, createdBy: a.userId,
       ...(input.enabled ? { pausedReason: null, failuresInRow: 0 } : {}),
     };
@@ -151,7 +155,7 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
       saved = await this.prisma.postingSchedule.create({ data: { ...data, workspaceId: a.workspaceId, projectId } });
     }
     if (input.enabled && existing && !existing.enabled) await this.alerts.resolveKey(`schedule_paused:${existing.id}`).catch(() => {});
-    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: existing ? 'schedule.update' : 'schedule.create', targetType: 'project', targetId: projectId, after: { enabled: input.enabled, slots: input.slots.length, autoApprove: input.autoApprove, approvalMode: input.approvalMode }, ip: a.ip });
+    await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: existing ? 'schedule.update' : 'schedule.create', targetType: 'project', targetId: projectId, after: { enabled: input.enabled, slots: input.slots.length, autoApprove: input.autoApprove, approvalMode: input.approvalMode, topicSource: input.topicSource }, ip: a.ip });
     return { schedule: this.view(saved), defaults: this.defaults(p), capacity: cap };
   }
 
@@ -346,33 +350,69 @@ export class ScheduleService implements OnApplicationBootstrap, OnModuleDestroy 
   }
 
   /**
-   * The slot's video. Topic: the next one in the schedule's topic queue, else the best unused idea of the project's
-   * backlog (claimed for this video), else none (its run researches ideas on the project brief). A slot over the
-   * client's daily cap still gets a (skipped) video, so the slot is decided once and shows why.
+   * The slot's video. Topic: the next one in the schedule's topic queue, else (docs/38 §3.5) by the schedule's topic
+   * source: the best unused idea of the project's backlog (claimed for this video), the client's best open intel
+   * opportunity not used in the last 60 days (marked used and linked to the video), or both taking turns, each falling
+   * back to the other; else none (its run researches ideas on the project brief). A slot over the client's daily cap
+   * still gets a (skipped) video, so the slot is decided once and shows why.
    */
   private async createVideo(s: PostingSchedule & { project: Project }, slot: { at: Date; platforms: ScheduleSlot['platforms'] }, skippedBecause: string | null): Promise<Video | null> {
+    // The opportunity belongs to the intel module, so it is claimed before the transaction and given back if unused.
+    const opp = skippedBecause ? null : await this.claimOpportunity(s);
+    let usedOpp = false;
     try {
       return await this.prisma.$transaction(async (tx) => {
         const fresh = await tx.postingSchedule.findUniqueOrThrow({ where: { id: s.id } });
         const queue = [...((fresh.topicQueue as string[]) ?? [])];
         const topic = skippedBecause ? null : queue.shift() ?? null;
-        const idea = skippedBecause || topic ? null : await tx.contentIdea.findFirst({ where: { projectId: s.projectId, videoId: null, chosen: false }, orderBy: [{ setVersion: 'desc' }, { score: 'desc' }, { rank: 'asc' }] });
+        const fromOpp = !skippedBecause && !topic && opp ? opp : null;
+        const idea = skippedBecause || topic || fromOpp ? null : await tx.contentIdea.findFirst({ where: { projectId: s.projectId, videoId: null, chosen: false }, orderBy: [{ setVersion: 'desc' }, { score: 'desc' }, { rank: 'asc' }] });
         const seq = ((await tx.video.aggregate({ where: { projectId: s.projectId }, _max: { seq: true } }))._max.seq ?? 0) + 1;
         const v = await tx.video.create({
           data: {
             workspaceId: s.workspaceId, projectId: s.projectId, clientId: s.project.clientId, seq, origin: 'schedule', slotAt: slot.at, platforms: slot.platforms,
-            topic, ideaId: idea?.id ?? null, createdBy: s.createdBy,
+            topic: topic ?? fromOpp?.title ?? null, ideaId: idea?.id ?? null, opportunityId: fromOpp?.id ?? null, createdBy: s.createdBy,
             ...(skippedBecause ? { status: 'skipped' as const, statusReason: skippedBecause } : {}),
           },
         });
         if (idea) await tx.contentIdea.update({ where: { id: idea.id }, data: { videoId: v.id, chosen: true, chosenBy: 'auto', chosenAt: new Date() } });
         if (topic) await tx.postingSchedule.update({ where: { id: s.id }, data: { topicQueue: queue } });
+        usedOpp = !!fromOpp;
         return v;
       });
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') return null; // another worker planned this slot (or the same seq) first
       throw e;
+    } finally {
+      if (opp && !usedOpp) await this.intel.releaseForSchedule(opp.id, s.workspaceId).catch(() => {});
     }
+  }
+
+  /**
+   * docs/38 §3.5: the opportunity this slot takes, claimed (marked used), or null. Only when the topic queue is empty
+   * and the topic source includes opportunities; with "both", the backlog goes first when the last scheduled video
+   * took an opportunity and an unused idea is waiting.
+   */
+  private async claimOpportunity(s: PostingSchedule & { project: Project }): Promise<{ id: string; title: string } | null> {
+    const fresh = await this.prisma.postingSchedule.findUnique({ where: { id: s.id }, select: { topicQueue: true, topicSource: true } });
+    if (!fresh || ((fresh.topicQueue as string[]) ?? []).length || fresh.topicSource === 'backlog') return null;
+    if (fresh.topicSource === 'both') {
+      const last = await this.prisma.video.findFirst({ where: { projectId: s.projectId, origin: 'schedule', OR: [{ ideaId: { not: null } }, { opportunityId: { not: null } }] }, orderBy: { slotAt: 'desc' }, select: { opportunityId: true } });
+      const idea = await this.prisma.contentIdea.count({ where: { projectId: s.projectId, videoId: null, chosen: false } });
+      if (last?.opportunityId && idea) return null;
+    }
+    const exclude = await this.recentTopics(s.project.clientId);
+    for (const o of await this.intel.openForSchedule(s.project.clientId, exclude, 5)) {
+      if (await this.intel.claimForSchedule(o.id, { workspaceId: s.workspaceId, projectId: s.projectId })) return { id: o.id, title: o.title };
+    }
+    return null;
+  }
+
+  /** Opportunities and topics the client's videos used in the last 60 days: never picked again in that time. */
+  async recentTopics(clientId: string): Promise<{ ids: string[]; titles: string[] }> {
+    const since = new Date(Date.now() - OPPORTUNITY_REUSE_DAYS * DAY);
+    const rows = await this.prisma.video.findMany({ where: { clientId, createdAt: { gte: since }, OR: [{ opportunityId: { not: null } }, { topic: { not: null } }] }, select: { opportunityId: true, topic: true }, take: 1000 });
+    return { ids: [...new Set(rows.flatMap((r) => (r.opportunityId ? [r.opportunityId] : [])))], titles: [...new Set(rows.flatMap((r) => (r.topic ? [r.topic] : [])))] };
   }
 
   /** Starts the video's run as the schedule owner (a seam: tests record the steps instead of producing videos). */

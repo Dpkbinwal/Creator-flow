@@ -9,6 +9,8 @@ import type { Run } from '../lib/api';
 import {
   BUSY_STEP, fmtClock, regenerateState, regenUsage, rerunsAfter, useContentStatus, useProjectRuns, useRegenerate, type ContentNode, type ContentState, type NodeStatus,
 } from '../lib/content';
+import { preparing as dubPreparing, useVideoDubs } from '../lib/dub';
+import { useHookLab } from '../lib/hooks-lab';
 import { usePosts } from '../lib/publishing';
 import { useScope } from '../lib/video-scope';
 import { Icon, type IconName } from './icons';
@@ -74,6 +76,8 @@ export function ContentTabs({ projectId }: { projectId: string }) {
           );
         })}
         <PublishTab projectId={projectId} on={path === scope.href('publish')} />
+        <DubTab projectId={projectId} on={path === scope.href('dub')} />
+        <HooksTab projectId={projectId} on={path === scope.href('hooks')} />
       </ul>
     </nav>
   );
@@ -106,6 +110,70 @@ function PublishTab({ projectId, on }: { projectId: string; on: boolean }) {
       >
         <Icon name="share" className="hidden h-4 w-4 sm:block" />
         Publish
+        <StateDot state={s.state} />
+        <span className="sr-only">({s.note})</span>
+      </Link>
+    </li>
+  );
+}
+
+/** docs/38 §3.4 Dub studio: after Publish; its dot says whether this video has dubs and whether one is being made. */
+function DubTab({ projectId, on }: { projectId: string; on: boolean }) {
+  const scope = useScope(projectId);
+  const dubs = useVideoDubs(scope.videoId);
+  const items = dubs.data?.items ?? [];
+  const s: NodeStatus = !scope.videoId ? { state: 'none', note: 'Dub the newest video into other languages' }
+    : dubs.isLoading ? { state: 'loading', note: 'Loading' }
+    : dubs.error ? { state: 'error', note: 'Could not load' }
+    : items.some((d) => d.status === 'failed') ? { state: 'error', note: 'A dub failed' }
+    : items.some(dubPreparing) ? { state: 'running', note: 'Translating' }
+    : items.length ? { state: 'ready', note: `${items.length} dub${items.length > 1 ? 's' : ''}` }
+    : { state: 'none', note: dubs.data?.source.blocked ? 'Opens once a render is approved' : 'No dubs yet' };
+  return (
+    <li>
+      <Link
+        href={scope.href('dub')}
+        aria-current={on ? 'page' : undefined}
+        title={`Dub: ${s.note}`}
+        className={cx(
+          '-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-base transition-colors',
+          on ? 'border-fg font-medium text-fg' : 'border-transparent text-fg-2 hover:text-fg',
+        )}
+      >
+        <Icon name="volume" className="hidden h-4 w-4 sm:block" />
+        Dub
+        <StateDot state={s.state} />
+        <span className="sr-only">({s.note})</span>
+      </Link>
+    </li>
+  );
+}
+
+/** docs/38 §3.7 Hook lab: its dot says whether openings exist, a live test runs, or a winner was picked. */
+function HooksTab({ projectId, on }: { projectId: string; on: boolean }) {
+  const scope = useScope(projectId);
+  const hooks = useHookLab(scope.videoId);
+  const h = hooks.data;
+  const s: NodeStatus = !scope.videoId ? { state: 'none', note: 'Test openings for the newest video' }
+    : hooks.isLoading ? { state: 'loading', note: 'Loading' }
+    : hooks.error ? { state: 'error', note: 'Could not load' }
+    : h?.test?.status === 'running' ? { state: 'running', note: 'Live test running' }
+    : h?.test?.status === 'decided' ? { state: 'ready', note: `Variant ${h.test.winnerLabel} won` }
+    : h?.variants.length ? { state: 'stale', note: '3 openings scored, not tested' }
+    : { state: 'none', note: h?.blocked ? 'Opens once there is a script' : 'No openings yet' };
+  return (
+    <li>
+      <Link
+        href={scope.href('hooks')}
+        aria-current={on ? 'page' : undefined}
+        title={`Hook lab: ${s.note}`}
+        className={cx(
+          '-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-base transition-colors',
+          on ? 'border-fg font-medium text-fg' : 'border-transparent text-fg-2 hover:text-fg',
+        )}
+      >
+        <Icon name="flask" className="hidden h-4 w-4 sm:block" />
+        Hook lab
         <StateDot state={s.state} />
         <span className="sr-only">({s.note})</span>
       </Link>

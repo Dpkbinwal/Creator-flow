@@ -17,7 +17,11 @@ export interface VoiceEngines {
   mode: 'real' | 'sim';
   synthesize(i: SynthInput, signal: AbortSignal): Promise<SynthOutput>;
   align(i: AlignInput, signal: AbortSignal): Promise<AlignOutput>;
+  /** docs/38 §3.2: speech recognition without a script (only the real engine; simulation uses the caller's transcript). */
+  recognize?(i: RecognizeInput, signal: AbortSignal): Promise<RecognizeOutput>;
 }
+export interface RecognizeInput { wav: Buffer; language: string }
+export interface RecognizeOutput { words: WordTiming[]; text: string }
 
 /** Caption words of a script, exactly as `align` returns them (count and spelling). */
 export { scriptWords } from './align-words';
@@ -298,7 +302,9 @@ class RealVoice implements VoiceEngines {
 
   async synthesize(i: SynthInput, signal: AbortSignal): Promise<SynthOutput> {
     checkAbort(signal);
-    if (!VOICE_ID.test(i.voice)) throw new Error(`Invalid voice id "${i.voice}"`);
+    // A cloud voice (cloud_f / cloud_m) is spoken by the Kokoro voice of the same gender, so check the mapped id.
+    const voice = kokoroVoice(i.voice, i.language);
+    if (!VOICE_ID.test(voice)) throw new Error(`Invalid voice id "${i.voice}"`);
     const speed = clampSpeed(i.speed);
     const chunks = ttsChunks(i.text);
     if (!chunks.length) {
@@ -306,7 +312,7 @@ class RealVoice implements VoiceEngines {
       return { wav: encodeWav16(silence, SAMPLE_RATE), durationMs: 300, sampleRate: SAMPLE_RATE };
     }
     const res = await this.client.request<{ sampleRate: number; clips: Float32Array[] }>(
-      { op: 'synth', chunks: chunks.map((c) => c.text), voice: kokoroVoice(i.voice, i.language), speed, language: i.language },
+      { op: 'synth', chunks: chunks.map((c) => c.text), voice, speed, language: i.language },
       [],
       signal,
     );
@@ -338,6 +344,46 @@ class RealVoice implements VoiceEngines {
     checkAbort(signal);
     return { words: alignScript(i.text, res.chunks, durationS, energy) };
   }
+
+  async recognize(i: RecognizeInput, signal: AbortSignal): Promise<RecognizeOutput> {
+    checkAbort(signal);
+    const { samples, sampleRate } = decodeWav(i.wav);
+    const audio = sampleRate === 16_000 ? samples : resampleLinear(samples, sampleRate, 16_000);
+    const total = audio.length / 16_000;
+    const words: WordTiming[] = [];
+    for (let at = 0; at < total; at += RECOGNIZE_WINDOW_S) {
+      checkAbort(signal);
+      const lead = at > 0 ? 1 : 0; // one second of context before each window after the first
+      const start = Math.floor((at - lead) * 16_000);
+      const end = Math.min(audio.length, Math.ceil((at + RECOGNIZE_WINDOW_S) * 16_000));
+      const piece = audio.slice(start, end); // own copy: transferred to the worker thread
+      const res = await this.client.request<{ chunks: AsrChunk[] }>(
+        { op: 'asr', audio: piece, language: i.language, whisperLanguage: languageDef(i.language).whisper },
+        [piece.buffer as ArrayBuffer],
+        signal,
+      );
+      words.push(...chunksToWords(res.chunks, at - lead, lead, lead + RECOGNIZE_WINDOW_S));
+    }
+    return { words, text: words.map((w) => w.w).join(' ') };
+  }
+}
+
+/** Recognition windows: a long source is sent to Whisper 5 minutes at a time (with 1 s of overlap dropped on merge). */
+const RECOGNIZE_WINDOW_S = 300;
+
+/** Plain Whisper chunks → caption-style words (seconds, 3 decimals), offset into the source. */
+export function chunksToWords(chunks: AsrChunk[], offsetS: number, fromS: number, toS: number): WordTiming[] {
+  const r = (v: number) => Math.round(v * 1000) / 1000;
+  const out: WordTiming[] = [];
+  for (const c of chunks) {
+    const w = c.text.trim();
+    const s = Number(c.timestamp[0]);
+    if (!w || !Number.isFinite(s)) continue;
+    const e = c.timestamp[1] == null || !Number.isFinite(Number(c.timestamp[1])) ? s + 0.3 : Number(c.timestamp[1]);
+    if (s < fromS || s >= toS) continue;
+    out.push({ w, s: r(offsetS + s), e: r(offsetS + Math.max(s + 0.05, e)) });
+  }
+  return out;
 }
 
 // ---------- factory ----------

@@ -4,7 +4,8 @@
 // the YouTube channel of the Google account THEY pick on Google's own consent screen.
 import { PermanentError, TransientError } from '@cf/shared';
 import type { PrismaService } from '../../../platform/platform.module';
-import type { AccountRef, Handle, PlatformAdapter, PostMetrics, RemoteStatus, Tokens, UploadInput } from './platforms';
+import type { AccountRef, CoverInput, Handle, PlatformAdapter, PostMetrics, RemoteComment, RemoteStatus, Tokens, UploadInput } from './platforms';
+import { ENGAGEMENT_SCOPES } from './platforms';
 import { publishError, retryAfterMs, untilPacificMidnightMs } from './publish-errors';
 
 /** 403 reasons that mean "the day's quota is spent" (project quota or the channel's own upload cap), not a bad request. */
@@ -14,6 +15,9 @@ const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API = 'https://www.googleapis.com/youtube/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/youtube/v3/videos';
+const THUMBNAILS = 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set';
+/** thumbnails.set takes JPEG or PNG up to 2 MB. */
+const THUMB_MAX = 2 * 1024 * 1024;
 /** upload = post videos; readonly = channel name, video status, statistics, our own uploads list (for recovery). */
 export const YOUTUBE_SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly'];
 const ANALYTICS = 'https://youtubeanalytics.googleapis.com/v2/reports';
@@ -38,9 +42,11 @@ export class YouTubeAdapter implements PlatformAdapter {
   constructor(private readonly cfg: YouTubeConfig, private readonly prisma: PrismaService | null, private readonly http: Fetch = fetch) {}
 
   /** Google's consent screen: the person chooses the Google account (and so the channel) to connect. */
-  authorizeUrl(state: string): string {
+  authorizeUrl(state: string, opts?: { engagement?: boolean }): string {
+    // docs/38 §3.8: youtube.force-ssl (read and reply to comments) only when the workspace turned the Inbox on.
+    const scopes = opts?.engagement ? [...YOUTUBE_SCOPES, ...ENGAGEMENT_SCOPES.youtube] : YOUTUBE_SCOPES;
     const q = new URLSearchParams({
-      client_id: this.cfg.clientId, redirect_uri: this.cfg.redirectUri, response_type: 'code', scope: YOUTUBE_SCOPES.join(' '),
+      client_id: this.cfg.clientId, redirect_uri: this.cfg.redirectUri, response_type: 'code', scope: scopes.join(' '),
       access_type: 'offline', prompt: 'consent select_account', include_granted_scopes: 'true', state,
     });
     return `${AUTH_URL}?${q}`;
@@ -204,6 +210,47 @@ export class YouTubeAdapter implements PlatformAdapter {
   }
 
   permalink(externalId: string) { return `https://www.youtube.com/shorts/${externalId}`; }
+
+  /**
+   * docs/38 §3.7: thumbnails.set with the post's cover picture (allowed with the youtube.upload scope; the channel must
+   * be allowed custom thumbnails, i.e. phone-verified). On Shorts the cover shows in search, on the channel page and in
+   * shared links; the Shorts feed itself plays the video.
+   */
+  async setCover(account: AccountRef, externalId: string, cover: CoverInput): Promise<void> {
+    if (!/^image\/(jpeg|png)$/.test(cover.mime)) throw PermanentError('YouTube cover: only JPEG or PNG pictures can be used.');
+    if (cover.bytes.length > THUMB_MAX) throw PermanentError('YouTube cover: the picture is over 2 MB.');
+    await this.call(`${THUMBNAILS}?videoId=${encodeURIComponent(externalId)}&uploadType=media`, {
+      method: 'POST', headers: { ...this.auth(account), 'Content-Type': cover.mime, 'Content-Length': String(cover.bytes.length) }, body: new Uint8Array(cover.bytes),
+    }, 'YouTube cover');
+  }
+
+  // docs/38 §3.8 Engagement inbox: needs youtube.force-ssl on the token (ENGAGEMENT_SCOPES), else insufficientPermissions.
+  /** commentThreads.list for one video: top-level comments, newest first (1 quota unit per page of 100). */
+  async comments(account: AccountRef, postExternalId: string, opts: { limit: number }): Promise<RemoteComment[]> {
+    const q = new URLSearchParams({ part: 'snippet', videoId: postExternalId, maxResults: String(Math.min(100, opts.limit)), order: 'time', textFormat: 'plainText' });
+    const { body } = await this.call<{ items?: { id: string; snippet: { topLevelComment: { id: string; snippet: { authorDisplayName?: string; authorChannelUrl?: string; textDisplay?: string; textOriginal?: string; publishedAt: string } } } }[] }>(
+      `${API}/commentThreads?${q}`, { headers: this.auth(account) }, 'YouTube comments');
+    return (body.items ?? []).map((t) => {
+      const c = t.snippet.topLevelComment;
+      const handle = c.snippet.authorChannelUrl?.match(/\/(@[^/?#]+)/)?.[1] ?? null;
+      return { externalId: c.id, parentExternalId: null, authorName: c.snippet.authorDisplayName || handle || 'YouTube viewer', authorHandle: handle, text: c.snippet.textOriginal ?? c.snippet.textDisplay ?? '', publishedAt: new Date(c.snippet.publishedAt) };
+    });
+  }
+
+  /** comments.insert with parentId: a public reply from the channel (50 quota units). */
+  async replyToComment(account: AccountRef, commentExternalId: string, text: string): Promise<{ externalId: string }> {
+    const { body } = await this.call<{ id?: string }>(`${API}/comments?part=snippet`, {
+      method: 'POST', headers: { ...this.auth(account), 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({ snippet: { parentId: commentExternalId, textOriginal: text.slice(0, 10_000) } }),
+    }, 'YouTube reply');
+    if (!body?.id) throw TransientError('YouTube reply: no id returned');
+    return { externalId: body.id };
+  }
+
+  /** comments.setModerationStatus heldForReview: hidden from the public, still recoverable in YouTube Studio. */
+  async hideComment(account: AccountRef, commentExternalId: string): Promise<void> {
+    await this.call(`${API}/comments/setModerationStatus?id=${encodeURIComponent(commentExternalId)}&moderationStatus=heldForReview`, { method: 'POST', headers: this.auth(account) }, 'YouTube hide comment');
+  }
 
   /**
    * Lifetime counters from the Data API (views, likes, comments), then, when the channel granted yt-analytics.readonly,

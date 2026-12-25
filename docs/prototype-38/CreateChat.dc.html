@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Create chat: prompt to video</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button,input{font-family:inherit}
+button{cursor:pointer}
+.btn{background:#5a46d4;color:#fff;border:0;border-radius:10px;padding:0 18px;min-height:44px;font-size:14px;font-weight:600}
+.btn:hover{background:#4a37c0}
+.ghost{background:#fff;color:#111113;border:1px solid #dddde1;border-radius:10px;padding:0 16px;min-height:44px;font-size:14px;font-weight:500}
+.ghost:hover{background:#f5f5f6}
+.chip{background:#fff;border:1px solid #dddde1;color:#111113;border-radius:999px;padding:0 14px;min-height:40px;font-size:13px}
+.chip:hover{border-color:#5a46d4;color:#3f2fb0}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html">Overview</a>
+<a href="CreateChat.dc.html" class="on">Create chat</a>
+<a href="ClipFinder.dc.html">Clip finder</a>
+<a href="ProductAds.dc.html">Product ads</a>
+<a href="DubStudio.dc.html">Dub studio</a>
+<a href="Autopilot.dc.html">Autopilot</a>
+<a href="TrendRadar.dc.html">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html">Inbox</a>
+<a href="ClientReport.dc.html">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Create</h1>
+<p style="margin:0;font-size:14px;color:#56575f">Ask for a video in plain words. Nothing is spent until you press Make it.</p>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<section aria-label="Conversation" style="flex:999 1 560px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;display:flex;flex-direction:column">
+<div style="padding:24px;display:flex;flex-direction:column;gap:18px">
+
+<div style="align-self:flex-end;max-width:78%;background:#111113;color:#fff;border-radius:16px 16px 4px 16px;padding:12px 16px;font-size:14px;line-height:1.5">A 30-second reel on 3 AI tools every café should use. Claymation look, friendly English voice, for Instagram.</div>
+
+<div style="display:flex;gap:12px;align-items:flex-start">
+<span aria-hidden="true" style="flex:none;width:32px;height:32px;border-radius:10px;background:#ededfb;display:grid;place-items:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5a46d4" stroke-width="2"><path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"></path></svg></span>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:12px">
+<p style="margin:0;font-size:14px;line-height:1.55">Here is the plan. I put it in your Inbox project, since you didn't name a client.</p>
+<div style="border:1px solid #dddde1;border-radius:14px;overflow:hidden">
+<div style="padding:16px 18px;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;background:#f5f5f6">
+<div><div style="font-size:12px;color:#696a72">Length</div><div style="font-size:14px;font-weight:600">30 s · 9:16</div></div>
+<div><div style="font-size:12px;color:#696a72">Look</div><div style="font-size:14px;font-weight:600">Claymation, 2 hero clips</div></div>
+<div><div style="font-size:12px;color:#696a72">Voice</div><div style="font-size:14px;font-weight:600">{{voice}}</div></div>
+<div><div style="font-size:12px;color:#696a72">Cost</div><div style="font-size:14px;font-weight:600">14 credits · ≈ 4 min</div></div>
+</div>
+<ol style="margin:0;padding:14px 18px 14px 38px;font-size:14px;line-height:1.7;color:#111113">
+<li>Hook: "Your café is losing 2 hours a day to this."</li>
+<li>Tool 1: a menu writer that turns today's specials into posts</li>
+<li>Tool 2: a review replier for Google reviews</li>
+<li>Tool 3: a stock and waste predictor</li>
+<li>Call to action: "Save this for Monday."</li>
+</ol>
+<sc-if value="{{isPlan}}" hint-placeholder-val="{{true}}">
+<div style="padding:0 18px 18px;display:flex;flex-wrap:wrap;gap:10px">
+<button class="btn" type="button" onClick="{{make}}">Make it</button>
+<button class="ghost" type="button">Change the plan</button>
+</div>
+</sc-if>
+</div>
+</div>
+</div>
+
+<sc-if value="{{showProgress}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;gap:12px;align-items:flex-start">
+<span aria-hidden="true" style="flex:none;width:32px"></span>
+<div style="flex:1;min-width:0;border:1px solid #ececee;border-radius:14px;padding:16px 18px;display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;justify-content:space-between;font-size:13px"><strong>{{progressLabel}}</strong><span class="mono" style="color:#696a72">{{progressPct}}</span></div>
+<div style="height:6px;border-radius:99px;background:#ededef;overflow:hidden"><div style="height:100%;background:#5a46d4;width:{{progressPct}}"></div></div>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<sc-for list="{{steps}}" as="s" hint-placeholder-count="6">
+<span style="font-size:12px;padding:4px 10px;border-radius:999px;{{s.style}}">{{s.label}}</span>
+</sc-for>
+</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isDone}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;gap:12px;align-items:flex-start">
+<span aria-hidden="true" style="flex:none;width:32px"></span>
+<div style="flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:18px;align-items:flex-start">
+<div style="width:170px;aspect-ratio:9/16;border-radius:14px;background:#2b2140;position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;padding:14px;box-sizing:border-box">
+<div style="position:absolute;left:24px;top:46px;width:84px;height:84px;border-radius:50%;background:#e9a36b"></div>
+<div style="position:absolute;right:18px;top:110px;width:60px;height:96px;border-radius:18px;background:#8fc7b5"></div>
+<span style="position:relative;background:#fff;color:#111113;font-weight:700;font-size:13px;line-height:1.25;padding:6px 8px;border-radius:6px">Your café is losing 2 hours a day</span>
+<span style="position:absolute;top:10px;left:10px;width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,.92);display:grid;place-items:center"><svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#111113"></path></svg></span>
+</div>
+<div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:10px">
+<p style="margin:0;font-size:14px;line-height:1.55"><strong>{{currentVersion}} is ready.</strong> 30.4 s, passed the quality check. Cost so far: {{spent}}.</p>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<button class="btn" type="button">Send for review</button>
+<button class="ghost" type="button">Schedule</button>
+<button class="ghost" type="button">Download MP4</button>
+</div>
+</div>
+</div>
+</div>
+</sc-if>
+
+<sc-for list="{{edits}}" as="e" hint-placeholder-count="0">
+<div style="display:flex;flex-direction:column;gap:12px">
+<div style="align-self:flex-end;max-width:78%;background:#111113;color:#fff;border-radius:16px 16px 4px 16px;padding:12px 16px;font-size:14px">{{e.ask}}</div>
+<div style="display:flex;gap:12px;align-items:flex-start">
+<span aria-hidden="true" style="flex:none;width:32px;height:32px;border-radius:10px;background:#ededfb;display:grid;place-items:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5a46d4" stroke-width="2"><path d="M12 3l2.5 5.5L20 11l-5.5 2.5L12 19l-2.5-5.5L4 11l5.5-2.5z"></path></svg></span>
+<div style="flex:1;min-width:0;border:1px solid #ececee;border-radius:14px;padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+<div style="display:flex;justify-content:space-between;gap:12px;font-size:13px"><strong>{{e.version}}</strong><span class="mono" style="color:#696a72">{{e.cost}}</span></div>
+<p style="margin:0;font-size:14px;line-height:1.55;color:#56575f">{{e.reply}}</p>
+</div>
+</div>
+</div>
+</sc-for>
+</div>
+
+<div style="border-top:1px solid #ececee;padding:16px 24px;display:flex;flex-direction:column;gap:12px">
+<sc-if value="{{isDone}}" hint-placeholder-val="{{false}}">
+<div style="display:flex;flex-wrap:wrap;gap:8px" aria-label="Suggested edits">
+<sc-for list="{{chips}}" as="c" hint-placeholder-count="4">
+<button class="chip" type="button" onClick="{{c.pick}}">{{c.label}}</button>
+</sc-for>
+</div>
+</sc-if>
+<div style="display:flex;gap:10px">
+<label for="ask" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Ask for a change</label>
+<input id="ask" value="{{draft}}" onChange="{{onType}}" placeholder="Ask for a change, or a new video…" style="flex:1;min-width:0;min-height:44px;border:1px solid #dddde1;border-radius:10px;padding:0 14px;font-size:14px;background:#fff;color:#111113">
+<button class="btn" type="button" onClick="{{send}}">Send</button>
+</div>
+</div>
+</section>
+
+<aside style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<div style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:12px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Versions</h2>
+<sc-if value="{{noVersions}}" hint-placeholder-val="{{true}}"><p style="margin:0;font-size:13px;color:#696a72">The first cut appears here after Make it.</p></sc-if>
+<sc-for list="{{versions}}" as="v" hint-placeholder-count="0">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;{{v.style}}">
+<span style="font-size:14px"><strong>{{v.name}}</strong> <span style="color:#696a72">{{v.note}}</span></span>
+<span class="mono" style="font-size:12px;color:#696a72">{{v.tag}}</span>
+</div>
+</sc-for>
+</div>
+<div style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Guard rails</h2>
+<ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.6;color:#56575f">
+<li>A confirm card before anything spends credits, publishes or contacts a client</li>
+<li>The agent acts with your role: an editor's agent can't raise budgets</li>
+<li>Every tool call goes in the audit log</li>
+<li>The regeneration limit stops runaway loops</li>
+</ul>
+</div>
+<div style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:8px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Built on what exists</h2>
+<p style="margin:0;font-size:13px;line-height:1.55;color:#56575f">The same tools as the Claude connector (start_run, regenerate_scene, send_for_review) plus make_plan. Progress comes from the run's live events. Plan: docs/36.</p>
+</div>
+</aside>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1150}}'>
+class Component extends DCLogic {
+  constructor(p) {
+    super(p);
+    this.state = { stage: 'plan', p: 0, edits: [], used: [], draft: '', voice: 'Friendly English (Kokoro)' };
+  }
+  componentWillUnmount() { clearInterval(this.timer); }
+  renderVals() {
+    const S = ['Script', 'Storyboard', 'Voice', 'Scenes 6 of 6', 'Render', 'Quality check'];
+    const st = this.state;
+    const make = () => {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { this.setState({ stage: 'done', p: S.length }); return; }
+      this.setState({ stage: 'making', p: 0 });
+      clearInterval(this.timer);
+      this.timer = setInterval(() => {
+        const n = this.state.p + 1;
+        if (n >= S.length) { clearInterval(this.timer); this.setState({ stage: 'done', p: S.length }); }
+        else this.setState({ p: n });
+      }, 650);
+    };
+    const E = {
+      'Make the intro shorter': { reply: 'Cut the hook from 4.2 s to 2.5 s. Only line 1\u2019s voice and the render ran again.', cost: '1 credit · 40 s', note: 'shorter intro' },
+      'Switch to a Hindi voice': { reply: 'Re-voiced all 5 lines in Hindi, re-timed the captions and re-rendered. The pictures are unchanged.', cost: '2 credits · 1 min', note: 'Hindi voice', voice: 'Hindi (Kokoro)' },
+      'Make scene 3 brighter': { reply: 'Remade scene 3\u2019s picture in a daylight look. The other five scenes are untouched.', cost: '3 credits · 50 s', note: 'brighter scene 3' },
+      'Put our logo on the end card': { reply: 'Added the brand kit logo to the end card and re-rendered the last 3 seconds.', cost: '0 credits · 30 s', note: 'logo on end card' }
+    };
+    const addEdit = (ask, e) => {
+      const version = 'v' + (st.edits.length + 2);
+      this.setState({ edits: st.edits.concat([{ ask, reply: e.reply, cost: e.cost, note: e.note, version }]), used: st.used.concat([ask]), draft: '', voice: e.voice || st.voice });
+    };
+    const chips = Object.keys(E).filter((k) => st.used.indexOf(k) < 0).map((label) => ({ label, pick: () => addEdit(label, E[label]) }));
+    const send = () => {
+      const t = (st.draft || '').trim();
+      if (!t) return;
+      if (st.stage !== 'done') { this.setState({ draft: '' }); return; }
+      addEdit(t, { reply: 'I mapped that to the smallest change it touches and re-rendered only that part.', cost: '≈ 2 credits · 1 min', note: t.length > 22 ? t.slice(0, 22) + '…' : t });
+    };
+    const done = st.stage === 'done';
+    const steps = S.map((label, i) => ({ label, style: i < st.p || done ? 'background:rgba(18,115,58,.08);color:#12733a' : i === st.p ? 'background:#ededfb;color:#3f2fb0;font-weight:600' : 'background:#f5f5f6;color:#696a72' }));
+    const pct = Math.round(((done ? S.length : st.p) / S.length) * 100) + '%';
+    const versions = done ? [{ name: 'v1', note: 'first cut', tag: '14 cr' }].concat(st.edits.map((e) => ({ name: e.version, note: e.note, tag: e.cost.split(' · ')[0].replace(' credits', ' cr').replace(' credit', ' cr') }))) : [];
+    const last = versions.length - 1;
+    const spentN = 14 + st.edits.reduce((a, e) => a + (parseInt(e.cost, 10) || (e.cost.indexOf('≈') === 0 ? 2 : 0)), 0);
+    return {
+      voice: st.voice, isPlan: st.stage === 'plan', showProgress: st.stage !== 'plan', isDone: done,
+      progressLabel: done ? 'Finished in 3 min 48 s' : 'Making: ' + S[st.p], progressPct: pct, steps, make,
+      edits: st.edits, chips, draft: st.draft, onType: (ev) => this.setState({ draft: ev.target.value }), send,
+      versions: versions.map((v, i) => ({ ...v, style: i === last ? 'background:#ededfb' : 'background:#f5f5f6' })),
+      noVersions: versions.length === 0, currentVersion: 'v1', spent: spentN + ' credits'
+    };
+  }
+}
+</script>
+</body>
+</html>

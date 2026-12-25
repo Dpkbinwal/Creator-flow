@@ -10,3 +10,5 @@ export { GateRequired, RegenerateScenes, isProvidersExhausted } from '../interna
 export type { CallRequest, CallResult, CallScope, NodeRequest, NodeResult, SimulateOptions, TextImage, UsageCall } from '../internal/types';
 export type { StockClip } from '../internal/stock';
 export { stockQuery } from '../internal/stock';
+// docs/37 phase B: per-speaker voice turns joined into one track.
+export { joinWavs } from '../internal/engines/wav';

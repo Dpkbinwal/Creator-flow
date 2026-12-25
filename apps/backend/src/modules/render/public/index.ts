@@ -5,4 +5,5 @@ export { contrast } from '../internal/captions';
 export type { Analysis, MotionCheck, Palette, Probe, WordTiming } from '../internal/types';
 export type { ReferenceResult, ReferenceSheet } from '../internal/reference';
 export type { AssembleFiles } from '../internal/assemble';
+export type { CutShortInput, ReframeMode as ShortReframeMode } from '../internal/clip';
 export { motionInputHash, SEGMENT_FRAMES, type SegmentStore, type SegmentStoreFor } from '../internal/motion';

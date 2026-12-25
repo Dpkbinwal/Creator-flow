@@ -131,6 +131,21 @@ export async function exchangeLongLived(graph: Graph, cfg: { appId: string; appS
   return { token: long.access_token, expiresAt: new Date(Date.now() + (long.expires_in ?? 60 * 86_400) * 1000) };
 }
 
+/**
+ * docs/38 §3.8: the permissions the person actually granted (they can untick optional ones on Facebook's dialog).
+ * `base` plus every granted permission from `optional`; on any error, just `base` (the Inbox then shows "waiting for
+ * comment permission" instead of failing the connection).
+ */
+export async function withGrantedPermissions(graph: Graph, token: string, base: string[], optional: string[]): Promise<string[]> {
+  try {
+    const r = await graph.call<{ data?: { permission: string; status: string }[] }>('GET', 'me/permissions', {}, token, 'Facebook permissions');
+    const granted = new Set((r.data ?? []).filter((p) => p.status === 'granted').map((p) => p.permission));
+    return [...base, ...optional.filter((p) => granted.has(p) && !base.includes(p))];
+  } catch {
+    return base;
+  }
+}
+
 /** Lifetime insight values ({ data: [{ name, values: [{ value }] } | { name, total_value: { value } }] }) → a name → number map. */
 export function insightValues(body: { data?: { name: string; values?: { value: unknown }[]; total_value?: { value: unknown } }[] } | null): Record<string, number> {
   const out: Record<string, number> = {};

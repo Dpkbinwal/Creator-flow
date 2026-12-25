@@ -10,8 +10,8 @@
 // - Crash recovery: our hidden tag in the description; findByTag looks through the Page's latest Reels.
 import { PermanentError, TransientError } from '@cf/shared';
 import type { PrismaService } from '../../../platform/platform.module';
-import { exchangeLongLived, facebookAuthorizeUrl, facebookUserToken, Graph, insightValues, type Fetch } from './meta-graph';
-import { richOf, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
+import { exchangeLongLived, facebookAuthorizeUrl, facebookUserToken, Graph, insightValues, withGrantedPermissions, type Fetch } from './meta-graph';
+import { ENGAGEMENT_SCOPES, richOf, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteComment, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
 import { publishError } from './publish-errors';
 
 export const FACEBOOK_SCOPES = ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'publish_video', 'read_insights', 'business_management'];
@@ -36,8 +36,9 @@ export class FacebookAdapter implements PlatformAdapter {
     this.graph = new Graph(`${cfg.graphBase}/${cfg.version}`, http);
   }
 
-  authorizeUrl(state: string): string {
-    return facebookAuthorizeUrl({ appId: this.cfg.appId, redirectUri: this.cfg.redirectUri, version: this.cfg.version }, FACEBOOK_SCOPES, state);
+  authorizeUrl(state: string, opts?: { engagement?: boolean }): string {
+    const scopes = opts?.engagement ? [...FACEBOOK_SCOPES, ...ENGAGEMENT_SCOPES.facebook] : FACEBOOK_SCOPES; // docs/38 §3.8
+    return facebookAuthorizeUrl({ appId: this.cfg.appId, redirectUri: this.cfg.redirectUri, version: this.cfg.version }, scopes, state);
   }
 
   private token(account: AccountRef) {
@@ -51,12 +52,13 @@ export class FacebookAdapter implements PlatformAdapter {
     return (r.data ?? []).filter((p) => p.access_token);
   }
 
-  async exchangeCode(code: string): Promise<{ tokens: Tokens; externalId: string; displayName: string; handle: string }> {
+  async exchangeCode(code: string, hint?: { engagement?: boolean }): Promise<{ tokens: Tokens; externalId: string; displayName: string; handle: string }> {
     const user = await facebookUserToken(this.graph, this.cfg, code, 'Facebook sign-in');
     const page = (await this.pages(user.token))[0];
     if (!page) throw PermanentError('No Facebook Page was shared. Choose a Page you manage on the Facebook screen, then connect again.');
+    const scopes = hint?.engagement ? await withGrantedPermissions(this.graph, user.token, FACEBOOK_SCOPES, ENGAGEMENT_SCOPES.facebook) : FACEBOOK_SCOPES;
     return {
-      tokens: { accessToken: page.access_token!, refreshToken: user.token, expiresAt: user.expiresAt, scopes: FACEBOOK_SCOPES },
+      tokens: { accessToken: page.access_token!, refreshToken: user.token, expiresAt: user.expiresAt, scopes },
       externalId: page.id,
       displayName: page.name,
       handle: page.username ? `@${page.username}` : page.id,
@@ -132,6 +134,28 @@ export class FacebookAdapter implements PlatformAdapter {
   }
 
   permalink(externalId: string) { return `https://www.facebook.com/reel/${externalId}`; }
+
+  // docs/38 §3.8 Engagement inbox: needs pages_read_user_content + pages_manage_engagement (ENGAGEMENT_SCOPES).
+  /** GET /{post-id}/comments, top level, newest first. */
+  async comments(account: AccountRef, postExternalId: string, opts: { limit: number }): Promise<RemoteComment[]> {
+    const r = await this.graph.call<{ data?: { id: string; message?: string; created_time?: string; from?: { id?: string; name?: string } }[] }>(
+      'GET', `${postExternalId}/comments`, { fields: 'id,message,created_time,from{id,name}', filter: 'toplevel', order: 'reverse_chronological', limit: Math.min(100, opts.limit) }, this.token(account), 'Facebook comments');
+    return (r.data ?? [])
+      .filter((c) => c.from?.id !== account.externalId) // the Page's own comments
+      .map((c) => ({ externalId: c.id, parentExternalId: null, authorName: c.from?.name ?? 'Facebook user', authorHandle: null, text: c.message ?? '', publishedAt: c.created_time ? new Date(c.created_time) : new Date() }));
+  }
+
+  /** POST /{comment-id}/comments as the Page. */
+  async replyToComment(account: AccountRef, commentExternalId: string, text: string): Promise<{ externalId: string }> {
+    const r = await this.graph.call<{ id?: string }>('POST', `${commentExternalId}/comments`, { message: text.slice(0, 8000) }, this.token(account), 'Facebook reply');
+    if (!r.id) throw TransientError('Facebook reply: no id returned');
+    return { externalId: r.id };
+  }
+
+  /** POST /{comment-id} is_hidden=true (hidden from everyone but the commenter and their friends). */
+  async hideComment(account: AccountRef, commentExternalId: string): Promise<void> {
+    await this.graph.call('POST', commentExternalId, { is_hidden: true }, this.token(account), 'Facebook hide comment');
+  }
 
   /** DELETE /{video-id} with the Page token (docs/35 G18). */
   async unpublish(account: AccountRef, externalId: string): Promise<void> {

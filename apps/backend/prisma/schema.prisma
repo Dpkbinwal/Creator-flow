@@ -121,6 +121,8 @@ model Workspace {
   publishGraceMin       Int                @default(60) @map("publish_grace_min")
   /// docs/35 G23 (FR-BUD-04): regenerations a person may ask for per step and run. 0 = no limit.
   maxRegenerations      Int                @default(10) @map("max_regenerations")
+  /// AI models → Claude Code: null = off; else the model the signed-in `claude` CLI on this machine uses (sonnet | haiku | opus).
+  claudeCode            String?            @map("claude_code")
   notificationSettings  Json?              @map("notification_settings")
   aiMonthlyCap          Decimal            @default(60) @map("ai_monthly_cap") @db.Decimal(12, 2)
   aiRunCap              Decimal            @default(6) @map("ai_run_cap") @db.Decimal(12, 2)
@@ -135,6 +137,9 @@ model Workspace {
   limitOverrides        Json?              @map("limit_overrides") // super-admin overrides of plan limits
   onboardingDismissedAt DateTime?          @map("onboarding_dismissed_at") @db.Timestamptz(3)
   purgedAt              DateTime?          @map("purged_at") @db.Timestamptz(3) // deleted + 30 days: tenant data erased, tombstone kept
+  /// docs/38 §3.9 (0108): the agency name and logo (an image asset of this workspace) on client reports.
+  agencyName            String?            @map("agency_name")
+  agencyLogoAssetId     String?            @map("agency_logo_asset_id") @db.Uuid
   version               Int                @default(1)
   createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -284,6 +289,7 @@ model Project {
   extraFormats      String[]      @default([]) @map("extra_formats") // FR-REN-04: also render reframed copies in these formats
   aspectRatio       String        @default("9x16") @map("aspect_ratio") // docs/29 V9: the native format (9x16 | 16x9 | 1x1)
   motionTemplateKey String?       @map("motion_template_key") // docs/29 V10: workspace Motion template (latest version)
+  kind              String        @default("shorts") // migration 0094: shorts | story | audio (the home dashboard mode switch)
   version           Int           @default(1)
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -300,6 +306,7 @@ model Project {
 
   @@index([workspaceId])
   @@index([clientId, status])
+  @@index([workspaceId, kind], map: "projects_workspace_kind_idx")
   @@map("projects")
 }
 
@@ -330,12 +337,13 @@ model Video {
   title         String? // null = "<project title>" (Video #1) or "<project title> #n"
   topic         String? // null = the project's topic
   ideaId        String?     @map("idea_id") @db.Uuid
+  opportunityId String?     @map("opportunity_id") @db.Uuid // docs/38 §3.5 (0104): intel opportunity a scheduled video took as its topic
   targetSeconds Int?        @map("target_seconds") // null = the project's
   videoMode     VideoMode?  @map("video_mode") // null = the project's
   language      String? // null = the project's
   voice         String?
   voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
-  music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
+  music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | suspense | none; null = the brand kit decides
   captionStyle  String?     @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
   sceneTrims    Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
   platforms     Platform[] // empty = the project's
@@ -348,6 +356,7 @@ model Video {
   lateDecidedAt DateTime?   @map("late_decided_at") @db.Timestamptz(3)
   budgetCap     Decimal?    @map("budget_cap") @db.Decimal(12, 6)
   costActual    Decimal     @default(0) @map("cost_actual") @db.Decimal(12, 6)
+  storyChapterNo Int?       @map("story_chapter_no") // docs/37: the chapter of the project's story this video is
   createdBy     String?     @map("created_by") @db.Uuid
   version       Int         @default(1)
   createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -360,6 +369,7 @@ model Video {
   @@index([workspaceId, slotAt])
   @@index([clientId, slotAt]) // per-client daily cap
   @@index([status, slotAt]) // planner: late videos
+  @@index([clientId, opportunityId]) // 0104: an opportunity is not reused within 60 days
   @@map("videos")
 }
 
@@ -504,6 +514,8 @@ model PostingSchedule {
   lastPlannedAt  DateTime? @map("last_planned_at") @db.Timestamptz(3)
   failuresInRow  Int       @default(0) @map("failures_in_row") // 3 scheduled videos failing in a row pause the schedule
   digestSentAt   DateTime? @map("digest_sent_at") @db.Timestamptz(3) // client-approval mode: last daily "videos to review" e-mail
+  topicSource    String    @default("backlog") @map("topic_source") // docs/38 §3.5 (0104): backlog | opportunities | both, after the topic queue
+  bestTimeState  Json?     @map("best_time_state") // 0104: best-time tip last applied / dismissed { status, time, from, at, by }
   version        Int       @default(1)
   createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -956,7 +968,7 @@ model Storyboard {
   style               String
   character           Json?
   characterRefAssetId String?  @map("character_ref_asset_id") @db.Uuid // FR-SB-03: one reference image, reused per character scene
-  source              String // generated | edited | scene_regenerated
+  source              String // generated | edited | scene_regenerated | dubbed (docs/38 §3.4)
   providerId          String?  @map("provider_id")
   sourceKey           String?  @unique @map("source_key")
   createdBy           String?  @map("created_by") @db.Uuid
@@ -1032,23 +1044,23 @@ model SceneEntity {
 
 /// Stored files (S3/RustFS). Keys are content-addressed per workspace; idempotency_key makes writes repeatable.
 model MediaAsset {
-  id             String   @id @default(uuid(7)) @db.Uuid
-  workspaceId    String   @map("workspace_id") @db.Uuid
-  projectId      String?  @map("project_id") @db.Uuid
-  videoId        String?  @map("video_id") @db.Uuid // docs/23: null = not tied to one video (workspace upload, voice preview)
-  runId          String?  @map("run_id") @db.Uuid
+  id             String    @id @default(uuid(7)) @db.Uuid
+  workspaceId    String    @map("workspace_id") @db.Uuid
+  projectId      String?   @map("project_id") @db.Uuid
+  videoId        String?   @map("video_id") @db.Uuid // docs/23: null = not tied to one video (workspace upload, voice preview)
+  runId          String?   @map("run_id") @db.Uuid
   kind           String // audio | timings | image | clip | motion_html | upload | preview
-  storageKey     String   @map("storage_key")
+  storageKey     String    @map("storage_key")
   sha256         String
   bytes          Int
   mime           String
-  durationMs     Int?     @map("duration_ms")
-  providerId     String?  @map("provider_id")
+  durationMs     Int?      @map("duration_ms")
+  providerId     String?   @map("provider_id")
   licence        String?
   name           String? // original filename (uploads); renamable (G33)
   archivedAt     DateTime? @map("archived_at") @db.Timestamptz(3) // G33: hidden from the library unless asked for
-  idempotencyKey String   @unique @map("idempotency_key")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  idempotencyKey String    @unique @map("idempotency_key")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([projectId, kind])
   @@index([videoId])
@@ -1354,6 +1366,7 @@ model SimPlatformPost {
   caption           String    @default("")
   assetId           String?   @map("asset_id") @db.Uuid
   synthetic         Boolean   @default(false) // the platform's AI-content label
+  coverAssetId      String?   @map("cover_asset_id") @db.Uuid // docs/38 §3.7 (0106): the cover set on the post (YouTube thumbnails.set)
   status            String    @default("container") // container | uploaded | processing | ready | published | expired
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   publishedAt       DateTime? @map("published_at") @db.Timestamptz(3)
@@ -2277,9 +2290,34 @@ model ClientReportLink {
   revokedAt     DateTime? @map("revoked_at") @db.Timestamptz(3)
   createdBy     String?   @map("created_by") @db.Uuid
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// docs/38 §3.9 (0108): which report sections the client sees, and white label (no CreatorFlow mention).
+  sections      Json      @default("{\"summary\":true,\"top\":true,\"platforms\":true,\"learned\":true,\"next\":true}")
+  whiteLabel    Boolean   @default(false) @map("white_label")
 
   @@index([clientId, createdAt])
   @@map("client_report_links")
+}
+
+/// docs/38 §3.9 (0108): the report's narrative (one line, what worked, next month), cached per client and month.
+/// FKs to workspaces and clients live in SQL (cascade).
+model ClientReportNarrative {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  clientId    String   @map("client_id") @db.Uuid
+  month       String // YYYY-MM (UTC)
+  summary     String
+  worked      Json     @default("[]")
+  next        Json     @default("[]")
+  numbersHash String   @map("numbers_hash")
+  source      String   @default("ai") // ai | rules
+  simulated   Boolean  @default(false)
+  dropped     Int      @default(0)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([clientId, month])
+  @@index([workspaceId])
+  @@map("client_report_narratives")
 }
 
 /// docs/35 G36 (migration 0079): a records-only export of the whole workspace. FK to workspaces lives in SQL (cascade).
@@ -2297,4 +2335,414 @@ model WorkspaceExport {
 
   @@index([workspaceId, requestedAt])
   @@map("workspace_exports")
+}
+
+/// docs/38 §3.1 Create chat (migration 0100): prompt → plan → video + run → edits by chat. FKs live in SQL (cascade).
+model AgentConversation {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  title       String
+  prompt      String
+  status      String    @default("planning") // planning | planned | made | failed
+  pending     String? // plan | reply | execute: background work in flight
+  error       String?
+  clientId    String?   @map("client_id") @db.Uuid
+  projectId   String?   @map("project_id") @db.Uuid
+  videoId     String?   @map("video_id") @db.Uuid
+  runId       String?   @map("run_id") @db.Uuid
+  plan        Json? // AgentPlan
+  inbox       Boolean   @default(false)
+  madeAt      DateTime? @map("made_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([workspaceId, userId, updatedAt], map: "agent_conversations_ws_user_idx")
+  @@index([videoId], map: "agent_conversations_video_idx")
+  @@map("agent_conversations")
+}
+
+model AgentMessage {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  role           String // user | assistant
+  text           String
+  cards          Json     @default("[]") // AgentCard[]
+  versionLabel   String?  @map("version_label")
+  costCredits    Int?     @map("cost_credits")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([conversationId, createdAt], map: "agent_messages_conversation_idx")
+  @@map("agent_messages")
+}
+
+/// The workspace's Inbox client + project for Create chat prompts that name no client (created once).
+model AgentInbox {
+  workspaceId String   @id @map("workspace_id") @db.Uuid
+  clientId    String   @map("client_id") @db.Uuid
+  projectId   String   @map("project_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("agent_inboxes")
+}
+
+/// docs/38 §3.2 (migration 0101): a long video the Clip finder transcribes and ranks. FKs live in SQL.
+model SourceVideo {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  workspaceId  String          @map("workspace_id") @db.Uuid
+  clientId     String?         @map("client_id") @db.Uuid
+  projectId    String?         @map("project_id") @db.Uuid
+  assetId      String?         @map("asset_id") @db.Uuid
+  thumbAssetId String?         @map("thumb_asset_id") @db.Uuid
+  origin       String          @default("upload") // upload | url
+  sourceUrl    String?         @map("source_url")
+  title        String
+  durationMs   Int?            @map("duration_ms")
+  width        Int?
+  height       Int?
+  language     String?
+  transcript   Json?
+  status       String          @default("queued") // queued | fetching | transcribing | ranking | ready | failed
+  error        String?
+  asrProvider  String?         @map("asr_provider")
+  rankProvider String?         @map("rank_provider")
+  simulated    Boolean         @default(false)
+  createdBy    String?         @map("created_by") @db.Uuid
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  candidates   ClipCandidate[]
+
+  @@index([workspaceId, createdAt])
+  @@map("source_videos")
+}
+
+/// docs/38 §3.2 (migration 0101): one ranked moment of a source video; `videoId` once it was made into a short.
+model ClipCandidate {
+  id           String      @id @default(uuid(7)) @db.Uuid
+  workspaceId  String      @map("workspace_id") @db.Uuid
+  sourceId     String      @map("source_id") @db.Uuid
+  rank         Int
+  startMs      Int         @map("start_ms")
+  endMs        Int         @map("end_ms")
+  title        String
+  hook         String
+  reason       String
+  score        Int
+  selected     Boolean     @default(false)
+  thumbAssetId String?     @map("thumb_asset_id") @db.Uuid
+  videoId      String?     @map("video_id") @db.Uuid
+  makeStatus   String      @default("idle") @map("make_status") // idle | queued | making | made | failed
+  makeError    String?     @map("make_error")
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  source       SourceVideo @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  @@index([sourceId, rank])
+  @@index([videoId])
+  @@map("clip_candidates")
+}
+
+/// docs/38 §3.3 (migration 0102): a product page read into an ad brief. FKs to workspaces/clients live in SQL (cascade).
+model ProductBrief {
+  id            String      @id @default(uuid(7)) @db.Uuid
+  workspaceId   String      @map("workspace_id") @db.Uuid
+  clientId      String      @map("client_id") @db.Uuid
+  url           String
+  finalUrl      String?     @map("final_url")
+  title         String?
+  description   String?
+  price         String?
+  currency      String?
+  brand         String?
+  claims        Json        @default("[]")
+  claimsEdited  Boolean     @default(false) @map("claims_edited")
+  imageAssetIds Json        @default("[]") @map("image_asset_ids")
+  imagesFound   Int         @default(0) @map("images_found")
+  source        String?
+  status        String      @default("queued") // queued | reading | ready | failed
+  error         String?
+  providerId    String?     @map("provider_id")
+  createdBy     String?     @map("created_by") @db.Uuid
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  variants      AdVariant[]
+
+  @@index([workspaceId, clientId, createdAt], map: "product_briefs_ws_client_idx")
+  @@map("product_briefs")
+}
+
+/// docs/38 §3.3 (migration 0102): one ad variant of a brief; `madeVideoId` once it was made into a video.
+model AdVariant {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  workspaceId String       @map("workspace_id") @db.Uuid
+  briefId     String       @map("brief_id") @db.Uuid
+  angle       String // problem | story | unboxing | compare | offer
+  hook        String
+  cover       String
+  style       String
+  lengthSec   Int          @map("length_sec")
+  lines       Json
+  kept        Boolean      @default(false)
+  reviewText  String?      @map("review_text")
+  dramatised  Boolean      @default(false)
+  providerId  String?      @map("provider_id")
+  madeAt      DateTime?    @map("made_at") @db.Timestamptz(3)
+  madeVideoId String?      @map("made_video_id") @db.Uuid
+  madeRunId   String?      @map("made_run_id") @db.Uuid
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  brief       ProductBrief @relation(fields: [briefId], references: [id], onDelete: Cascade)
+
+  @@index([briefId, createdAt], map: "ad_variants_brief_idx")
+  @@index([workspaceId], map: "ad_variants_ws_idx")
+  @@map("ad_variants")
+}
+
+/// docs/38 §3.4 (migration 0103): one language of a Dub studio request. FKs to workspaces/projects/videos live in SQL.
+model DubJob {
+  id                   String   @id @default(uuid(7)) @db.Uuid
+  workspaceId          String   @map("workspace_id") @db.Uuid
+  projectId            String   @map("project_id") @db.Uuid
+  sourceVideoId        String   @map("source_video_id") @db.Uuid
+  sourceMediaVersionId String?  @map("source_media_version_id") @db.Uuid
+  language             String
+  targetVideoId        String?  @map("target_video_id") @db.Uuid
+  runId                String?  @map("run_id") @db.Uuid
+  voiceMode            String   @default("native") @map("voice_mode") // native | same
+  voice                String?
+  translateOnScreen    Boolean  @default(true) @map("translate_on_screen")
+  publishAs            String   @default("posts") @map("publish_as") // posts | audio_tracks (intent only)
+  status               String   @default("queued") // queued | translating | starting | producing | failed
+  fitReport            Json?    @map("fit_report")
+  flagged              Int      @default(0)
+  costCredits          Int      @default(0) @map("cost_credits")
+  providerId           String?  @map("provider_id")
+  error                String?
+  createdBy            String?  @map("created_by") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([sourceVideoId, language], map: "dub_jobs_source_idx")
+  @@index([workspaceId, createdAt], map: "dub_jobs_ws_idx")
+  @@index([targetVideoId], map: "dub_jobs_target_idx")
+  @@map("dub_jobs")
+}
+
+/// docs/38 §3.4 (migration 0103): a speaker's recorded consent to clone their voice ("Same voice" dubs need one).
+model VoiceConsent {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  workspaceId  String    @map("workspace_id") @db.Uuid
+  speakerName  String    @map("speaker_name")
+  voiceAssetId String?   @map("voice_asset_id") @db.Uuid
+  recordedBy   String?   @map("recorded_by") @db.Uuid
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([workspaceId], map: "voice_consents_ws_idx")
+  @@map("voice_consents")
+}
+
+// ───────────────────────── docs/38 §3.6: trend and competitor radar (0105) ─────────────────────────
+
+/// A client's competitor: a public account whose recent posts are read for outliers. FKs to workspaces/clients live in SQL.
+model Competitor {
+  id           String           @id @default(uuid(7)) @db.Uuid
+  workspaceId  String           @map("workspace_id") @db.Uuid
+  clientId     String           @map("client_id") @db.Uuid
+  platform     String // youtube | instagram | facebook | threads
+  handle       String
+  url          String?
+  externalId   String?          @map("external_id")
+  name         String
+  status       String           @default("active") // active | manual | error
+  simulated    Boolean          @default(false)
+  lastPolledAt DateTime?        @map("last_polled_at") @db.Timestamptz(3)
+  error        String?
+  failCount    Int              @default(0) @map("fail_count")
+  createdBy    String?          @map("created_by") @db.Uuid
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  posts        CompetitorPost[]
+
+  @@unique([clientId, platform, handle], map: "competitors_client_platform_handle_key")
+  @@index([workspaceId], map: "competitors_ws_idx")
+  @@index([status, lastPolledAt], map: "competitors_poll_idx")
+  @@map("competitors")
+}
+
+/// One public post of a competitor with its counts; outliers carry a cached "why it worked" note.
+model CompetitorPost {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  workspaceId  String     @map("workspace_id") @db.Uuid
+  competitorId String     @map("competitor_id") @db.Uuid
+  externalId   String     @map("external_id")
+  title        String
+  url          String?
+  publishedAt  DateTime   @map("published_at") @db.Timestamptz(3)
+  views        Int        @default(0)
+  likes        Int?
+  comments     Int?
+  medianRatio  Float?     @map("median_ratio")
+  isOutlier    Boolean    @default(false) @map("is_outlier")
+  why          Json?
+  takenIdeaId  String?    @map("taken_idea_id") @db.Uuid
+  simulated    Boolean    @default(false)
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  competitor   Competitor @relation(fields: [competitorId], references: [id], onDelete: Cascade)
+
+  @@unique([competitorId, externalId], map: "competitor_posts_competitor_external_key")
+  @@index([competitorId, publishedAt(sort: Desc)], map: "competitor_posts_recent_idx")
+  @@index([workspaceId], map: "competitor_posts_ws_idx")
+  @@map("competitor_posts")
+}
+
+/// docs/38 §3.7 Hook lab (0106): three openings (spoken hook + cover text) for one video, scored by the learning loop.
+model HookVariant {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  clientId       String   @map("client_id") @db.Uuid
+  videoId        String   @map("video_id") @db.Uuid
+  label          String // A | B | C
+  hookText       String   @map("hook_text")
+  coverText      String   @map("cover_text")
+  hookType       String   @map("hook_type")
+  predictedScore Int      @map("predicted_score") // 0–100
+  why            String
+  factors        Json     @default("[]") // [{ key, label, points }]
+  coverAssetId   String?  @map("cover_asset_id") @db.Uuid
+  scriptVersion  Int?     @map("script_version")
+  providerId     String?  @map("provider_id")
+  simulated      Boolean  @default(false)
+  createdBy      String?  @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([videoId, label], map: "hook_variants_video_label_key")
+  @@index([workspaceId], map: "hook_variants_ws_idx")
+  @@map("hook_variants")
+}
+
+/// docs/38 §3.7 Hook lab (0106): a live test of a video's openings (simulated until platform access) and its winner.
+/// One running test per video (partial unique index hook_tests_one_running_key in the migration).
+model HookTest {
+  id                   String    @id @default(uuid(7)) @db.Uuid
+  workspaceId          String    @map("workspace_id") @db.Uuid
+  clientId             String    @map("client_id") @db.Uuid
+  videoId              String    @map("video_id") @db.Uuid
+  status               String    @default("running") // draft | running | decided
+  startedAt            DateTime? @map("started_at") @db.Timestamptz(3)
+  decidedAt            DateTime? @map("decided_at") @db.Timestamptz(3)
+  winnerLabel          String?   @map("winner_label")
+  decidedBy            String?   @map("decided_by") // manual | auto
+  autoPick             Boolean   @default(true) @map("auto_pick")
+  metrics              Json      @default("[]")
+  simulated            Boolean   @default(true)
+  appliedScriptVersion Int?      @map("applied_script_version")
+  createdBy            String?   @map("created_by") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([videoId, createdAt], map: "hook_tests_video_idx")
+  @@index([clientId, status], map: "hook_tests_client_idx")
+  @@index([status, autoPick], map: "hook_tests_status_idx")
+  @@index([workspaceId], map: "hook_tests_ws_idx")
+  @@map("hook_tests")
+}
+
+/// docs/38 §3.8 Engagement inbox (0107): one comment on one published post, sorted by intent with a reply draft.
+model EngagementComment {
+  id               String    @id @default(uuid(7)) @db.Uuid
+  workspaceId      String    @map("workspace_id") @db.Uuid
+  clientId         String    @map("client_id") @db.Uuid
+  postId           String    @map("post_id") @db.Uuid
+  videoId          String    @map("video_id") @db.Uuid
+  platform         String // youtube | instagram | facebook | threads
+  externalId       String    @map("external_id")
+  parentExternalId String?   @map("parent_external_id")
+  authorName       String    @map("author_name")
+  authorHandle     String?   @map("author_handle")
+  text             String
+  publishedAt      DateTime  @map("published_at") @db.Timestamptz(3)
+  intent           String? // lead | question | praise | needs_care | spam; null until sorted
+  reason           String?
+  sortedBy         String?   @map("sorted_by") // ai | rules
+  status           String    @default("new") // new | replied | hidden | dismissed
+  replyDraft       String    @default("") @map("reply_draft")
+  replyText        String?   @map("reply_text")
+  replyExternalId  String?   @map("reply_external_id")
+  replyClaimedAt   DateTime? @map("reply_claimed_at") @db.Timestamptz(3)
+  repliedAt        DateTime? @map("replied_at") @db.Timestamptz(3)
+  repliedBy        String?   @map("replied_by") @db.Uuid
+  leadSentAt       DateTime? @map("lead_sent_at") @db.Timestamptz(3)
+  leadSentBy       String?   @map("lead_sent_by") @db.Uuid
+  simulated        Boolean   @default(false)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([platform, externalId], map: "comments_platform_external_id_key")
+  @@index([workspaceId, publishedAt(sort: Desc)], map: "comments_ws_published_idx")
+  @@index([workspaceId, clientId, status], map: "comments_ws_client_idx")
+  @@index([postId], map: "comments_post_idx")
+  @@map("comments")
+}
+
+/// docs/38 §3.8 (0107): the workspace's inbox switch (off by default) and the clients left out of it.
+model InboxSetting {
+  workspaceId       String    @id @map("workspace_id") @db.Uuid
+  enabled           Boolean   @default(false)
+  disabledClientIds String[]  @default([]) @map("disabled_client_ids") @db.Uuid
+  lastFetchedAt     DateTime? @map("last_fetched_at") @db.Timestamptz(3)
+  updatedBy         String?   @map("updated_by") @db.Uuid
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("inbox_settings")
+}
+
+/// docs/37 Story Mode (migration 0090): a long 16:9 story. The project holds its chapters as videos
+/// (videos.story_chapter_no); this row holds the story bible and the chapter outline. FKs live in SQL.
+model Story {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  workspaceId   String   @map("workspace_id") @db.Uuid
+  clientId      String   @map("client_id") @db.Uuid
+  projectId     String   @unique @map("project_id") @db.Uuid
+  title         String
+  logline       String
+  idea          String
+  genre         String
+  style         String
+  language      String   @default("en")
+  minutes       Int
+  narratorVoice String   @map("narrator_voice")
+  bible         Json
+  chapters      Json
+  simulated     Boolean  @default(false)
+  providerId    String?  @map("provider_id")
+  promptVersion String?  @map("prompt_version")
+  fullCut       Json?    @map("full_cut") // docs/37 phase C: the joined full story (video, version, chapter marks, QC)
+  version       Int      @default(1)
+  createdBy     String?  @map("created_by") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([workspaceId, updatedAt], map: "stories_workspace_idx")
+  @@map("stories")
+}
+
+/// docs/37 phase D: a story character's reference picture, drawn once per look and reused by every scene they are in.
+model StoryCharacterRef {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  storyId     String   @map("story_id") @db.Uuid
+  characterId String   @map("character_id")
+  lookSha     String   @map("look_sha") // sha256 of the look text it was drawn from
+  assetId     String   @map("asset_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([storyId, characterId, lookSha], map: "story_character_refs_unique")
+  @@index([workspaceId], map: "story_character_refs_workspace_idx")
+  @@map("story_character_refs")
 }

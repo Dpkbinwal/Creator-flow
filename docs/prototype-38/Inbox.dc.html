@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Engagement inbox</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button,textarea{font-family:inherit}
+button{cursor:pointer}
+.btn{background:#5a46d4;color:#fff;border:0;border-radius:10px;padding:0 18px;min-height:44px;font-size:14px;font-weight:600}
+.btn:hover{background:#4a37c0}
+.ghost{background:#fff;color:#111113;border:1px solid #dddde1;border-radius:10px;padding:0 14px;min-height:44px;font-size:14px;font-weight:500}
+.tab{background:transparent;border:1px solid #dddde1;color:#56575f;border-radius:999px;padding:0 14px;min-height:40px;font-size:13px;font-weight:500}
+.item{width:100%;text-align:left;background:#fff;border:0;border-top:1px solid #ececee;padding:14px 16px;display:flex;gap:12px;align-items:flex-start;color:#111113}
+.item:hover{background:#f7f7f8}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html">Overview</a>
+<a href="CreateChat.dc.html">Create chat</a>
+<a href="ClipFinder.dc.html">Clip finder</a>
+<a href="ProductAds.dc.html">Product ads</a>
+<a href="DubStudio.dc.html">Dub studio</a>
+<a href="Autopilot.dc.html">Autopilot</a>
+<a href="TrendRadar.dc.html">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html" class="on">Inbox</a>
+<a href="ClientReport.dc.html">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-direction:column;gap:24px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:16px">
+<div style="display:flex;flex-direction:column;gap:6px">
+<h1 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Inbox</h1>
+<p style="margin:0;font-size:14px;color:#56575f">Every comment on every published video, sorted by what it needs. Replies are drafted in the brand's voice; a person sends them.</p>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px" role="group" aria-label="Filter">
+<sc-for list="{{tabs}}" as="t" hint-placeholder-count="6"><button class="tab" type="button" onClick="{{t.pick}}" aria-pressed="{{t.pressed}}" style="{{t.style}}">{{t.label}}</button></sc-for>
+</div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<section aria-label="Comments" style="flex:1 1 440px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;overflow:hidden;display:flex;flex-direction:column">
+<div style="padding:14px 16px;font-size:13px;color:#56575f">{{countLabel}}</div>
+<sc-for list="{{items}}" as="c" hint-placeholder-count="6">
+<button class="item" type="button" onClick="{{c.open}}" aria-pressed="{{c.pressed}}" style="{{c.style}}">
+<span aria-hidden="true" style="flex:none;width:36px;height:36px;border-radius:50%;background:#ededef;display:grid;place-items:center;font-size:12px;font-weight:700;color:#56575f">{{c.ini}}</span>
+<span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+<span style="display:flex;gap:8px;align-items:center;font-size:12px;color:#696a72"><strong style="color:#111113;font-size:13px">{{c.who}}</strong>{{c.where}} · {{c.ago}}</span>
+<span style="font-size:14px;line-height:1.45">{{c.text}}</span>
+</span>
+<span style="flex:none;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;{{c.tagStyle}}">{{c.tagLabel}}</span>
+</button>
+</sc-for>
+</section>
+
+<section aria-label="Reply" style="flex:999 1 520px;min-width:0;background:#fff;border:1px solid #ececee;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:16px">
+<div style="display:flex;gap:14px;align-items:center;background:#f5f5f6;border-radius:12px;padding:12px">
+<div style="width:32px;height:56px;border-radius:6px;background:#2b2140;flex:none"></div>
+<div style="display:flex;flex-direction:column;gap:2px;min-width:0"><span style="font-size:12px;color:#696a72">On the video</span><strong style="font-size:14px">{{sel.video}}</strong></div>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<span style="font-size:13px;color:#696a72">{{sel.who}} · {{sel.where}}</span>
+<p style="margin:0;font-size:16px;line-height:1.5">{{sel.text}}</p>
+<span style="font-size:13px;color:#56575f"><strong style="color:#111113">Sorted as {{sel.tag}}:</strong> {{sel.reason}}</span>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<label for="reply" style="font-size:13px;font-weight:600">Reply draft</label>
+<textarea id="reply" rows="4" value="{{draft}}" onChange="{{onType}}" style="border:1px solid #dddde1;border-radius:10px;padding:12px 14px;font-size:14px;line-height:1.5;resize:vertical;color:#111113;background:#fff"></textarea>
+<span style="font-size:12px;color:#696a72">Uses the brand kit's tone notes and the facts in the client's FAQ. It never promises prices or dates that aren't in them.</span>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+<button class="btn" type="button" onClick="{{sendReply}}">{{sendLabel}}</button>
+<button class="ghost" type="button" onClick="{{toClient}}">{{leadLabel}}</button>
+<button class="ghost" type="button">Hide comment</button>
+</div>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1150}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { filter: 'All', sel: 0, sent: [], leads: [], drafts: {} }; }
+  renderVals() {
+    const C = [
+      { ini: 'RK', who: 'R. K.', where: 'Instagram', ago: '12 min', tag: 'Lead', text: 'Do you do this setup for restaurants too? We have 3 outlets in Pune.', video: '3 AI tools for cafés', reason: 'Asks about a service and names a business size.', reply: 'Yes, we work with restaurants too. Three outlets is a great fit. Could you DM us your number? Our team will call you this week.' },
+      { ini: 'AM', who: 'A. M.', where: 'YouTube', ago: '40 min', tag: 'Question', text: 'Which app was the second one? It went too fast.', video: '3 AI tools for cafés', reason: 'Asks for a detail from the video.', reply: 'Good question! The second one is a review-reply tool. We pinned the full list in the description.' },
+      { ini: 'SP', who: 'S. P.', where: 'Instagram', ago: '1 h', tag: 'Praise', text: 'Saved this. The Monday special idea is genius', video: 'The Monday special that fills seats', reason: 'Positive, nothing to answer.', reply: 'Thank you! Tell us how your first Monday special goes.' },
+      { ini: 'VD', who: 'V. D.', where: 'Facebook', ago: '2 h', tag: 'Needs care', text: 'Ordered last week and it still hasn\u2019t arrived. Not happy.', video: 'Cold brew: 18 hours in a bottle', reason: 'A complaint about an order. A person should handle it.', reply: 'We\u2019re sorry about the wait. Please DM us your order number and we\u2019ll check on it right away.' },
+      { ini: 'NJ', who: 'N. J.', where: 'Threads', ago: '3 h', tag: 'Question', text: 'Does this work for a home bakery or only cafés?', video: '3 AI tools for cafés', reason: 'Asks whether the advice fits their case.', reply: 'It works for home bakeries too. The menu writer and the review replier help the most when you\u2019re small.' },
+      { ini: 'XX', who: 'x9 promo', where: 'Instagram', ago: '4 h', tag: 'Spam', text: 'Get 10k followers fast, link in bio!!!', video: 'Three photos that sell a pastry', reason: 'Promotes an unrelated service with a link.', reply: '' }
+    ];
+    const st = this.state;
+    const TS = { 'Lead': 'background:#ededfb;color:#3f2fb0', 'Question': 'background:rgba(47,98,201,.08);color:#2f62c9', 'Praise': 'background:rgba(18,115,58,.08);color:#12733a', 'Needs care': 'background:rgba(202,138,4,.12);color:#7a4a05', 'Spam': 'background:#f5f5f6;color:#696a72' };
+    const filters = ['All', 'Lead', 'Question', 'Praise', 'Needs care', 'Spam'];
+    const tabs = filters.map((f) => ({ label: f === 'All' ? 'All' : f === 'Lead' ? 'Leads' : f === 'Question' ? 'Questions' : f, pressed: String(st.filter === f), style: st.filter === f ? 'background:#111113;color:#fff;border-color:#111113' : '', pick: () => this.setState({ filter: f }) }));
+    const items = C.map((c, i) => ({ ...c, i })).filter((c) => st.filter === 'All' || c.tag === st.filter).map((c) => {
+      const sent = st.sent.indexOf(c.i) >= 0;
+      return { ...c, tagLabel: sent ? 'Replied' : c.tag, tagStyle: sent ? 'background:rgba(18,115,58,.08);color:#12733a' : TS[c.tag],
+        pressed: String(st.sel === c.i), style: st.sel === c.i ? 'background:#f6f5fe' : '', open: () => this.setState({ sel: c.i }) };
+    });
+    const s = C[st.sel];
+    const draft = st.drafts[st.sel] !== undefined ? st.drafts[st.sel] : s.reply;
+    const isSent = st.sent.indexOf(st.sel) >= 0, isLead = st.leads.indexOf(st.sel) >= 0;
+    const open = C.length - st.sent.length;
+    return { tabs, items, sel: { ...s, tagLower: s.tag.toLowerCase() }, draft,
+      countLabel: open + ' need a reply · 2 platforms still waiting for comment permission',
+      onType: (e) => { const d = Object.assign({}, st.drafts); d[st.sel] = e.target.value; this.setState({ drafts: d }); },
+      sendReply: () => { if (!isSent) this.setState({ sent: st.sent.concat([st.sel]) }); },
+      sendLabel: isSent ? 'Reply sent' : 'Send reply',
+      toClient: () => { if (!isLead) this.setState({ leads: st.leads.concat([st.sel]) }); },
+      leadLabel: isLead ? 'Sent to client' : 'Send to client as a lead' };
+  }
+}
+</script>
+</body>
+</html>

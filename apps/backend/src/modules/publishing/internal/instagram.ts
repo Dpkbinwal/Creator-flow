@@ -11,8 +11,8 @@
 // - AI label: the Graph API has no "AI info" field for Reels; Meta labels from C2PA/IPTC metadata. Our label is not
 //   sent here yet (docs/22 G4 open item).
 import { PermanentError, TransientError } from '@cf/shared';
-import { exchangeLongLived, facebookAuthorizeUrl, facebookUserToken, Graph, insightValues, type Fetch } from './meta-graph';
-import { richOf, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
+import { exchangeLongLived, facebookAuthorizeUrl, facebookUserToken, Graph, insightValues, withGrantedPermissions, type Fetch } from './meta-graph';
+import { ENGAGEMENT_SCOPES, richOf, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteComment, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
 import { publishError } from './publish-errors';
 
 export const INSTAGRAM_SCOPES = ['instagram_basic', 'instagram_content_publish', 'instagram_manage_insights', 'pages_show_list', 'pages_read_engagement', 'business_management'];
@@ -29,8 +29,9 @@ export class InstagramAdapter implements PlatformAdapter {
     this.graph = new Graph(`${cfg.graphBase}/${cfg.version}`, http);
   }
 
-  authorizeUrl(state: string): string {
-    return facebookAuthorizeUrl({ appId: this.cfg.appId, redirectUri: this.cfg.redirectUri, version: this.cfg.version }, INSTAGRAM_SCOPES, state);
+  authorizeUrl(state: string, opts?: { engagement?: boolean }): string {
+    const scopes = opts?.engagement ? [...INSTAGRAM_SCOPES, ...ENGAGEMENT_SCOPES.instagram] : INSTAGRAM_SCOPES; // docs/38 §3.8
+    return facebookAuthorizeUrl({ appId: this.cfg.appId, redirectUri: this.cfg.redirectUri, version: this.cfg.version }, scopes, state);
   }
 
   private token(account: AccountRef) {
@@ -38,15 +39,16 @@ export class InstagramAdapter implements PlatformAdapter {
     return account.accessToken;
   }
 
-  async exchangeCode(code: string): Promise<{ tokens: Tokens; externalId: string; displayName: string; handle: string }> {
+  async exchangeCode(code: string, hint?: { engagement?: boolean }): Promise<{ tokens: Tokens; externalId: string; displayName: string; handle: string }> {
     const user = await facebookUserToken(this.graph, this.cfg, code, 'Facebook sign-in');
     const pages = await this.graph.call<{ data?: { id: string; name: string; instagram_business_account?: { id: string; username?: string; name?: string } }[] }>(
       'GET', 'me/accounts', { fields: 'id,name,instagram_business_account{id,username,name}', limit: 100 }, user.token, 'Facebook Pages');
     const page = pages.data?.find((p) => p.instagram_business_account?.id);
     if (!page) throw PermanentError('No Instagram professional account is linked to a Facebook Page you chose. Link the Instagram account to the Page in Meta Business Suite, then connect again.');
     const ig = page.instagram_business_account!;
+    const scopes = hint?.engagement ? await withGrantedPermissions(this.graph, user.token, INSTAGRAM_SCOPES, ENGAGEMENT_SCOPES.instagram) : INSTAGRAM_SCOPES;
     return {
-      tokens: { accessToken: user.token, refreshToken: user.token, expiresAt: user.expiresAt, scopes: INSTAGRAM_SCOPES },
+      tokens: { accessToken: user.token, refreshToken: user.token, expiresAt: user.expiresAt, scopes },
       externalId: ig.id,
       displayName: ig.name || ig.username || page.name,
       handle: ig.username ? `@${ig.username}` : ig.id,
@@ -70,6 +72,8 @@ export class InstagramAdapter implements PlatformAdapter {
   async startUpload(account: AccountRef, input: UploadInput): Promise<Handle> {
     const r = await this.graph.call<{ id: string; uri?: string }>('POST', `${account.externalId}/media`, {
       media_type: 'REELS', upload_type: 'resumable', caption: input.caption.slice(0, 2200), share_to_feed: true,
+      // docs/38 §3.7: the post's cover picture (a public URL Meta fetches); without one Instagram uses the first frame.
+      cover_url: input.coverUrl ?? undefined,
     }, this.token(account), 'Instagram container');
     if (!r.id) throw TransientError('Instagram container: no id returned');
     return { uploadUri: r.uri ?? `https://rupload.facebook.com/ig-api-upload/${this.cfg.version}/${r.id}`, containerId: r.id };
@@ -113,6 +117,29 @@ export class InstagramAdapter implements PlatformAdapter {
   }
 
   permalink(externalId: string) { return this.links.get(externalId) ?? 'https://www.instagram.com/'; }
+
+  // docs/38 §3.8 Engagement inbox: needs instagram_manage_comments (ENGAGEMENT_SCOPES) on the token.
+  /** GET /{media-id}/comments: top-level comments (the account's own replies are filtered out by the caller). */
+  async comments(account: AccountRef, postExternalId: string, opts: { limit: number }): Promise<RemoteComment[]> {
+    const r = await this.graph.call<{ data?: { id: string; text?: string; username?: string; timestamp?: string; from?: { id?: string; username?: string } }[] }>(
+      'GET', `${postExternalId}/comments`, { fields: 'id,text,username,timestamp,from{id,username}', limit: Math.min(50, opts.limit) }, this.token(account), 'Instagram comments');
+    return (r.data ?? []).map((c) => {
+      const user = c.from?.username ?? c.username ?? null;
+      return { externalId: c.id, parentExternalId: null, authorName: user ?? 'Instagram user', authorHandle: user ? `@${user}` : null, text: c.text ?? '', publishedAt: c.timestamp ? new Date(c.timestamp) : new Date() };
+    });
+  }
+
+  /** POST /{comment-id}/replies. */
+  async replyToComment(account: AccountRef, commentExternalId: string, text: string): Promise<{ externalId: string }> {
+    const r = await this.graph.call<{ id?: string }>('POST', `${commentExternalId}/replies`, { message: text.slice(0, 2200) }, this.token(account), 'Instagram reply');
+    if (!r.id) throw TransientError('Instagram reply: no id returned');
+    return { externalId: r.id };
+  }
+
+  /** POST /{comment-id} hide=true (the commenter still sees it; nobody else does). */
+  async hideComment(account: AccountRef, commentExternalId: string): Promise<void> {
+    await this.graph.call('POST', commentExternalId, { hide: true }, this.token(account), 'Instagram hide comment');
+  }
 
   async metrics(account: AccountRef, externalId: string): Promise<PostMetrics | null> {
     try {

@@ -469,6 +469,32 @@ export class IntelService implements OnApplicationBootstrap {
     await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'intel.opportunity.status', targetType: 'intel_opportunity', targetId: id, before: { status: o.status }, after: { status }, ip: a.ip });
     return toOpportunityView(row);
   }
+
+  /**
+   * docs/38 §3.5 Autopilot (planner, no person): the client's open opportunities, best score first, leaving out the
+   * given ids and titles (the ones its videos used in the last 60 days). Read-only; `claimForSchedule` takes one.
+   */
+  async openForSchedule(clientId: string, exclude: { ids: string[]; titles: string[] }, limit = 5): Promise<{ id: string; title: string; angle: string; score: number }[]> {
+    const titles = new Set(exclude.titles.map((t) => t.trim().toLowerCase()));
+    const rows = await this.prisma.intelOpportunity.findMany({
+      where: { clientId, status: 'new', ...(exclude.ids.length ? { id: { notIn: exclude.ids } } : {}) },
+      orderBy: [{ score: 'desc' }, { lastSeenAt: 'desc' }], take: limit + titles.size, select: { id: true, title: true, angle: true, score: true },
+    });
+    return rows.filter((o) => !titles.has(o.title.trim().toLowerCase())).slice(0, limit);
+  }
+
+  /** Marks an open opportunity used by a scheduled video (atomic: false when another planner took it first). Audited. */
+  async claimForSchedule(id: string, by: { workspaceId: string; projectId: string }): Promise<boolean> {
+    const r = await this.prisma.intelOpportunity.updateMany({ where: { id, workspaceId: by.workspaceId, status: 'new' }, data: { status: 'used', statusBy: null } });
+    if (!r.count) return false;
+    await this.audit.record({ workspaceId: by.workspaceId, actorKind: 'system', action: 'intel.opportunity.status', targetType: 'intel_opportunity', targetId: id, before: { status: 'new' }, after: { status: 'used', by: 'autopilot', projectId: by.projectId } });
+    return true;
+  }
+
+  /** Gives a claimed opportunity back (its slot was planned by another worker first). */
+  async releaseForSchedule(id: string, workspaceId: string): Promise<void> {
+    await this.prisma.intelOpportunity.updateMany({ where: { id, workspaceId, status: 'used', statusBy: null }, data: { status: 'new' } });
+  }
 }
 
 const round = (x: number) => Math.round(x * 1000) / 1000;

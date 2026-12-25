@@ -203,6 +203,14 @@ export const ListQuery = z.object({
   clientId: z.string().uuid().optional(),
 });
 
+/** Migration 0094: what a project makes. The home dashboard's mode switch (All · Shorts · Story · Audio) filters by it. */
+export const PROJECT_KINDS = ['shorts', 'story', 'audio'] as const;
+export type ProjectKind = (typeof PROJECT_KINDS)[number];
+/** Kinds a person can make today; the rest are planned (Audio mode: docs/38). */
+export const LIVE_PROJECT_KINDS: readonly ProjectKind[] = ['shorts', 'story'];
+export const ProjectListQuery = ListQuery.extend({ kind: z.enum(PROJECT_KINDS).optional() });
+export const DashboardQuery = z.object({ mode: z.enum(PROJECT_KINDS).optional() });
+
 export type LoginInput = z.infer<typeof LoginBody>;
 export type CreateClientInput = z.input<typeof CreateClientBody>;
 export type CreateProjectInput = z.input<typeof CreateProjectBody>;
@@ -212,11 +220,15 @@ export type BrandKitInput = z.input<typeof BrandKitBody>;
 export type ErrorCode =
   | 'VALIDATION_FAILED' | 'UNAUTHENTICATED' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT'
   | 'PRECONDITION_FAILED' | 'INSUFFICIENT_SCOPE' | 'RATE_LIMITED' | 'DEPENDENCY_UNAVAILABLE' | 'INTERNAL'
-  | 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION' | 'PRESET_UNAVAILABLE' | 'REVIEW_LINK_INVALID' | 'APPROVAL_REQUIRED'
+  | 'RUN_ALREADY_ACTIVE' | 'INVALID_TRANSITION' | 'PRESET_UNAVAILABLE' | 'CLAUDE_CODE_UNAVAILABLE' | 'REVIEW_LINK_INVALID' | 'APPROVAL_REQUIRED'
   // multi-tenant SaaS (ADR-010)
   | 'NO_WORKSPACE' | 'WORKSPACE_SUSPENDED' | 'EMAIL_UNVERIFIED' | 'READ_ONLY' | 'PLAN_LIMIT' | 'INVITE_INVALID' | 'MFA_REQUIRED'
   // docs/35 G23: a loop guard (regenerations per step) was reached
-  | 'LIMIT_REACHED';
+  | 'LIMIT_REACHED'
+  // docs/38 §3.2: a link the Clip finder will not download (YouTube and other video sites: upload the file instead)
+  | 'SOURCE_UNSUPPORTED'
+  // docs/38 §3.4 Dub studio: the source has no approved/final version; a cloned voice without the speaker's consent; a language without a voice
+  | 'DUB_SOURCE_NOT_APPROVED' | 'VOICE_CONSENT_REQUIRED' | 'LANGUAGE_UNSUPPORTED';
 export interface ApiErrorBody {
   error: { code: ErrorCode; message: string; details?: unknown; requestId?: string };
 }

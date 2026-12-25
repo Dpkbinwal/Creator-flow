@@ -20,9 +20,10 @@ export const httpLogger = pinoHttp({
     res.setHeader('x-request-id', id);
     return id;
   },
-  // The OAuth callback query carries a one-time code and state: log the path only.
+  // The OAuth callback query carries a one-time code and state, and a client report PDF link may carry the report
+  // token (docs/38 §3.9 `?t=`): log the path only.
   serializers: {
-    req: (req: { url?: string }) => (req.url?.includes('/social-accounts/callback') ? { ...req, url: `${req.url.split('?')[0]}?[redacted]` } : req),
+    req: (req: { url?: string }) => (req.url?.includes('/social-accounts/callback') || req.url?.includes('/client-report/pdf') ? { ...req, url: `${req.url.split('?')[0]}?[redacted]` } : req),
   },
   autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/health/live' || req.url === '/health/ready' || req.url === '/health/version' },
 });

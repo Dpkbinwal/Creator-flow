@@ -11,17 +11,24 @@ export interface AccountRef {
   /** Live adapters only: a fresh access token (AccountsService.accessToken), never stored on the ref. */
   accessToken?: string | null;
 }
-export interface SimConfig { dailyLimit?: number; refreshFails?: boolean; processingMs?: number; deleteFails?: boolean }
+export interface SimConfig { dailyLimit?: number; refreshFails?: boolean; processingMs?: number; deleteFails?: boolean; coverFails?: boolean }
 export interface Tokens { accessToken: string; refreshToken: string | null; expiresAt: Date; scopes: string[] }
 /** `synthetic`: set the platform's AI-content label (YouTube "altered or synthetic content", Meta "AI info"). */
-export interface UploadInput { tag: string; title: string | null; caption: string; assetId: string; bytes: Buffer; visibility: string; synthetic: boolean }
+export interface UploadInput {
+  tag: string; title: string | null; caption: string; assetId: string; bytes: Buffer; visibility: string; synthetic: boolean;
+  /** docs/38 §3.7: a public URL of the post's cover picture, for platforms that take it with the media (Instagram Reels `cover_url`). */
+  coverUrl?: string | null;
+}
+/** docs/38 §3.7: the post's cover picture, for platforms that set it after the upload (YouTube thumbnails.set). */
+export interface CoverInput { assetId: string; bytes: Buffer; mime: string }
 export interface Handle { uploadUri: string | null; containerId: string }
 export type RemoteStatus = 'uploading' | 'processing' | 'ready' | 'published' | 'expired' | 'failed' | 'missing';
 
 export interface PlatformAdapter {
   readonly platform: SocialPlatform;
   readonly simulated: boolean;
-  exchangeCode(code: string, hint: { clientName: string; clientId: string }): Promise<{ tokens: Tokens; externalId: string; displayName: string; handle: string }>;
+  /** `hint.engagement`: the consent screen also asked for ENGAGEMENT_SCOPES (docs/38 §3.8); report the ones granted. */
+  exchangeCode(code: string, hint: { clientName: string; clientId: string; engagement?: boolean }): Promise<{ tokens: Tokens; externalId: string; displayName: string; handle: string }>;
   refresh(account: AccountRef, refreshToken: string | null): Promise<Tokens>;
   /** Posts used / allowed in the current 24 h window (IG `content_publishing_limit`, Pages Reels cap, YouTube quota). */
   limits(account: AccountRef): Promise<{ used: number; max: number | null; resetsAt: Date | null }>;
@@ -31,7 +38,7 @@ export interface PlatformAdapter {
   /** `post.caption` (with the hidden tag) for platforms that take the text at publish time (Facebook Reels). */
   publish(account: AccountRef, handle: Handle, opts: { timeoutAfterAccept?: boolean }, post?: Pick<UploadInput, 'caption'>): Promise<{ externalId: string }>;
   /** The platform's own consent screen (live adapters). Absent = the simulated consent page. */
-  authorizeUrl?(state: string): string;
+  authorizeUrl?(state: string, opts?: { engagement?: boolean }): string;
   /** Our hidden tag in the caption → the live post id. `since` = when the attempt started (bounds the scan, docs/29 B12). */
   findByTag(account: AccountRef, tag: string, since?: Date): Promise<string | null>;
   permalink(externalId: string): string;
@@ -39,8 +46,40 @@ export interface PlatformAdapter {
   metrics(account: AccountRef, externalId: string, dayEnd: Date): Promise<PostMetrics | null>;
   /** Delete a live post (docs/35 G18). Absent = the platform's API cannot delete posts (Instagram). */
   unpublish?(account: AccountRef, externalId: string): Promise<void>;
+  /**
+   * docs/38 §3.7: set the cover of a live post from a picture (YouTube thumbnails.set). Absent = the platform takes the
+   * cover with the upload (Instagram `cover_url`) or its API has no cover call (Facebook Reels, Threads).
+   */
+  setCover?(account: AccountRef, externalId: string, cover: CoverInput): Promise<void>;
+  // docs/38 §3.8 Engagement inbox (live adapters; they need the optional ENGAGEMENT_SCOPES on the token):
+  /** Top-level comments on a live post, newest first (at most `limit`). */
+  comments?(account: AccountRef, postExternalId: string, opts: { limit: number }): Promise<RemoteComment[]>;
+  /** Posts a public reply under a comment; returns the reply's id on the platform. */
+  replyToComment?(account: AccountRef, commentExternalId: string, text: string): Promise<{ externalId: string }>;
+  /** Hides a comment on the platform (reversible there). */
+  hideComment?(account: AccountRef, commentExternalId: string): Promise<void>;
 }
 export interface PostMetrics { views: number; likes: number; comments: number; shares: number; watchTimeS: number; retention: number[] | null; rich?: RichMetrics }
+/** docs/38 §3.8: one comment as a platform returns it. */
+export interface RemoteComment { externalId: string; parentExternalId: string | null; authorName: string; authorHandle: string | null; text: string; publishedAt: Date }
+
+/**
+ * docs/38 §3.8: the OPTIONAL "engagement" permissions (read comments, reply, hide), asked for on the consent screen
+ * only when the workspace has turned the Inbox on, so existing connect flows are unchanged. Each one needs the
+ * platform's app review before it works for accounts outside the developer's own (YouTube: OAuth verification of a
+ * sensitive scope; Meta: App Review of the permission; Threads: App Review).
+ */
+export const ENGAGEMENT_SCOPES: Record<SocialPlatform, string[]> = {
+  youtube: ['https://www.googleapis.com/auth/youtube.force-ssl'],
+  instagram: ['instagram_manage_comments'],
+  facebook: ['pages_read_user_content', 'pages_manage_engagement'],
+  threads: ['threads_read_replies', 'threads_manage_replies'],
+};
+/** Google returns full scope URLs, the simulator and Meta short names: compare the last path segment. */
+const scopeName = (s: string) => s.split('/').pop()!;
+export const isEngagementScope = (platform: SocialPlatform, scope: string) => ENGAGEMENT_SCOPES[platform].some((s) => scopeName(s) === scopeName(scope));
+/** The account's token carries every engagement permission of its platform. */
+export const hasEngagementScope = (platform: SocialPlatform, scopes: string[]) => ENGAGEMENT_SCOPES[platform].every((s) => scopes.some((g) => scopeName(g) === scopeName(s)));
 
 const SCOPES: Record<SocialPlatform, string[]> = {
   youtube: ['youtube.upload', 'youtube.readonly', 'yt-analytics.readonly'],
@@ -61,11 +100,12 @@ export class SimulatedPlatform implements PlatformAdapter {
   readonly simulated = true;
   constructor(readonly platform: SocialPlatform, private readonly prisma: PrismaService, private readonly publicBase: string) {}
 
-  async exchangeCode(code: string, hint: { clientName: string; clientId: string }) {
+  async exchangeCode(code: string, hint: { clientName: string; clientId: string; engagement?: boolean }) {
     if (!code.startsWith('sim-')) throw PermanentError('The platform rejected the authorization code.');
     const slug = hint.clientName.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 18) || 'client';
+    const scopes = hint.engagement ? [...SCOPES[this.platform], ...ENGAGEMENT_SCOPES[this.platform].map((s) => s.split('/').pop()!)] : SCOPES[this.platform];
     return {
-      tokens: { accessToken: `sim-at-${rid(18)}`, refreshToken: `sim-rt-${rid(18)}`, expiresAt: new Date(Date.now() + 3600_000), scopes: SCOPES[this.platform] },
+      tokens: { accessToken: `sim-at-${rid(18)}`, refreshToken: `sim-rt-${rid(18)}`, expiresAt: new Date(Date.now() + 3600_000), scopes },
       externalId: `sim-${ID_PREFIX[this.platform]}-${hint.clientId.replace(/-/g, '')}`,
       displayName: `${hint.clientName} · ${PLATFORM_RULES[this.platform].name}`,
       handle: `@${slug}`,
@@ -130,6 +170,14 @@ export class SimulatedPlatform implements PlatformAdapter {
   }
 
   permalink(externalId: string) { return `${this.publicBase}/sim-platform/${this.platform}/${externalId}`; }
+
+  /** docs/38 §3.7: like thumbnails.set, the simulated platform keeps the cover on its record of the post. */
+  async setCover(account: AccountRef, externalId: string, cover: CoverInput): Promise<void> {
+    if (account.simConfig?.coverFails) throw PermanentError('The platform refused the cover (the channel cannot use custom thumbnails yet).');
+    if (!/^image\/(jpeg|png)$/.test(cover.mime)) throw PermanentError('The platform accepts JPEG or PNG covers only.');
+    const r = await this.prisma.simPlatformPost.updateMany({ where: { platform: this.platform, externalId }, data: { coverAssetId: cover.assetId } });
+    if (!r.count) throw PermanentError('The post was not found on the platform.');
+  }
 
   /**
    * Deterministic, plausible growth (no randomness between pulls, so re-pulling a day gives the same numbers):

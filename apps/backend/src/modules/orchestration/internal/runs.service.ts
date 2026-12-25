@@ -95,7 +95,8 @@ export class RunsService implements OnModuleInit {
 
   // ───────────── start (POST /videos/:videoId/runs; POST /projects/:id/runs = the project's newest video) ─────────────
 
-  async start(a: AuthContext, ref: { videoId: string } | { projectId: string }, input: z.output<typeof StartRunBody>) {
+  /** `stepGuidance` (docs/38 Create chat): a note for a step's first run, e.g. the look the person asked for, read by the storyboard step. */
+  async start(a: AuthContext, ref: { videoId: string } | { projectId: string }, input: z.output<typeof StartRunBody>, opts: { stepGuidance?: Partial<Record<NodeId, string>> } = {}) {
     const { project, video, settings } = await resolveVideo(this.prisma, a.workspaceId, ref);
     const projectId = project.id;
     if (project.status === 'archived') throw conflict('INVALID_TRANSITION', 'This project is archived.');
@@ -123,7 +124,7 @@ export class RunsService implements OnModuleInit {
           },
         });
         await tx.workflowStep.createMany({
-          data: NODES.map((n, i) => ({ runId: r.id, workspaceId: a.workspaceId, node: n.id, position: i, status: enabled.has(n.id) ? 'pending' : 'disabled' })),
+          data: NODES.map((n, i) => ({ runId: r.id, workspaceId: a.workspaceId, node: n.id, position: i, status: enabled.has(n.id) ? 'pending' : 'disabled', guidance: opts.stepGuidance?.[n.id]?.slice(0, 1000) ?? null })),
         });
         await this.audit.record({ workspaceId: a.workspaceId, actorKind: 'user', actorId: a.userId, action: 'run.start', targetType: 'run', targetId: r.id, after: { projectId, videoId: video.id, templateKey: input.templateKey, nodes: [...enabled] }, ip: a.ip }, tx);
         return r;
@@ -581,13 +582,13 @@ export class RunsService implements OnModuleInit {
     });
     const runs = rows.slice(0, limit);
     const nextCursor = rows.length > limit ? runs[runs.length - 1]!.id : null;
-    const titles = new Map((await this.prisma.project.findMany({ where: { id: { in: runs.map((r) => r.projectId) } }, select: { id: true, title: true } })).map((p) => [p.id, p.title]));
+    const projs = new Map((await this.prisma.project.findMany({ where: { id: { in: runs.map((r) => r.projectId) } }, select: { id: true, title: true, kind: true } })).map((p) => [p.id, p]));
     return {
       items: runs.map((r) => {
         const enabled = r.steps.filter((s) => s.status !== 'disabled');
         const current = enabled.find((s) => !['succeeded', 'skipped'].includes(s.status));
         return {
-          id: r.id, projectId: r.projectId, videoId: r.videoId, projectTitle: titles.get(r.projectId), status: r.status, gateReason: r.gateReason,
+          id: r.id, projectId: r.projectId, videoId: r.videoId, projectTitle: projs.get(r.projectId)?.title, projectKind: projs.get(r.projectId)?.kind ?? 'shorts', status: r.status, gateReason: r.gateReason,
           templateKey: r.templateKey, costActual: Number(r.costActual), startedAt: r.startedAt, finishedAt: r.finishedAt,
           progress: { done: enabled.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length, total: enabled.length },
           currentNode: current?.node ?? null,

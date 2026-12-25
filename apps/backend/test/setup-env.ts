@@ -55,6 +55,7 @@ for (const k of [
   'SENTRY_DSN', 'ENCRYPTION_KEYS_OLD', 'BACKUP_ENCRYPTION_KEY', 'ENCRYPTION_KEY_ID',
   'DATABASE_READ_URL', // docs/29 §4.3: a replica would read another database than the test one
   'COMFYUI_URL', // docs/29 §7 V5: a real GPU box; tests use a local fake
+  'CLAUDE_CODE_BIN', // the real `claude` CLI spends the developer's subscription; claude-code.spec points it at a fake
 ]) delete process.env[k];
 
 // Hard stop: no test may reach the internet through fetch. Local fakes (127.0.0.1 / localhost) and injected

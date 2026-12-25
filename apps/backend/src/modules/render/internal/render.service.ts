@@ -14,6 +14,7 @@ import { parseWavHeader } from './audio';
 import { assemble as assembleVideo, assembleFiles as assembleVideoFiles, type AssembleFiles } from './assemble';
 import { BrowserPool, LoadTimeout } from './browser';
 import { captionsAss as buildCaptions, type CaptionsInput } from './captions';
+import { cutShort as cutShortFile, extractAudio as extractAudioFile, type CutShortInput } from './clip';
 import { encodeWithFallback, ffmpeg, isJpeg, isPng, probeFile } from './ffmpeg';
 import { renderMotion as renderMotionFrames, renderMotionShared as renderMotionSharedFrames, validateMotion as validateMotionPage, type SegmentStoreFor } from './motion';
 import { cinematicFilter, frameCount, kenBurnsFilter } from './motion-still';
@@ -196,6 +197,28 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /**
+   * A drawing written as SVG (Claude Code drawings) → PNG at the canvas size. The SVG must already be cleaned by its
+   * writer; the sandbox still blocks every network request and the page has no script of its own.
+   */
+  async svgImage(svg: string, width: number, height: number, signal: AbortSignal): Promise<Buffer> {
+    assertDims(width, height);
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;background:#fff}svg{display:block;width:${width}px;height:${height}px}</style></head><body>${svg}</body></html>`;
+    return this.heavy(signal, 60_000, () => TransientError('Drawing render timed out'), async (scope) => {
+      const sb = await raceAbort(this.pool.load(html, width, height, 20_000, scope.signal), scope.signal).catch((e: Error) => {
+        throw e instanceof LoadTimeout ? TransientError(e.message) : e;
+      });
+      const unhook = scope.onAbort(() => sb.close());
+      try {
+        const png = await raceAbort(sb.page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide' }), scope.signal);
+        return Buffer.from(png);
+      } finally {
+        unhook();
+        await sb.close();
+      }
+    });
+  }
+
   /** Cheap mode: Ken Burns move over a still → MP4 (no audio), exactly durationMs ±1 frame (FR-VID-02). */
   async kenBurns(
     png: Buffer,
@@ -285,10 +308,67 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  /** docs/38 §3.2: the audio of a long video as 16 kHz mono WAV for speech recognition (null: the file has no sound). */
+  async extractAudio(inFile: string, outFile: string, signal: AbortSignal): Promise<{ durationMs: number } | null> {
+    return this.heavy(signal, 30 * 60_000, () => TransientError('Audio extraction timed out'), (scope) => extractAudioFile(path.resolve(inFile), path.resolve(outFile), scope));
+  }
+
+  /** docs/38 §3.2: one moment of a long video → a 9:16 short (cut, reframed by mode, captions burned in, loudness-levelled). */
+  async cutShort(inFile: string, outFile: string, input: CutShortInput, signal: AbortSignal): Promise<{ durationMs: number }> {
+    assertDims(input.width, input.height, input.fps);
+    return this.heavy(signal, 20 * 60_000, () => TransientError('Cutting the short timed out'), (scope) => cutShortFile(path.resolve(inFile), path.resolve(outFile), input, this.opts.workDir, scope));
+  }
+
   /** docs/29 §7 V12: final assembly from files on disk to `outFile` (see assembleFiles). */
   async assembleFiles(input: AssembleFiles, outFile: string, signal: AbortSignal): Promise<{ durationMs: number }> {
     assertDims(input.width, input.height, input.fps);
     return this.heavy(signal, 15 * 60_000, () => TransientError('Final assembly timed out'), (scope) => assembleVideoFiles(input, outFile, this.opts.workDir, scope));
+  }
+
+  /**
+   * docs/37 phase C: videos played one after another as one MP4 (a story's chapters). When every part has the same
+   * size, frame rate and codecs, the pictures are stream-copied (concat demuxer); otherwise the parts are scaled to the
+   * first one's frame and re-encoded. The sound always gets one loudness pass (`lufs`, EBU R128 single pass) and the
+   * chapter marks (`titles[i]` from where part i starts) are written into the file.
+   */
+  async joinFiles(files: string[], outFile: string, opts: { titles: string[]; lufs?: number }, signal: AbortSignal): Promise<{ durationMs: number; startsMs: number[]; mode: 'copy' | 'encode' }> {
+    if (!files.length || files.length !== opts.titles.length) throw PermanentError('Nothing to join');
+    const inputs = files.map((f) => path.resolve(f));
+    const output = path.resolve(outFile);
+    const probes = await Promise.all(inputs.map((f) => probeFile(f, signal)));
+    const first = probes[0]!;
+    assertDims(first.width, first.height, Math.max(1, Math.round(first.fps)));
+    const startsMs: number[] = [];
+    let at = 0;
+    for (const p of probes) { startsMs.push(at); at += p.durationMs; }
+    const same = probes.every((p) => p.width === first.width && p.height === first.height && Math.abs(p.fps - first.fps) < 0.01 && p.videoCodec === first.videoCodec && p.audioCodec === first.audioCodec && p.audioSampleRate === first.audioSampleRate);
+    const lufs = opts.lufs ?? -14;
+    const loud = `loudnorm=I=${lufs}:TP=-1.5:LRA=11`;
+    const dir = path.dirname(output);
+    const meta = path.join(dir, `chapters-${path.basename(output)}.txt`);
+    const esc = (t: string) => t.replace(/([=;#\\\n])/g, '\\$1');
+    await fsp.writeFile(meta, [';FFMETADATA1', ...opts.titles.flatMap((t, i) => ['[CHAPTER]', 'TIMEBASE=1/1000', `START=${startsMs[i]}`, `END=${i + 1 < startsMs.length ? startsMs[i + 1] : at}`, `title=${esc(t)}`])].join('\n') + '\n');
+    await this.heavy(signal, 30 * 60_000, () => TransientError('Joining the chapters timed out'), async (scope) => {
+      if (same) {
+        const list = path.join(dir, `list-${path.basename(output)}.txt`);
+        await fsp.writeFile(list, inputs.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n') + '\n');
+        await ffmpeg(['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', list, '-i', meta, '-map', '0:v', '-map', '0:a?', '-map_metadata', '1', '-map_chapters', '1',
+          '-c:v', 'copy', '-af', loud, '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', '-f', 'mp4', output], { signal: scope.signal });
+        return;
+      }
+      const W = first.width, H = first.height, fps = Math.max(1, Math.round(first.fps));
+      const graph = inputs.map((_, i) => `[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}];[${i}:a]aresample=48000,aformat=channel_layouts=stereo[a${i}]`).join(';')
+        + `;${inputs.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${inputs.length}:v=1:a=1[v][a0];[a0]${loud}[a]`;
+      await encodeWithFallback(
+        (video) => ['-y', '-loglevel', 'error', ...inputs.flatMap((f) => ['-i', f]), '-i', meta, '-filter_complex', graph, '-map', '[v]', '-map', '[a]',
+          '-map_metadata', String(inputs.length), '-map_chapters', String(inputs.length), ...video, '-r', String(fps), '-g', String(fps * 2),
+          '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', '-f', 'mp4', output],
+        20,
+        { signal: scope.signal },
+      );
+    });
+    const out = await probeFile(output, signal);
+    return { durationMs: out.durationMs, startsMs, mode: same ? 'copy' : 'encode' };
   }
 
   /**
@@ -407,11 +487,27 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
 
   /** Final assembly (docs/07 §9). Output duration = voice duration. */
   async assemble(
-    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; fonts?: { name: string; data: Buffer }[]; music?: 'calm' | 'upbeat' | 'cinematic' | 'lofi' | 'ambient' | null; intro?: { clip: Buffer; ms: number } | null; outro?: { clip: Buffer; ms: number } | null; clipTrims?: ({ startS: number; endS: number } | null)[]; width: number; height: number; fps: number },
+    input: { clips: Buffer[]; voiceWav: Buffer; captionsAss?: string | null; fonts?: { name: string; data: Buffer }[]; music?: 'calm' | 'upbeat' | 'cinematic' | 'lofi' | 'suspense' | 'ambient' | null; intro?: { clip: Buffer; ms: number } | null; outro?: { clip: Buffer; ms: number } | null; clipTrims?: ({ startS: number; endS: number } | null)[]; width: number; height: number; fps: number },
     signal: AbortSignal,
   ): Promise<{ mp4: Buffer; durationMs: number }> {
     assertDims(input.width, input.height, input.fps);
     return this.heavy(signal, 15 * 60_000, () => TransientError('Final assembly timed out'), (scope) => assembleVideo(input, this.opts.workDir, scope));
+  }
+
+  // ---------------- documents ----------------
+
+  /**
+   * docs/38 §3.9: a static HTML document → A4 PDF in the same locked-down Chromium (no network: inline CSS and data:
+   * images only). Not on the heavy-job semaphore: a one-page document takes well under a second and a client waiting
+   * for a PDF should not queue behind video renders.
+   */
+  async pdfFromHtml(html: string, opts: { timeoutMs?: number } = {}): Promise<Buffer> {
+    const sb = await this.pool.load(html, 1240, 1754, opts.timeoutMs ?? 20_000);
+    try {
+      return Buffer.from(await sb.page.pdf({ format: 'A4', printBackground: true, preferCSSPageSize: true, margin: { top: '0', right: '0', bottom: '0', left: '0' } }));
+    } finally {
+      await sb.close();
+    }
   }
 
   // ---------------- inspection ----------------

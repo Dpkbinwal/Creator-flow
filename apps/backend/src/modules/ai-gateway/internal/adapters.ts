@@ -1,4 +1,4 @@
-import type { TextImage } from './types';
+import type { AsrOutput, TextImage } from './types';
 // Live provider adapters (docs/07 §7.1, docs/10 §8). Used only when AI_SIMULATE=false and a real key is stored.
 //
 // To take a provider live once its real key is added:
@@ -30,6 +30,8 @@ export interface ImageInput {
 }
 /** Word timings for a known script (alignment, not recognition: captions keep the script words; spike S6). */
 export interface TranscribeInput { wav: Buffer; text: string; language: string; durationMs: number }
+/** docs/38 §3.2: free speech recognition (no script): every word with its time, for the Clip finder. */
+export interface AsrInput { wav: Buffer; durationMs: number; language?: string }
 /** Image-to-video for one scene (Premium). The production step conforms the result to the scene's size and length. */
 export interface VideoInput { png: Buffer; prompt: string; durationMs: number; width: number; height: number; fps: number; seed: string }
 
@@ -44,6 +46,8 @@ export interface LiveAdapter {
   speech?(input: SynthInput, key: string, signal: AbortSignal): Promise<{ data: SynthOutput; units: Units }>;
   /** Speech to word timings, mapped onto the script words. */
   transcribe?(input: TranscribeInput, key: string, signal: AbortSignal): Promise<{ data: AlignOutput; units: Units }>;
+  /** Speech recognition without a script (Clip finder transcripts). */
+  asr?(input: AsrInput, key: string, signal: AbortSignal): Promise<{ data: AsrOutput; units: Units }>;
   /** Scene video (Premium): MP4 bytes at the provider's own size, fps and length. */
   video?(input: VideoInput, key: string, signal: AbortSignal): Promise<{ data: Buffer; units: Units }>;
   /** Stock footage search + download (FR-VID-02). null = no good match. */

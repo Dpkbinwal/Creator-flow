@@ -1,10 +1,10 @@
 import { Inject, Injectable, type OnApplicationBootstrap } from '@nestjs/common';
 import { Prisma, type ClientPlaybook, type Post } from '@prisma/client';
 import {
-  ANALYTICS_TRACK_DAYS, classifyHook, estimateSpeechMs, HOOK_TYPE_LABELS, METRIC_DEF_VERSION, OUTCOME_WINDOWS, PLAYBOOK_FEATURES, PLAYBOOK_MIN_PER_VALUE, PLAYBOOK_MIN_POSTS,
+  ANALYTICS_TRACK_DAYS, classifyHook, estimateSpeechMs, HOOK_TYPE_LABELS, HOOK_TYPES, METRIC_DEF_VERSION, OUTCOME_WINDOWS, PLAYBOOK_FEATURES, PLAYBOOK_MIN_PER_VALUE, PLAYBOOK_MIN_POSTS,
   type ContentGoal, type HookType, type OutcomeWindow, type PlaybookFeature, type PlaybookInsight, type PlaybookPatch, type PlaybookSuggestion, type PlaybookSummary, type PlaybookView, type SocialPlatform,
 } from '@cf/shared';
-import { config, runsWorker } from '../../../platform/config';
+import { config, publishSimulation, runsWorker } from '../../../platform/config';
 import { Errors } from '../../../platform/errors';
 import { logger } from '../../../platform/logger';
 import { PrismaService } from '../../../platform/platform.module';
@@ -15,6 +15,7 @@ import type { AuthContext } from '../../auth/public';
 import {
   BASELINE_POSTS, compositeScore, hashtagBucket, hookArms, hourBucket, lengthBucket, localTime, MIN_BASELINE, ratesOf, seeded, shrunkMean, thompsonPick, WEEKDAYS, type Arm, type Rates,
 } from './stats';
+import { HOOK_PRIORS, testObservations, type Basis } from './hook-score';
 
 const DAY = 86_400_000;
 const dayStr = (d: Date) => d.toISOString().slice(0, 10);
@@ -229,7 +230,8 @@ export class LearningService implements OnApplicationBootstrap {
     const goal = client.contentGoal as ContentGoal;
     const ready = rows.length >= PLAYBOOK_MIN_POSTS;
     const insights = ready ? this.insights(rows) : [];
-    const arms = hookArms(rows.map((r) => ({ hookType: r.hook_type, score: r.score })));
+    // docs/38 §3.7: decided Hook lab tests teach the hook arms too (not the per-feature insights or the sample size).
+    const arms = hookArms([...rows.map((r) => ({ hookType: r.hook_type, score: r.score })), ...(await this.hookTestRows(clientId))]);
     const status = ready ? 'ready' : 'not_enough_data';
     if (current && current.status === status && current.goal === goal && current.sampleSize === rows.length && current.pending === pending
       && stable(current.insights) === stable(insights) && stable(current.arms) === stable(arms)) return null;
@@ -374,7 +376,104 @@ export class LearningService implements OnApplicationBootstrap {
     if (!lines.length && !s) return null;
     return { lines, hookType: s?.hookType ?? null, experiment: s?.experiment ?? false };
   }
+
+  /**
+   * docs/38 §3.5 Autopilot best-time tip: the client's scored posts published since `since`, grouped by the local hour
+   * of publishing in `timeZone` (one outcome per post: 7 d, else 30 d, else 72 h; only posts with a baseline). Per hour:
+   * posts, the shrunken mean score (small hours pulled toward 0), the average views and the average minute.
+   */
+  async postingHours(clientId: string, timeZone: string, since: Date): Promise<{ sample: number; hours: { hour: number; n: number; mean: number; views: number; minute: number }[] }> {
+    const rows = await this.prisma.$queryRaw<{ score: number; views: number; published_at: Date }[]>`
+      SELECT DISTINCT ON (o.post_id) o.score, o.views, p.published_at
+      FROM post_outcomes o JOIN posts p ON p.id = o.post_id
+      WHERE o.client_id = ${clientId}::uuid AND o.baseline_n >= ${MIN_BASELINE} AND p.published_at IS NOT NULL AND p.published_at >= ${since}
+      ORDER BY o.post_id, CASE o."window" WHEN '7d' THEN 0 WHEN '30d' THEN 1 ELSE 2 END`;
+    const groups = new Map<number, { scores: number[]; views: number[]; minutes: number[] }>();
+    for (const r of rows) {
+      const at = new Date(r.published_at);
+      const { hour } = localTime(at, timeZone);
+      const minute = Number(new Intl.DateTimeFormat('en-US', { timeZone: localTime(at, timeZone).zone, minute: 'numeric' }).format(at)) % 60;
+      const g = groups.get(hour) ?? { scores: [], views: [], minutes: [] };
+      g.scores.push(r.score); g.views.push(r.views); g.minutes.push(minute);
+      groups.set(hour, g);
+    }
+    const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
+    const hours = [...groups.entries()].map(([hour, g]) => ({ hour, n: g.scores.length, mean: Math.round(shrunkMean(g.scores) * 1000) / 1000, views: avg(g.views), minute: avg(g.minutes) }))
+      .sort((a, b) => a.hour - b.hour);
+    return { sample: rows.length, hours };
+  }
+
+  // ───────────────────────── Hook lab (docs/38 §3.7) ─────────────────────────
+
+  /**
+   * Observations from the client's decided Hook lab tests, one per variant (testObservations). Simulated tests count
+   * only where publishing itself is simulated (dev, tests), so generated numbers never steer a real client's playbook.
+   */
+  private async hookTestRows(clientId: string): Promise<{ hookType: string; score: number }[]> {
+    const tests = await this.prisma.hookTest.findMany({ where: { clientId, status: 'decided', ...(publishSimulation ? {} : { simulated: false }) }, select: { metrics: true } });
+    return tests.flatMap((t) => testObservations((t.metrics as unknown as { hookType: string; views: number; hold3s: number }[] | null) ?? []));
+  }
+
+  /** Hook-type arms over the whole workspace (one outcome per post, like rebuild), for clients without their own results. */
+  private async workspaceArms(workspaceId: string): Promise<Arm[]> {
+    const rows = await this.prisma.$queryRaw<{ score: number; hook_type: string | null }[]>`
+      SELECT DISTINCT ON (o.post_id) o.score, vf.hook_type
+      FROM post_outcomes o JOIN posts p ON p.id = o.post_id
+      LEFT JOIN video_features vf ON vf.media_version_id = p.media_version_id
+      WHERE o.workspace_id = ${workspaceId}::uuid AND o.baseline_n >= ${MIN_BASELINE}
+      ORDER BY o.post_id, CASE o."window" WHEN '7d' THEN 0 WHEN '30d' THEN 1 ELSE 2 END`;
+    return hookArms(rows.map((r) => ({ hookType: r.hook_type, score: r.score })));
+  }
+
+  /**
+   * docs/38 §3.7: the base of a Hook lab score per hook type: the client's own arm (shrunken mean of its scored posts and
+   * decided tests) when it has any, else the workspace's, else a small starting prior.
+   */
+  async hookBasis(workspaceId: string, clientId: string): Promise<Record<HookType, Basis>> {
+    const pb = await this.current(clientId);
+    const mine = (pb?.arms as unknown as Arm[] | undefined) ?? [];
+    let ws: Arm[] | null = null;
+    const out = {} as Record<HookType, Basis>;
+    for (const h of HOOK_TYPES) {
+      const c = mine.find((a) => a.hookType === h);
+      if (c && c.n > 0) { out[h] = { source: 'client', n: c.n, mean: c.mean }; continue; }
+      ws ??= await this.workspaceArms(workspaceId);
+      const w = ws.find((a) => a.hookType === h);
+      out[h] = w && w.n > 0 ? { source: 'workspace', n: w.n, mean: w.mean } : { source: 'prior', n: 0, mean: HOOK_PRIORS[h] };
+    }
+    return out;
+  }
+
+  /**
+   * docs/38 §3.7: a Hook lab winner. The video's newest master render gets its features with the winning opening
+   * (hook_type_source = hook_lab), written or corrected; then the client's playbook is rebuilt so the decided test
+   * reaches the hook arms (no PostOutcome is invented: real posts keep their real outcomes).
+   */
+  async recordHookWinner(w: HookWinner): Promise<{ featureFor: string | null; playbookVersion: number | null }> {
+    const mv = await this.prisma.mediaVersion.findFirst({ where: { videoId: w.videoId, workspaceId: w.workspaceId, master: true }, orderBy: { version: 'desc' } });
+    let featureFor: string | null = null;
+    if (mv) {
+      const data = { hookText: w.hookText, hookType: w.hookType, hookTypeSource: 'hook_lab', hookMs: estimateSpeechMs(w.hookText, w.language) };
+      const r = await this.prisma.videoFeature.updateMany({ where: { mediaVersionId: mv.id }, data });
+      if (!r.count) {
+        const video = await this.prisma.video.findUniqueOrThrow({ where: { id: w.videoId }, include: { project: true } });
+        const s = settingsOf(video.project, video);
+        await this.prisma.videoFeature.createMany({
+          data: [{ mediaVersionId: mv.id, workspaceId: w.workspaceId, clientId: w.clientId, videoId: w.videoId, ...data, durationMs: mv.durationMs, videoMode: s.videoMode, voice: s.voice, language: s.language, format: mv.format }],
+          skipDuplicates: true,
+        });
+      }
+      featureFor = mv.id;
+    }
+    // Not forced: a pinned playbook stays as the team left it (the arms catch up when it is unpinned).
+    const pb = await this.rebuild(w.clientId).catch((e) => { logger.warn({ clientId: w.clientId, err: (e as Error).message }, 'playbook rebuild after a hook test failed'); return null; });
+    return { featureFor, playbookVersion: pb?.version ?? (await this.current(w.clientId))?.version ?? null };
+  }
 }
+
+// ───────────────────────── Hook lab (docs/38 §3.7) ─────────────────────────
+
+export interface HookWinner { workspaceId: string; clientId: string; videoId: string; hookText: string; hookType: HookType; language: string }
 
 /** JSON with sorted keys: jsonb does not keep key order, so plain JSON.stringify would see every row as changed. */
 function stable(v: unknown): string {

@@ -8,6 +8,8 @@ import { api, ApiError, type Client, type Me, type Project, atLeast } from '../l
 import { useCreateWorkspace, useSwitchWorkspace } from '../lib/workspaces';
 import { Dialog } from './dialog';
 import { Icon, type IconName } from './icons';
+import type { ProjectKind } from '@cf/shared';
+import { HOME_MODES, KindMark, MODE, TONE, useHomeMode, type HomeMode } from './home-mode';
 import { Badge, Button, ErrorBanner, Field, Input, MODE_LABEL, Select } from './ui';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
@@ -154,7 +156,7 @@ export function WorkspaceMenu({ me, clientCount, projectCount }: { me: Me; clien
 }
 
 // ───────── project switcher (the "Project:" line in the Create section) ─────────
-export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Project[]; currentId: string | null; onPick: (id: string) => void }) {
+export function ProjectSwitcher({ projects, currentId, onPick, empty }: { projects: Project[]; currentId: string | null; onPick: (id: string) => void; empty?: { text: string; href: string } }) {
   const { open, setOpen, root, trigger } = usePopover();
   const [q, setQ] = useState('');
   const current = projects.find((p) => p.id === currentId);
@@ -165,7 +167,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
   useEffect(() => { if (!open) setQ(''); }, [open]);
 
   if (!projects.length) {
-    return <Link href="/projects" className="mx-0.5 mb-1 block rounded-ctl border border-dashed border-line-2 px-2.5 py-2 text-xs text-fg-3 hover:text-fg">Create a project to use the studios</Link>;
+    return <Link href={empty?.href ?? '/projects'} className="mx-0.5 mb-1 block rounded-ctl border border-dashed border-line-2 px-2.5 py-2 text-xs text-fg-3 hover:text-fg">{empty?.text ?? 'Create a project to use the studios'}</Link>;
   }
   return (
     <div ref={root} className="relative mx-0.5 mb-1">
@@ -178,7 +180,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
         title="Switch the project the studios open"
         className={cx('flex w-full items-center gap-2 rounded-ctl border px-2.5 py-1.5 text-left transition-colors', open ? 'border-line-2 bg-surface-2' : 'border-line hover:border-line-2 hover:bg-surface-2')}
       >
-        <Icon name="folder" className="h-3.5 w-3.5 shrink-0 text-fg-3" />
+        {current ? <KindMark kind={current.kind ?? 'shorts'} /> : <Icon name="folder" className="h-3.5 w-3.5 shrink-0 text-fg-3" />}
         <span className="min-w-0 flex-1 leading-tight">
           <span className="block truncate text-sm text-fg">{current?.title ?? 'Choose a project'}</span>
           {current?.client?.name && <span className="block truncate text-[11px] text-fg-3">{current.client.name}</span>}
@@ -198,7 +200,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
                 <button type="button" onClick={() => { onPick(p.id); setOpen(false); }} className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface-2">
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] bg-surface-3 text-[10.5px] font-semibold text-fg-2">{initials(p.client?.name ?? p.title)}</span>
                   <span className="min-w-0 flex-1 leading-tight">
-                    <span className="block truncate text-sm">{p.title}</span>
+                    <span className="flex items-center gap-1.5"><KindMark kind={p.kind ?? 'shorts'} /><span className="truncate text-sm">{p.title}</span></span>
                     <span className="block truncate text-xs text-fg-3">{p.client?.name}</span>
                   </span>
                   {p.id === currentId && <Icon name="check" className="h-4 w-4 text-accent" />}
@@ -208,7 +210,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
           </ul>
           <div className="flex border-t border-line text-sm">
             <Link href="/projects" onClick={() => setOpen(false)} className="flex-1 px-3 py-2 text-fg-2 hover:bg-surface-2 hover:text-fg">All projects</Link>
-            <button type="button" onClick={() => { setOpen(false); openNewAutomation(); }} className="flex items-center gap-1.5 border-l border-line px-3 py-2 text-fg-2 hover:bg-surface-2 hover:text-fg"><Icon name="plus" className="h-3.5 w-3.5" />New</button>
+            <button type="button" onClick={() => { setOpen(false); openNewAutomation('project'); }} className="flex items-center gap-1.5 border-l border-line px-3 py-2 text-fg-2 hover:bg-surface-2 hover:text-fg"><Icon name="plus" className="h-3.5 w-3.5" />New</button>
           </div>
         </div>
       )}
@@ -218,11 +220,91 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
 
 // ───────── "New automation" dialog ─────────
 // A module-level store so any button (header, Automation Studio, empty states) can open it.
+// It opens on "What do you want to make?" (start); buttons that are only about runs or projects skip to the project step.
+type NaStep = 'start' | 'project';
 let naOpen = false;
+let naFirst: NaStep = 'start';
 const naSubs = new Set<() => void>();
-const setNa = (v: boolean) => { naOpen = v; naSubs.forEach((f) => f()); };
-export const openNewAutomation = () => setNa(true);
+const setNa = (v: boolean, first: NaStep = 'start') => { naOpen = v; naFirst = first; naSubs.forEach((f) => f()); };
+export const openNewAutomation = (first: NaStep | unknown = 'start') => setNa(true, first === 'project' ? 'project' : 'start');
 const useNaOpen = () => useSyncExternalStore((f) => { naSubs.add(f); return () => naSubs.delete(f); }, () => naOpen, () => false);
+
+/**
+ * Every way to start a video, tagged with the kinds it makes, so the picker follows the app-wide mode (All · Shorts ·
+ * Story · Audio): Shorts shows the 9:16 tools, Story the chapter stories, and both show Dub (any finished video).
+ */
+interface StartWay { id: string; title: string; blurb: string; icon: IconName; kinds: ProjectKind[]; href?: string; flow?: true }
+const START_WAYS: StartWay[] = [
+  { id: 'flow', title: 'Full automation', blurb: 'One brief in: niche, script, voice, video, client approval and posting.', icon: 'flow', kinds: ['shorts'], flow: true },
+  { id: 'chat', title: 'Describe it', blurb: 'Say what you want in plain words. See the plan and cost before anything is made.', icon: 'spark', kinds: ['shorts'], href: '/create' },
+  { id: 'clips', title: 'From a long video', blurb: 'Find the best moments in a podcast, webinar or stream and cut them into shorts.', icon: 'film', kinds: ['shorts'], href: '/clips' },
+  { id: 'ads', title: 'From a product', blurb: 'A product link or photos in, ad variants with different angles out.', icon: 'layers', kinds: ['shorts'], href: '/ads' },
+  { id: 'radar', title: 'From a trend', blurb: 'Pick a rising topic or a competitor’s hit and make your own take.', icon: 'wave', kinds: ['shorts'], href: '/radar' },
+  { id: 'story', title: 'New story', blurb: 'A 3–12 minute 16:9 story in chapters, each line in its speaker’s voice.', icon: 'board', kinds: ['story'], href: '/stories/new' },
+  { id: 'dub', title: 'Dub a finished video', blurb: 'The same video in another language, with a timing check on every line.', icon: 'volume', kinds: ['shorts', 'story'], href: '/dub' },
+];
+
+function StartCard({ w, showKinds, onPick }: { w: StartWay; showKinds: boolean; onPick: (w: StartWay) => void }) {
+  return (
+    <button type="button" onClick={() => onPick(w)} data-testid={`start-${w.id}`}
+      className="group flex items-start gap-3 rounded-ctl border border-line px-3 py-3 text-left transition-colors hover:border-line-2 hover:bg-surface-2 focus-visible:border-accent">
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[9px] bg-surface-3 text-fg-2 group-hover:text-fg"><Icon name={w.icon} className="h-4 w-4" /></span>
+      <span className="min-w-0 flex-1 leading-tight">
+        <span className="flex items-center gap-1.5 font-medium">{w.title}{showKinds && w.kinds.map((k) => <KindMark key={k} kind={k} className="scale-90" />)}</span>
+        <span className="mt-1 block text-xs leading-[17px] text-fg-3">{w.blurb}</span>
+      </span>
+      <Icon name="chevron" className="mt-2.5 h-3.5 w-3.5 shrink-0 text-fg-3 opacity-0 transition-opacity group-hover:opacity-100" />
+    </button>
+  );
+}
+
+/** Step 0: what to make, following (and setting) the same mode switch as the dashboard. */
+function StartPicker({ onPick }: { onPick: (w: StartWay) => void }) {
+  const [mode, setMode] = useHomeMode();
+  const of = (pred: (w: StartWay) => boolean) => START_WAYS.filter(pred);
+  const groups: { title: string; kind?: ProjectKind; ways: StartWay[] }[] = mode === 'all'
+    ? [
+        { title: 'Shorts · 9:16', kind: 'shorts', ways: of((w) => w.kinds.length === 1 && w.kinds[0] === 'shorts') },
+        { title: 'Story · 16:9', kind: 'story', ways: of((w) => w.kinds.length === 1 && w.kinds[0] === 'story') },
+        { title: 'Any finished video', ways: of((w) => w.kinds.length > 1) },
+      ]
+    : [{ title: '', ways: of((w) => w.kinds.includes(mode)) }];
+  return (
+    <div>
+      <div role="radiogroup" aria-label="What kind of video" className="mb-4 flex flex-wrap gap-1 rounded-full border border-line bg-surface-2 p-1">
+        {HOME_MODES.map((m: HomeMode) => (
+          <button key={m} type="button" role="radio" aria-checked={mode === m} onClick={() => setMode(m)} data-testid={`start-mode-${m}`}
+            className={cx('relative inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-full px-3 text-sm transition-colors', mode === m ? 'bg-surface font-medium text-fg shadow-sm ring-1 ring-line-2' : 'text-fg-2 hover:text-fg')}>
+            {m === 'all' ? <Icon name="layers" className="h-3.5 w-3.5" /> : <KindMark kind={m} title={false} className="scale-90" />}
+            {MODE[m].label}
+            {MODE[m].soon && <span className="rounded-full border border-line-2 px-1 text-[9.5px] uppercase leading-[14px] tracking-wide text-fg-3">Soon</span>}
+          </button>
+        ))}
+      </div>
+      {MODE[mode].soon ? (
+        <div className={cx('rounded-ctl border border-dashed px-4 py-6 text-center', TONE[MODE[mode].tone].border)}>
+          <p className="font-medium">{MODE[mode].title} are coming next</p>
+          <p className="mx-auto mt-1 max-w-[420px] text-sm text-fg-2">{MODE[mode].blurb}</p>
+        </div>
+      ) : (
+        // All: Shorts gets the full width; Story and "any finished video" (one card each) share the last row.
+        <div className="max-h-[min(62vh,560px)] overflow-y-auto pr-0.5">
+          <div className="grid gap-x-2 gap-y-4 sm:grid-cols-2">
+            {groups.filter((g) => g.ways.length).map((g) => {
+              const half = mode === 'all' && g.ways.length === 1;
+              return (
+                <section key={g.title || 'ways'} aria-label={g.title || MODE[mode].title} className={half ? undefined : 'sm:col-span-2'}>
+                  {g.title && <h3 className="mb-2 flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-3">{g.kind && <KindMark kind={g.kind} title={false} className="scale-90" />}{g.title}</h3>}
+                  <div className={cx('grid gap-2', !half && 'sm:grid-cols-2')}>{g.ways.map((w) => <StartCard key={w.id} w={w} showKinds={mode === 'all' && !g.kind} onPick={onPick} />)}</div>
+                </section>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Step 1 of starting a run: pick which project (= which client's video) the run is for, or create one.
@@ -232,6 +314,8 @@ export function NewAutomationDialog({ projects, clients, defaultProjectId }: { p
   const open = useNaOpen();
   const router = useRouter();
   const qc = useQueryClient();
+  const [step, setStep] = useState<NaStep>('start');
+  const [fromStart, setFromStart] = useState(false);
   const [tab, setTab] = useState<'existing' | 'new'>('existing');
   const [q, setQ] = useState('');
   const [clientFilter, setClientFilter] = useState('');
@@ -242,6 +326,7 @@ export function NewAutomationDialog({ projects, clients, defaultProjectId }: { p
 
   useEffect(() => {
     if (!open) return;
+    setStep(naFirst); setFromStart(naFirst === 'start');
     setTab(activeProjects.length ? 'existing' : 'new');
     setQ(''); setClientFilter('');
     setSel(defaultProjectId && activeProjects.some((p) => p.id === defaultProjectId) ? defaultProjectId : activeProjects[0]?.id ?? null);
@@ -258,6 +343,8 @@ export function NewAutomationDialog({ projects, clients, defaultProjectId }: { p
 
   const close = () => { setNa(false); create.reset(); };
   const go = (id: string) => { close(); router.push(`/projects/${id}/automation`); };
+  const pick = (w: StartWay) => { if (w.flow) { setStep('project'); return; } close(); router.push(w.href!); };
+  const back = fromStart ? <Button variant="secondary" onClick={() => setStep('start')} className="mr-auto"><Icon name="chevron" className="h-3.5 w-3.5 rotate-180" />Back</Button> : null;
 
   const create = useMutation({
     mutationFn: () => api<Project>('/projects', { method: 'POST', body: { clientId: form.clientId, title: form.title.trim(), ...(form.videoMode ? { videoMode: form.videoMode } : {}) } }),
@@ -265,13 +352,23 @@ export function NewAutomationDialog({ projects, clients, defaultProjectId }: { p
   });
   const fe = create.error instanceof ApiError ? create.error.fieldErrors() : {};
 
+  if (step === 'start') {
+    return (
+      <Dialog open={open} onClose={close} title="What do you want to make?" wide footer={<Button variant="secondary" onClick={close}>Cancel</Button>}>
+        <StartPicker onPick={pick} />
+      </Dialog>
+    );
+  }
+
   const footer = tab === 'existing' ? (
     <>
+      {back}
       <Button variant="secondary" onClick={close}>Cancel</Button>
       <Button onClick={() => sel && go(sel)} disabled={!sel}>Continue<Icon name="chevron" className="h-3.5 w-3.5" /></Button>
     </>
   ) : (
     <>
+      {back}
       <Button variant="secondary" onClick={close}>Cancel</Button>
       <Button type="submit" form="na-create" disabled={create.isPending || !form.clientId || !form.title.trim()}>{create.isPending ? 'Creating…' : 'Create and continue'}<Icon name="chevron" className="h-3.5 w-3.5" /></Button>
     </>

@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { CreateProjectBody, ListQuery, UpdateProjectBody } from '@cf/shared';
+import { CreateProjectBody, ProjectListQuery, UpdateProjectBody } from '@cf/shared';
 import { parse, requireIfMatch, setEtag } from '../../../platform/http';
 import { Act, AuthContext, CurrentAuth } from '../../auth/public';
 import { ProjectsService } from './projects.service';
@@ -13,7 +13,7 @@ export class ProjectsController {
   @Act('project.read')
   @Get()
   list(@CurrentAuth() a: AuthContext, @Query() q: unknown) {
-    return this.projects.list(a, parse(ListQuery, q));
+    return this.projects.list(a, parse(ProjectListQuery, q));
   }
 
   @Act('project.create')

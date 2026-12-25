@@ -1,11 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { BadOutputError, CLAIM_VERDICTS, PermanentError, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, type NodeId, type ScriptLanguage } from '@cf/shared';
+import { BadOutputError, CLAIM_VERDICTS, PermanentError, STORY_KIND_MODE, STORY_STYLE_PROMPTS, defaultVoice, estimateSpeechMs, isScriptLanguage, NicheSet, nodeDef, VOICES, voicesFor, voiceTurns, type NodeId, type ScriptLanguage, type StoryKind } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { runVideo } from '../../../platform/videos';
-import { AiGateway, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
+import { AiGateway, joinWavs, type CallScope, type NodeRequest, type NodeResult, type UsageCall } from '../../ai-gateway/public';
 import { IntelService, quoteMatches } from '../../intel/public';
 import { LearningService } from '../../learning/public';
 import { MediaService } from '../../media/public';
@@ -32,7 +32,7 @@ interface Ctx {
   loaded: Map<string, Promise<unknown>>;
   used: Set<ContextProvider>;
   /** The run's video with its effective settings (video override, else project default) — docs/23. */
-  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string; opportunityId: string | null };
+  project: { id: string; videoId: string; workspaceId: string; title: string; language: string; topic: string | null; targetSeconds: number; voice: string | null; voiceSpeed: number; clientId: string; brief: string | null; videoMode: string; opportunityId: string | null; aspectRatio: string; storyChapterNo: number | null };
   client: { name: string; lockedNiche: { title: string; audience: string } | null }; brand: { tone: string | null; bannedWords: string[]; defaultVoice: string | null }; guidance: string | null;
 }
 
@@ -94,7 +94,7 @@ export class ContentProcessor {
       project: {
         id: project.id, videoId: video.id, workspaceId: project.workspaceId, title: settings.title, language: settings.language, topic: settings.topic,
         targetSeconds: settings.targetSeconds, voice: settings.voice, voiceSpeed: settings.voiceSpeed, clientId: project.clientId, brief: project.brief, videoMode: settings.videoMode,
-        opportunityId: project.opportunityId ?? null,
+        opportunityId: project.opportunityId ?? null, aspectRatio: project.aspectRatio, storyChapterNo: video.storyChapterNo ?? null,
       },
       client,
       brand: { tone: kit?.tone ?? null, bannedWords: kit?.bannedWords ?? [], defaultVoice: kit?.defaultVoice ?? null },
@@ -324,15 +324,28 @@ export class ContentProcessor {
 
   private async storyboard(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const script = await this.latestScript(ctx, 'storyboard-artist');
-    const scenes = (script.scenes as { sceneNo: number; text: string; caption: string }[]).map((s) => ({ ...s, estMs: estimateSpeechMs(s.text, script.language) }));
+    const scriptScenes = script.scenes as { sceneNo: number; text: string; caption: string; assetId?: string }[];
+    const scenes = scriptScenes.map((s) => ({ sceneNo: s.sceneNo, text: s.text, caption: s.caption, estMs: estimateSpeechMs(s.text, script.language) }));
+    // docs/38 §3.3: a script scene that names a Media Library asset (a product photo) uses it for that scene.
+    const sceneAsset = (k: number) => scriptScenes[k]?.assetId ?? null;
     const totalMs = script.estDurationMs;
     // docs/27 phase D: the project's approved look steers the storyboard (visual language, original character, mix).
     const look = await this.provide(ctx, 'storyboard-artist', 'style_look', '', () => this.looks.active(ctx.project.id));
+    // docs/37: a story chapter is drawn from the story bible (fixed looks), with who and where per line.
+    const story = await this.storyChapter(ctx);
+    const aspect = (['9x16', '16x9', '1x1'] as const).find((x) => x === ctx.project.aspectRatio) ?? '9x16';
     const { value, calls } = await this.structured(ctx, storyboardPrompt, {
       title: script.title, niche: null, tone: ctx.brand.tone, scenes, totalMs, seed: ctx.sourceKey, guidance: ctx.guidance,
       look: look ? { lines: storyboardLookLines(look.pack), style: storyboardStyle(look.pack) } : null,
+      aspect, story: story?.prompt ?? null,
     }, signal);
-    if (look) {
+    if (story) {
+      value.style = story.prompt.style;
+      if (story.character) value.character = { description: story.character.slice(0, 600) };
+      // docs/37 phase D: each line's kind decides its scene's mode, whatever the project's: still = picture + camera
+      // move (Cheap), motion = Motion scene, hero = an AI video clip (Premium).
+      value.scenes = value.scenes.map((sc, k) => ({ ...sc, videoModeOverride: STORY_KIND_MODE[story.kinds[k] as StoryKind] ?? sc.videoModeOverride ?? null }));
+    } else if (look) {
       value.style = storyboardStyle(look.pack);
       const brief = look.pack.characterBrief?.trim();
       if (brief) value.character = { description: brief.slice(0, 600) };
@@ -348,7 +361,7 @@ export class ContentProcessor {
     if (main && value.scenes.some((s) => s.hasCharacter)) value.character = { description: main.description.slice(0, 600) };
     const cards = this.library.tag(value.scenes.map((s, k) => ({
       ...s, sceneNo: k + 1, durationMs: durations[k], narration: scenes[k]?.text ?? '', caption: scenes[k]?.caption ?? '',
-      videoModeOverride: s.videoModeOverride ?? (graphic.has(k + 1) ? ('motion' as const) : null),
+      videoModeOverride: s.videoModeOverride ?? (graphic.has(k + 1) ? ('motion' as const) : null), assetId: sceneAsset(k),
     })), library);
     const characterRef = main && value.character && main.referenceAssetId ? main.referenceAssetId : null;
     const id = randomUUID();
@@ -362,35 +375,115 @@ export class ContentProcessor {
           data: {
             id, workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, scriptId: script.id, version: v + 1, style: value.style,
             character: value.character ? json(value.character) : Prisma.DbNull, characterRefAssetId: characterRef, source: 'generated', providerId: calls[0].providerId, sourceKey: ctx.sourceKey,
-            scenes: { create: cards.map((c) => ({ workspaceId: ctx.project.workspaceId, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt, camera: c.camera, movement: c.movement, transition: c.transition, hasCharacter: c.hasCharacter, videoModeOverride: c.videoModeOverride, entityIds: c.entityIds })) },
+            scenes: { create: cards.map((c) => ({ workspaceId: ctx.project.workspaceId, sceneNo: c.sceneNo, durationMs: c.durationMs, narration: c.narration, caption: c.caption, prompt: c.prompt, camera: c.camera, movement: c.movement, transition: c.transition, hasCharacter: c.hasCharacter, videoModeOverride: c.videoModeOverride, assetId: c.assetId, entityIds: c.entityIds })) },
           },
         });
       },
     );
   }
 
+  /**
+   * docs/37: when the run's video is a chapter of a story, the bible and the chapter's lines as storyboard input.
+   * The script's scenes are the chapter's lines (same order), so scene k is line k.
+   */
+  private storyChapter = (ctx: Ctx) => this.provide(ctx, 'storyboard-artist', 'prior_outputs', 'story', async () => {
+    if (ctx.project.storyChapterNo === null) return null;
+    const s = await this.prisma.story.findUnique({ where: { projectId: ctx.project.id } });
+    if (!s) return null;
+    type Line = { speaker: string; place: string | null; cast: string[]; time: string; shot: string; kind: string };
+    const bible = s.bible as { characters: { id: string; name: string; role: string; look: string }[]; places: { id: string; name: string; look: string }[] };
+    const ch = (s.chapters as { chapterNo: number; lines: Line[] }[]).find((c) => c.chapterNo === ctx.project.storyChapterNo);
+    if (!ch) return null;
+    const who = (id: string) => bible.characters.find((c) => c.id === id);
+    const where = (id: string | null) => (id ? bible.places.find((p) => p.id === id) : undefined);
+    const style = STORY_STYLE_PROMPTS[s.style as keyof typeof STORY_STYLE_PROMPTS] ?? s.style;
+    const scenes = ch.lines.map((l, k) => {
+      const cast = l.cast.map(who).filter((c): c is NonNullable<typeof c> => !!c);
+      const place = where(l.place);
+      const subject = [
+        cast.length ? `character: ${cast.map((c) => `${c.name} (${c.look})`).join(' and ')}` : '',
+        place ? `${cast.length ? 'in' : 'scene:'} ${place.name} (${place.look})` : '',
+        `at ${l.time}`,
+      ].filter(Boolean).join(', ');
+      return { sceneNo: k + 1, subject, shot: l.shot };
+    });
+    return {
+      prompt: { style, bible: [...bible.characters.map((c) => `${c.name} — ${c.role}: ${c.look}`), ...bible.places.map((p) => `${p.name}: ${p.look}`)], scenes },
+      character: bible.characters[0] ? `${bible.characters[0].name}: ${bible.characters[0].look}` : null,
+      kinds: ch.lines.map((l) => l.kind),
+    };
+  });
+
   private async voice(ctx: Ctx, signal: AbortSignal): Promise<NodeResult> {
     const script = await this.latestScript(ctx, null);
     const language: ScriptLanguage = isScriptLanguage(script.language) ? script.language : 'en';
-    const text = (script.scenes as { text: string }[]).map((s) => s.text).join(' ');
+    const scenes = script.scenes as { text: string; voice?: string }[];
+    const text = scenes.map((s) => s.text).join(' ');
     const configured = ctx.project.voice ?? ctx.brand.defaultVoice;
     const voice = configured && VOICES.some((v) => v.id === configured) ? configured : defaultVoice(language);
     const speed = ctx.project.voiceSpeed || 1;
 
-    const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: 'Voice generation' }, 'speech', { kind: 'speech', text, voice, speed, language }, signal);
+    // docs/37 phase B: a line may name its own voice (a story character's); one speech call per run of lines in the
+    // same voice, joined with a short pause, then one alignment of the whole track. One voice = exactly as before.
+    const usable = new Set(voicesFor(language).map((v) => v.id));
+    const turns = voiceTurns(scenes.map((s) => s.text), scenes.map((s) => (s.voice && usable.has(s.voice) ? s.voice : voice)));
+    const spoken: { wav: Buffer; durationMs: number; providerId: string; simulated: boolean; calls: UsageCall[] } = { wav: Buffer.alloc(0), durationMs: 0, providerId: '', simulated: false, calls: [] };
+    // Multi-voice: each turn's own word timings (relative to the turn), aligned in the same lane right after its speech.
+    type Word = { w: string; s: number; e: number };
+    let turnWords: { words: Word[]; startMs: number; providerId: string; call: UsageCall }[] = [];
+    if (turns.length === 1) {
+      const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: 'Voice generation' }, 'speech', { kind: 'speech', text, voice: turns[0]!.voice, speed, language }, signal);
+      Object.assign(spoken, { wav: tts.data.wav, durationMs: tts.data.durationMs, providerId: tts.providerId, simulated: tts.simulated, calls: [strip(tts)] });
+    } else {
+      // Up to TURN_CONCURRENCY turns at a time (each is its own speech call, then its own alignment); joined in script order.
+      // A turn is short, so the aligner never merges long windows (one pass over an 85 s chapter drifted by seconds).
+      const done: { wav: Buffer; durationMs: number; providerId: string; simulated: boolean; call: UsageCall; words: Word[]; alignedBy: string; alignCall: UsageCall }[] = new Array(turns.length);
+      let next = 0;
+      const lane = async () => {
+        for (let k = next++; k < turns.length; k = next++) {
+          const t = turns[k]!;
+          const tts = await this.gateway.call<{ wav: Buffer; durationMs: number }>({ ...ctx.scope, label: `Voice generation (${k + 1}/${turns.length})` }, 'speech', { kind: 'speech', text: t.text, voice: t.voice, speed, language }, signal);
+          const a = await this.gateway.call<{ words: Word[] }>({ ...ctx.scope, label: `Voice word timings (${k + 1}/${turns.length})` }, 'transcribe', { kind: 'transcribe', wav: tts.data.wav, text: t.text, language, durationMs: tts.data.durationMs }, signal);
+          done[k] = { wav: tts.data.wav, durationMs: tts.data.durationMs, providerId: tts.providerId, simulated: tts.simulated, call: strip(tts), words: a.data.words, alignedBy: a.providerId, alignCall: strip(a) };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(TURN_CONCURRENCY, turns.length) }, lane));
+      spoken.calls = done.map((d) => d.call);
+      spoken.providerId = done[0]!.providerId;
+      spoken.simulated = done.some((d) => d.simulated);
+      const joined = joinWavs(done.map((d) => d.wav), TURN_GAP_MS);
+      spoken.wav = joined.wav;
+      spoken.durationMs = joined.durationMs;
+      turnWords = done.map((d, k) => ({ words: d.words, startMs: joined.startsMs[k]!, providerId: d.alignedBy, call: d.alignCall }));
+    }
+    const tts = { data: spoken, providerId: spoken.providerId, simulated: spoken.simulated };
     const audio = await this.media.put({
       workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'audio', body: tts.data.wav, mime: 'audio/wav',
       durationMs: tts.data.durationMs, providerId: tts.providerId, licence: 'Apache 2.0 (Kokoro-82M)', idempotencyKey: `${ctx.sourceKey}:audio`,
     });
-    const align = await this.gateway.call<{ words: { w: string; s: number; e: number }[] }>({ ...ctx.scope, label: 'Voice word timings' }, 'transcribe', { kind: 'transcribe', wav: tts.data.wav, text, language, durationMs: tts.data.durationMs }, signal);
+    // Word timings: a multi-voice track's per-turn timings shifted to where each turn starts in the joined track.
+    const aligned: { words: Word[]; providerId: string; calls: UsageCall[] } = { words: [], providerId: '', calls: [] };
+    if (turnWords.length) {
+      for (const t of turnWords) {
+        const at = t.startMs / 1000;
+        aligned.words.push(...t.words.map((w) => ({ w: w.w, s: round2(w.s + at), e: round2(w.e + at) })));
+        aligned.calls.push(t.call);
+      }
+      aligned.providerId = turnWords[0]!.providerId;
+    } else {
+      const a = await this.gateway.call<{ words: Word[] }>({ ...ctx.scope, label: 'Voice word timings' }, 'transcribe', { kind: 'transcribe', wav: tts.data.wav, text, language, durationMs: tts.data.durationMs }, signal);
+      Object.assign(aligned, { words: a.data.words, providerId: a.providerId, calls: [strip(a)] });
+    }
+    const align = { data: { words: aligned.words }, providerId: aligned.providerId };
     const timings = await this.media.put({
       workspaceId: ctx.project.workspaceId, projectId: ctx.project.id, videoId: ctx.project.videoId, runId: ctx.req.runId, kind: 'timings', body: Buffer.from(JSON.stringify({ words: align.data.words })), mime: 'application/json',
       providerId: align.providerId, idempotencyKey: `${ctx.sourceKey}:timings`,
     });
-    const calls = [strip(tts), strip(align)];
+    const calls = [...spoken.calls, ...aligned.calls];
     const id = randomUUID();
+    const voices = [...new Set(turns.map((t) => t.voice))];
     return this.result(
-      { voiceTrackId: id, scriptId: script.id, scriptVersion: script.version, voice, speed, language, durationMs: tts.data.durationMs, words: align.data.words.length, audioAssetId: audio.id, timingsAssetId: timings.id, provider: tts.providerId, aligner: align.providerId, simulated: tts.simulated },
+      { voiceTrackId: id, scriptId: script.id, scriptVersion: script.version, voice, voices, turns: turns.length, speed, language, durationMs: tts.data.durationMs, words: align.data.words.length, audioAssetId: audio.id, timingsAssetId: timings.id, provider: tts.providerId, aligner: align.providerId, simulated: tts.simulated },
       calls,
       async (tx) => {
         const v = (await tx.voiceTrack.aggregate({ where: { videoId: ctx.project.videoId }, _max: { version: true } }))._max.version ?? 0;
@@ -405,6 +498,13 @@ export class ContentProcessor {
     );
   }
 }
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** docs/37 phase B: the pause between two speakers' turns in a multi-voice track. */
+const TURN_GAP_MS = 250;
+/** docs/37 phase B: speech calls of one multi-voice track made at the same time (the local engine queues the rest). */
+const TURN_CONCURRENCY = 3;
 
 /** A call's billing fields only (drops the payload, which may be a large audio buffer). */
 function strip(c: UsageCall & { data?: unknown; capability?: unknown }): UsageCall {

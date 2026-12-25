@@ -63,9 +63,13 @@ export const PROVIDERS: ProviderDef[] = [
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', vendor: 'Anthropic', model: 'claude-haiku-5-5', capabilities: ['text', 'motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 0.1, outPerM: 0.5 }, limits: {}, speed: 0.7, keyHint: 'sk-ant-…', vision: true },
   { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', vendor: 'Anthropic', model: 'claude-sonnet-5-5', capabilities: ['text', 'motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 2, outPerM: 10 }, limits: {}, speed: 1.1, keyHint: 'sk-ant-…', vision: true },
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', vendor: 'Anthropic', model: 'claude-opus-5-5', capabilities: ['motion_html'], tier: 'cloud_paid', licence: { name: 'Anthropic commercial terms', commercial: true }, price: { kind: 'tokens', inPerM: 4, outPerM: 20 }, limits: {}, speed: 1.4, keyHint: 'sk-ant-…' },
+  // Claude Code on this laptop: the signed-in `claude` CLI, billed to the person's own subscription (no API key).
+  // Only used when the workspace turns it on (AI models → Claude Code); never in production.
+  { id: 'claude-code', label: 'Claude Code · this laptop', vendor: 'Your Claude Code subscription', model: 'sonnet', capabilities: ['text', 'motion_html'], tier: 'local', licence: { name: 'Anthropic terms (your subscription)', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.2 },
   // images
   { id: 'comfyui-flux', label: 'ComfyUI · FLUX.1-schnell', vendor: 'ComfyUI (local)', model: 'flux1-schnell', capabilities: ['image'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, needsGpu: true, speed: 2 },
   { id: 'cloudflare-flux', label: 'Cloudflare Workers AI · FLUX schnell', vendor: 'Cloudflare', model: '@cf/black-forest-labs/flux-1-schnell', capabilities: ['image'], tier: 'cloud_free', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'free' }, limits: { rpd: 230 }, speed: 1, keyHint: '<account id>:<API token>' },
+  { id: 'claude-code-draw', label: 'Claude Code · drawings', vendor: 'Your Claude Code subscription', model: 'sonnet', capabilities: ['image'], tier: 'local', licence: { name: 'Anthropic terms (your subscription)', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.5, features: { references: 1 } },
   { id: 'fal-flux', label: 'fal · FLUX schnell', vendor: 'fal.ai', model: 'fal-ai/flux/schnell', capabilities: ['image'], tier: 'cloud_paid', licence: { name: 'Apache 2.0 (model)', commercial: true }, price: { kind: 'per_image', usd: 0.003 }, limits: {}, speed: 0.6, keyHint: 'fal key' },
   // voice
   { id: 'kokoro', label: 'Kokoro-82M', vendor: 'Kokoro (local, CPU)', model: 'kokoro-82m', capabilities: ['speech'], tier: 'local', licence: { name: 'Apache 2.0', commercial: true }, price: { kind: 'free' }, limits: {}, speed: 1.5, languages: ['en', 'hi'] },
@@ -84,6 +88,36 @@ export const PROVIDERS: ProviderDef[] = [
   { id: 'pixabay', label: 'Pixabay videos', vendor: 'Pixabay', model: 'api/videos', capabilities: ['stock'], tier: 'cloud_free', licence: { name: 'Pixabay Content License', commercial: true }, price: { kind: 'free' }, limits: { rpd: 5000 }, speed: 0.4, keyHint: 'Pixabay API key' },
 ];
 export const providerDef = (id: string) => PROVIDERS.find((p) => p.id === id);
+
+// ───────────────────────── Claude Code on this laptop ─────────────────────────
+
+/** The providers the Claude Code switch turns on, and the capability each one goes first for. */
+export const CLAUDE_CODE_PROVIDERS: Partial<Record<Capability, string>> = { text: 'claude-code', motion_html: 'claude-code', image: 'claude-code-draw' };
+export const CLAUDE_CODE_IDS: readonly string[] = ['claude-code', 'claude-code-draw'];
+export const isClaudeCode = (id: string) => CLAUDE_CODE_IDS.includes(id);
+export const CLAUDE_CODE_MODELS = ['sonnet', 'haiku', 'opus'] as const;
+export type ClaudeCodeModel = (typeof CLAUDE_CODE_MODELS)[number];
+export const CLAUDE_CODE_MODEL_LABEL: Record<ClaudeCodeModel, string> = {
+  sonnet: 'Sonnet (best balance)', haiku: 'Haiku (fastest, uses the least of your limit)', opus: 'Opus (best drawings, slowest)',
+};
+
+/** A route order with the Claude Code provider first when the switch is on; never in it when off (the switch owns it). */
+export function withClaudeCode(capability: Capability, order: readonly string[], on: boolean): string[] {
+  const rest = order.filter((id) => !isClaudeCode(id));
+  const id = CLAUDE_CODE_PROVIDERS[capability];
+  return on && id ? [id, ...rest] : rest;
+}
+
+export interface ClaudeCodeView {
+  /** null = off; otherwise the model it uses. */
+  model: ClaudeCodeModel | null;
+  /** The CLI was found and answers on this machine. */
+  installed: boolean;
+  version: string | null;
+  /** Why it cannot be turned on here (production, not installed); null = it can. */
+  blocked: string | null;
+}
+export const PutClaudeCodeBody = z.object({ model: z.enum(CLAUDE_CODE_MODELS).nullable() }).strict();
 
 /**
  * The main capability each pipeline node uses. null = internal work (no AI provider). The Voice step also makes a
@@ -139,7 +173,7 @@ export interface AiProviderView extends Omit<ProviderDef, 'speed'> {
   override: { price: Price | null; rpd: number | null; hasRpd: boolean; updatedAt: string } | null;
 }
 export interface AiRouteView { capability: Capability; mode: Mode; order: string[]; customized: boolean }
-export interface AiRoutesView { preset: Preset; simulation: boolean; machine: { gpu: boolean }; routes: AiRouteView[] }
+export interface AiRoutesView { preset: Preset; simulation: boolean; machine: { gpu: boolean }; routes: AiRouteView[]; claudeCode: ClaudeCodeView }
 export interface AlertView { id: string; kind: string; message: string; at: string }
 export interface BudgetsView {
   month: string;

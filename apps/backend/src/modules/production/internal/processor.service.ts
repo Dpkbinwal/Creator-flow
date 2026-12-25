@@ -3,7 +3,7 @@ import { Prisma, type Scene } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { readFile, rm, writeFile } from 'fs/promises';
 import { deflateSync } from 'zlib';
-import { BadOutputError, DEFAULT_CAPTION_STYLE, effectiveMode, formatSize, type AspectRatio, musicTrackFor, nodeDef, PermanentError, TransientError, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
+import { BadOutputError, DEFAULT_CAPTION_STYLE, effectiveMode, formatSize, type AspectRatio, musicTrackFor, nodeDef, PermanentError, speakerBreaks, storyRefPrompt, TransientError, type SpokenScene, type CaptionStyle, type MusicTrack, type NodeId, type VideoMode } from '@cf/shared';
 import { config } from '../../../platform/config';
 import { PrismaService } from '../../../platform/platform.module';
 import { brandFont, withBrandFont } from '../../../platform/fonts';
@@ -57,7 +57,12 @@ interface SceneCtx {
   template: ResolvedTemplate | null;
   /** docs/29 V6: the scene library entities this scene shows. */
   entities: { id: string; kind: string; name: string; description: string; referenceAssetId: string | null; seed: number }[];
+  /** docs/37 phase D: when the video is a story chapter, who is in this scene's picture (from the story bible). */
+  story: StoryScene | null;
 }
+
+/** docs/37 phase D: a story chapter scene's cast; `focus` is the speaker when they are in the picture, else the first. */
+interface StoryScene { storyId: string; style: string; cast: { id: string; name: string; look: string }[]; focus: { id: string; name: string; look: string } | null }
 
 /**
  * Visual steps (docs/20 Phase 5): image → scene clip (by the scene's video mode) → final assembly → QC.
@@ -112,7 +117,10 @@ export class ProductionProcessor {
     const t = await this.prisma.voiceTrack.findFirst({ where: { videoId }, orderBy: { version: 'desc' } });
     if (!t) return null;
     const words = (JSON.parse((await this.media.getBuffer(t.timingsAssetId)).toString('utf8')) as { words: WordTiming[] }).words;
-    return { track: t, words };
+    // docs/37 phase B: where another speaker starts (multi-voice story chapters), so captions break there.
+    const script = await this.prisma.script.findUnique({ where: { id: t.scriptId }, select: { scenes: true } });
+    const breaks = script ? speakerBreaks(script.scenes as unknown as SpokenScene[], words, t.durationMs) : [];
+    return { track: t, words, breaks };
   }
 
   /**
@@ -152,6 +160,7 @@ export class ProductionProcessor {
       look: await this.looks.active(run.projectId),
       entities,
       template: await this.templates.forProject(run.workspaceId, project.motionTemplateKey),
+      story: await this.storyScene(run.videoId, run.projectId, scene.sceneNo),
     };
   }
 
@@ -211,17 +220,22 @@ export class ProductionProcessor {
       // Motion scenes are drawn by HTML: no still needed.
       return this.result({ sceneNo: c.scene.sceneNo, mode, skipped: 'Motion scene: no image needed' }, [{ ...FREE, latencyMs: Date.now() - t0 }]);
     }
-    const character = c.scene.hasCharacter && c.storyboard.character ? c.storyboard.character : null;
+    // docs/37 phase D: a story scene draws the characters actually in it (their bible looks), not the story's first
+    // character, and carries the reference picture of the one in focus.
+    const character = c.story ? (c.story.focus ? { description: `${c.story.focus.name}: ${c.story.focus.look}` } : null)
+      : c.scene.hasCharacter && c.storyboard.character ? c.storyboard.character : null;
+    const alsoIn = c.story ? c.story.cast.filter((x) => x.id !== c.story!.focus?.id).map((x) => ` Also in the picture: ${x.name}: ${x.look}.`).join('') : '';
     // docs/29 V6: the library entities in the scene are described in the prompt (the storyboard's own character once).
     const sameAsMain = (e: SceneCtx['entities'][number]) => e.kind === 'character' && !!character && e.description.trim() === character.description.trim();
     const library = c.entities.filter((e) => !sameAsMain(e)).map((e) => ` ${ENTITY_LABEL[e.kind] ?? 'Element'} "${e.name}": ${e.description}`).join('');
-    const base = (character ? `${c.scene.prompt} Character: ${character.description}` : c.scene.prompt) + library;
+    const base = (character ? `${c.scene.prompt} Character: ${character.description}` : c.scene.prompt) + alsoIn + library;
     const guided = c.guidance ? `${base} Changes requested: ${c.guidance}` : base; // a regenerate with guidance (docs/27 phase E)
     const prompt = (c.look ? `${guided} ${styleSuffix(c.look.pack)}` : guided) + COMPOSITION[c.format]; // docs/27 phase D
     const { width, height } = size(c.format);
     // FR-SB-03: every character scene carries the storyboard's one reference image (made on first need).
     // V6: without a storyboard character, the scene's own library reference (character, then setting, then prop).
-    const ref = character ? await this.characterRef(c, character.description, signal) : await this.entityRef(c);
+    const ref = c.story ? (c.story.focus ? await this.storyRef(c, c.story, c.story.focus, signal) : null)
+      : character ? await this.characterRef(c, character.description, signal) : await this.entityRef(c);
     const call = await this.gateway.call<Buffer>({ ...c.scope, label: `Image generation, scene ${c.scene.sceneNo}` }, 'image', {
       kind: 'image', prompt, caption: c.scene.caption, palette: c.palette, sceneNo: c.scene.sceneNo, seed: c.sourceKey, width, height,
       ...(ref ? { reference: ref.body } : {}),
@@ -264,6 +278,40 @@ export class ProductionProcessor {
     if (entity) await this.prisma.sceneEntity.updateMany({ where: { id: entity.id, workspaceId: c.workspaceId, referenceAssetId: null }, data: { referenceAssetId: winner } });
     const { data: _d, capability: _cap, ...usage } = call;
     return { id: winner, body: winner === asset.id ? call.data : await this.media.getBuffer(winner), usage: { ...usage, notes: [...usage.notes, 'Character reference image (made once per storyboard)'] } };
+  }
+
+  /**
+   * docs/37 phase D: a story character's reference picture, one per character and look, shared by every scene of every
+   * chapter they appear in. Made on first need (or ahead of time from the story page); parallel scenes that race to make
+   * it keep the first one stored (unique row), so at worst one extra image call is made, never two references.
+   */
+  private async storyRef(c: SceneCtx, st: StoryScene, ch: { id: string; name: string; look: string }, signal: AbortSignal): Promise<{ id: string; body: Buffer; usage: UsageCall | null }> {
+    const lookSha = sha256(ch.look.trim());
+    const where = { storyId_characterId_lookSha: { storyId: st.storyId, characterId: ch.id, lookSha } };
+    const have = await this.prisma.storyCharacterRef.findUnique({ where });
+    if (have) return { id: have.assetId, body: await this.media.getBuffer(have.assetId), usage: null };
+    const { width, height } = size(c.format);
+    const call = await this.gateway.call<Buffer>({ ...c.scope, label: `Character reference: ${ch.name}` }, 'image', {
+      kind: 'image', prompt: storyRefPrompt(ch, st.style), caption: '', palette: c.palette, sceneNo: 0, seed: `${st.storyId}:${ch.id}:${lookSha}`, width, height,
+    }, signal);
+    const asset = await this.media.put({ workspaceId: c.workspaceId, projectId: c.projectId, videoId: null, runId: c.req.runId, kind: 'image', body: call.data, mime: call.data[0] === 0xff && call.data[1] === 0xd8 ? 'image/jpeg' : 'image/png', providerId: call.providerId, idempotencyKey: `story-ref:${st.storyId}:${ch.id}:${lookSha}` });
+    await this.prisma.storyCharacterRef.createMany({ data: [{ id: randomUUID(), workspaceId: c.workspaceId, storyId: st.storyId, characterId: ch.id, lookSha, assetId: asset.id }], skipDuplicates: true });
+    const winner = (await this.prisma.storyCharacterRef.findUniqueOrThrow({ where })).assetId;
+    const { data: _d, capability: _cap, ...usage } = call;
+    return { id: winner, body: winner === asset.id ? call.data : await this.media.getBuffer(winner), usage: { ...usage, notes: [...usage.notes, `Character reference for ${ch.name} (made once per look, reused by every chapter)`] } };
+  }
+
+  /** docs/37 phase D: the story bible's cast of this scene, when the video is a story chapter (scene k = line k). */
+  private async storyScene(videoId: string, projectId: string, sceneNo: number): Promise<StoryScene | null> {
+    const video = await this.prisma.video.findUnique({ where: { id: videoId }, select: { storyChapterNo: true } });
+    if (!video?.storyChapterNo) return null;
+    const s = await this.prisma.story.findUnique({ where: { projectId }, select: { id: true, style: true, bible: true, chapters: true } });
+    if (!s) return null;
+    const bible = s.bible as { characters: { id: string; name: string; look: string }[] };
+    const line = (s.chapters as { chapterNo: number; lines: { speaker: string; cast: string[] }[] }[]).find((c) => c.chapterNo === video.storyChapterNo)?.lines[sceneNo - 1];
+    if (!line) return null;
+    const cast = line.cast.map((id) => bible.characters.find((c) => c.id === id)).filter((c): c is NonNullable<typeof c> => !!c).map(({ id, name, look }) => ({ id, name, look }));
+    return { storyId: s.id, style: s.style, cast, focus: cast.find((c) => c.id === line.speaker) ?? cast[0] ?? null };
   }
 
   /** docs/29 V6: the first library reference image among the scene's entities (character, then setting, then prop). */
@@ -503,7 +551,7 @@ export class ProductionProcessor {
     const introS = introMs / 1000;
     const words = voice ? voice.words.map((w) => ({ ...w, s: w.s + introS, e: w.e + introS })) : [];
     const captionLook = captionStyleFor((videoRow?.captionStyle as CaptionStyle | null) ?? null, look, captionStyle);
-    const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + introMs, ...caption, style: captionLook }) : null;
+    const captions = voice ? this.render.captionsAss({ words, width, height, durationMs: voice.track.durationMs + introMs, ...caption, style: captionLook, breaks: voice.breaks.map((b) => b + introS) }) : null;
     // docs/29 §7 V7: where each scene sits in the final render, so QC can blame a scene (intro + clips, after trims).
     const sceneTimeline: { sceneNo: number; startMs: number; endMs: number }[] = [];
     {

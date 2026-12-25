@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useState } from 'react';
+import { AutopilotView, CalendarTabs } from '../../../components/autopilot';
 import { Icon } from '../../../components/icons';
 import { StatTile } from '../../../components/list-kit';
 import { cx, PlatformMark, PostDialog, PostDot } from '../../../components/publishing';
@@ -42,7 +43,13 @@ const dayTitle = (day: string, opts: Intl.DateTimeFormatOptions = { weekday: 'lo
 };
 
 export default function CalendarPage() {
-  return <Suspense fallback={<Skeleton className="h-[640px] rounded-card" />}><Calendar /></Suspense>;
+  return <Suspense fallback={<Skeleton className="h-[640px] rounded-card" />}><CalendarOrAutopilot /></Suspense>;
+}
+
+/** docs/38 §3.5: /calendar?view=autopilot shows the Autopilot series (two-week drafts view) instead of the posts calendar. */
+function CalendarOrAutopilot() {
+  const params = useSearchParams();
+  return params.get('view') === 'autopilot' ? <AutopilotView /> : <Calendar />;
 }
 
 function Calendar() {
@@ -174,10 +181,13 @@ function Calendar() {
           <h1 className="text-[24px] font-semibold leading-[30px] tracking-[-0.025em]">Content Calendar</h1>
           <p className="mt-1 max-w-[760px] text-base text-fg-2">Every planned and published post, on its client&apos;s local day. Drag a post to another day to reschedule it, or open it to change the time. Published posts are locked.</p>
         </div>
+        <div className="flex flex-wrap items-center gap-3">
+        <CalendarTabs current="calendar" />
         <span className={cx('inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs', live ? 'border-ok/30 text-ok' : 'border-warn/30 text-warn')} title={live ? 'Receiving live updates' : 'Reconnecting'}>
           <span className="relative flex h-1.5 w-1.5">{live && <span className="absolute inset-0 animate-ping rounded-full bg-ok opacity-60" />}<span className={cx('relative h-1.5 w-1.5 rounded-full', live ? 'bg-ok' : 'bg-warn')} /></span>
           {live ? 'Live' : 'Reconnecting…'}
         </span>
+        </div>
       </div>
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">

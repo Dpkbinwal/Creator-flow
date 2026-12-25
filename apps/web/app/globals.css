@@ -95,3 +95,8 @@ body { font-size: 0.875rem; line-height: 1.25rem; -webkit-font-smoothing: antial
 .cf-sidebar-scroll::-webkit-scrollbar { width: 6px; }
 .cf-sidebar-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 6px; }
 .cf-sidebar-scroll:hover::-webkit-scrollbar-thumb { background: var(--line-2); }
+
+/* docs/37 phase D: the story chapter preview's slow camera move on a still. */
+@keyframes cf-kb { from { transform: scale(1.02) translate(0, 0); } to { transform: scale(1.12) translate(-2%, -1.5%); } }
+.cf-kb { animation: cf-kb var(--kb-dur, 8s) ease-out forwards; transform-origin: center; }
+@media (prefers-reduced-motion: reduce) { .cf-kb { animation: none; } }

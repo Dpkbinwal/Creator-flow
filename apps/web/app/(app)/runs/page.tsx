@@ -77,7 +77,7 @@ export default function RunsPage() {
           <h1 className="text-[24px] font-semibold leading-[30px] tracking-[-0.025em]">Automation Studio</h1>
           <p className="mt-1 text-base text-fg-2">Every pipeline run in this workspace: follow live runs, unblock the ones waiting on you, and look back at the rest.</p>
         </div>
-        <Button onClick={openNewAutomation}><Icon name="plus" className="h-4 w-4" />New automation</Button>
+        <Button onClick={() => openNewAutomation('project')}><Icon name="plus" className="h-4 w-4" />New automation</Button>
       </div>
 
       {runs.isLoading ? (
@@ -87,7 +87,7 @@ export default function RunsPage() {
         </div>
       ) : runs.error ? <ErrorBanner error={runs.error} /> : all.length === 0 ? (
         <EmptyHero icon="flow" title="No runs yet" body="Pick a project (or create one), choose a template and watch the pipeline build the video step by step."
-          action={<Button onClick={openNewAutomation}><Icon name="play" className="h-3.5 w-3.5" />Start an automation</Button>} />
+          action={<Button onClick={() => openNewAutomation('project')}><Icon name="play" className="h-3.5 w-3.5" />Start an automation</Button>} />
       ) : (
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CreatorFlow: what to build next</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#fafafa;color:#111113;font-family:Geist,system-ui,sans-serif}
+a{color:#5a46d4}a:hover{color:#3f2fb0}
+.nav a{color:#56575f;text-decoration:none;padding:8px 11px;border-radius:8px;font-size:13px;font-weight:500;white-space:nowrap}
+.nav a:hover{background:#ededef;color:#111113}
+.nav a.on{background:#111113;color:#fff}
+button{font-family:inherit;cursor:pointer}
+.tab{background:transparent;border:1px solid #dddde1;color:#56575f;border-radius:999px;padding:0 16px;min-height:40px;font-size:13px;font-weight:500}
+.tab:hover{background:#f5f5f6}
+.open{display:inline-flex;align-items:center;gap:6px;text-decoration:none;font-weight:600;font-size:14px;min-height:44px}
+.mono{font-family:'Geist Mono',ui-monospace,monospace}
+</style>
+</helmet>
+<div style="min-height:100vh">
+<header style="background:#fff;border-bottom:1px solid #ececee">
+<div style="max-width:1360px;margin:0 auto;padding:12px 24px;display:flex;flex-wrap:wrap;align-items:center;gap:16px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;text-decoration:none;color:#111113">
+<span style="width:28px;height:28px;border-radius:8px;background:#5a46d4;display:grid;place-items:center"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="#fff"></path></svg></span>
+<span style="font-weight:700;font-size:15px">CreatorFlow</span>
+<span style="font-size:12px;color:#696a72;font-weight:500">Next features · prototype</span>
+</a>
+<nav class="nav" aria-label="Prototype screens" style="display:flex;flex-wrap:wrap;gap:2px;margin-left:auto">
+<a href="Main.dc.html" class="on">Overview</a>
+<a href="CreateChat.dc.html">Create chat</a>
+<a href="ClipFinder.dc.html">Clip finder</a>
+<a href="ProductAds.dc.html">Product ads</a>
+<a href="DubStudio.dc.html">Dub studio</a>
+<a href="Autopilot.dc.html">Autopilot</a>
+<a href="TrendRadar.dc.html">Trend radar</a>
+<a href="HookLab.dc.html">Hook lab</a>
+<a href="Inbox.dc.html">Inbox</a>
+<a href="ClientReport.dc.html">Client report</a>
+</nav>
+</div>
+</header>
+
+<main style="max-width:1360px;margin:0 auto;padding:48px 24px 80px;display:flex;flex-direction:column;gap:48px">
+
+<section style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:40px;align-items:end">
+<div style="display:flex;flex-direction:column;gap:16px">
+<p class="mono" style="margin:0;font-size:12px;color:#5a46d4;letter-spacing:.06em;text-transform:uppercase">Research · 24 Dec 2026</p>
+<h1 style="margin:0;font-size:44px;line-height:1.08;letter-spacing:-.02em;font-weight:700;text-wrap:balance">Nine features that turn CreatorFlow from a video factory into a growth engine</h1>
+</div>
+<p style="margin:0;font-size:16px;line-height:1.6;color:#56575f;text-wrap:pretty">CreatorFlow already makes, approves and publishes a short on its own. What it can't do yet: make videos from material people already have, reach other languages, learn which version wins, or show clients the results. Each card opens a clickable mock-up. All numbers on the screens are sample data.</p>
+</section>
+
+<section style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:14px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Already built (dev, or on an unmerged branch)</h2>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<sc-for list="{{have}}" as="h" hint-placeholder-count="10">
+<span style="display:inline-flex;align-items:center;gap:6px;background:#f5f5f6;border-radius:999px;padding:6px 12px;font-size:13px;color:#111113">{{h.label}}<sc-if value="{{h.branch}}" hint-placeholder-val="{{false}}"><span class="mono" style="font-size:11px;color:#965a06">branch</span></sc-if></span>
+</sc-for>
+</div>
+</section>
+
+<section style="display:flex;flex-direction:column;gap:20px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px">
+<h2 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">The nine features</h2>
+<div style="display:flex;flex-wrap:wrap;gap:8px" role="group" aria-label="Filter by goal">
+<sc-for list="{{tabs}}" as="t" hint-placeholder-count="4">
+<button class="tab" type="button" onClick="{{t.pick}}" aria-pressed="{{t.pressed}}" style="{{t.style}}">{{t.label}}</button>
+</sc-for>
+</div>
+</div>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(400px,100%),1fr));gap:16px">
+<sc-for list="{{shown}}" as="f" hint-placeholder-count="9">
+<article style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:14px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+<span class="mono" style="font-size:12px;color:#696a72">{{f.num}} · {{f.group}}</span>
+<span style="font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;{{f.statusStyle}}">{{f.status}}</span>
+</div>
+<h3 style="margin:0;font-size:20px;font-weight:700;letter-spacing:-.01em">{{f.name}}</h3>
+<p style="margin:0;font-size:14px;line-height:1.55;color:#56575f;text-wrap:pretty">{{f.pitch}}</p>
+<div style="border-top:1px solid #ececee;padding-top:12px;display:flex;flex-direction:column;gap:6px">
+<span style="font-size:12px;font-weight:600;color:#111113">Who already does it</span>
+<span style="font-size:13px;line-height:1.5;color:#56575f">{{f.proof}}</span>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:16px;font-size:13px;color:#56575f">
+<span>Impact <strong style="color:#111113">{{f.impact}}</strong></span>
+<span>Effort <strong style="color:#111113">{{f.effort}}</strong></span>
+<span>Wave <strong style="color:#111113">{{f.wave}}</strong></span>
+</div>
+<a class="open" href="{{f.file}}">Open prototype <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg></a>
+</article>
+</sc-for>
+</div>
+</section>
+
+<section style="display:flex;flex-direction:column;gap:20px">
+<h2 style="margin:0;font-size:24px;font-weight:700;letter-spacing:-.01em">Suggested order</h2>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px">
+<div style="background:#111113;color:#fff;border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:10px">
+<span class="mono" style="font-size:12px;color:#b8b0fa">Before wave 1</span>
+<h3 style="margin:0;font-size:18px">Clear the runway</h3>
+<p style="margin:0;font-size:14px;line-height:1.55;color:#c9c9cf">Merge feature/video-styles and feature/story-mode into dev. Send the YouTube and Meta reviews. Fund real provider keys.</p>
+</div>
+<sc-for list="{{waves}}" as="w" hint-placeholder-count="3">
+<div style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:10px">
+<span class="mono" style="font-size:12px;color:#5a46d4">{{w.when}}</span>
+<h3 style="margin:0;font-size:18px">{{w.title}}</h3>
+<p style="margin:0;font-size:14px;line-height:1.55;color:#56575f">{{w.items}}</p>
+<p style="margin:0;font-size:13px;line-height:1.5;color:#696a72">{{w.why}}</p>
+</div>
+</sc-for>
+</div>
+</section>
+
+<section style="background:#fff;border:1px solid #ececee;border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:12px">
+<h2 style="margin:0;font-size:15px;font-weight:600">Considered, kept for later</h2>
+<ul style="margin:0;padding-left:18px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));gap:8px 32px;font-size:14px;line-height:1.5;color:#56575f">
+<li><strong style="color:#111113">AI presenter with lip-sync</strong>: vendor cost, and it needs recorded consent (docs/36 phase 4)</li>
+<li><strong style="color:#111113">TikTok and LinkedIn publishing</strong>: already planned in docs/33 phase 4</li>
+<li><strong style="color:#111113">Tracked links and link-in-bio</strong>: docs/33 phase 3; joins clicks to each post</li>
+<li><strong style="color:#111113">Thumbnail and title studio</strong>: fits inside Hook lab as one more variant type</li>
+</ul>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":2700}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { tab: 'All' }; }
+  renderVals() {
+    const F = [
+      { num: '01', group: 'Create', name: 'Create chat', file: 'CreateChat.dc.html', status: 'Planned · docs/36', pitch: 'Type what you want, approve a plan card, watch scenes arrive, and edit by talking ("shorter intro", "Hindi voice"). Every answer is a version you can go back to.', proof: 'InVideo agent, HeyGen video agent, Luma agents: brief to finished video, edited by chat.', impact: 'Very high', effort: '2–3 wks', wave: '1' },
+      { num: '02', group: 'Create', name: 'Clip finder', file: 'ClipFinder.dc.html', status: 'New idea', pitch: 'Paste a podcast, webinar or YouTube link. AI finds the moments most likely to hold attention, reframes them to 9:16 and captions them, so one long video becomes ten shorts.', proof: 'OpusClip, Vizard, Descript. Long-to-short is now a standard feature.', impact: 'Very high', effort: '2 wks', wave: '1' },
+      { num: '03', group: 'Create', name: 'Product to ad', file: 'ProductAds.dc.html', status: 'New idea', pitch: 'Paste a product page. CreatorFlow pulls the photos and claims, then writes six ad variants with different hooks and angles, using the brand kit and the real product shots.', proof: 'Arcads, Creatify, MakeUGC, Topview: the fastest-growing AI ad category.', impact: 'High', effort: '2 wks', wave: '1' },
+      { num: '04', group: 'Grow', name: 'Dub studio', file: 'DubStudio.dc.html', status: 'Planned · docs/36', pitch: 'One approved video, many languages: Hindi, Tamil, Telugu, Spanish and more. New voice, new captions and an optional lip-sync, each language published as its own post.', proof: 'HeyGen (175+ languages), Synthesia (140+), Sarvam for Indian languages.', impact: 'High', effort: '1–2 wks', wave: '2' },
+      { num: '05', group: 'Deliver', name: 'Autopilot series', file: 'Autopilot.dc.html', status: 'Partly planned · docs/33', pitch: 'Set a topic, days and times once. Every week the drafts are written 24 hours ahead and wait for one batch approval, and the best posting times come from the learning loop.', proof: 'AutoShorts.ai, Faceless.video, Revid auto mode: set once, posts on a schedule.', impact: 'High', effort: '1–2 wks', wave: '2' },
+      { num: '06', group: 'Grow', name: 'Trend and competitor radar', file: 'TrendRadar.dc.html', status: 'Extends intel', pitch: 'Rising topics in each client\u2019s niche plus what competitors posted this week, with the videos that beat their usual views. One click makes "our take".', proof: 'Competitor tracking is PR-24 ("Could, later"). The intel module already finds opportunities.', impact: 'Medium', effort: '1–2 wks', wave: '2' },
+      { num: '07', group: 'Grow', name: 'Hook lab', file: 'HookLab.dc.html', status: 'New idea', pitch: 'Make three openings and covers for one video, score them before posting, then test them live. The winner becomes the main post and feeds the learning loop.', proof: 'YouTube\u2019s own Test & Compare for thumbnails. Ad teams refresh creatives weekly.', impact: 'High', effort: '2 wks', wave: '3' },
+      { num: '08', group: 'Deliver', name: 'Engagement inbox', file: 'Inbox.dc.html', status: 'New idea', pitch: 'Every comment across platforms in one list, sorted into question, lead, praise and spam, with a reply draft in the brand\u2019s voice. Leads go to the client.', proof: 'Social suites bundle a reply inbox. CreatorFlow\u2019s work stops at publish today.', impact: 'Medium', effort: '2 wks', wave: '3' },
+      { num: '09', group: 'Deliver', name: 'Client results report', file: 'ClientReport.dc.html', status: 'Closes gap G14', pitch: 'A monthly report under the agency\u2019s logo: views, best videos, what worked and next month\u2019s plan, written by AI and emailed on the 1st. It proves the retainer is worth it.', proof: 'docs/35 G14: today the client never sees any results. Agencies expect white-label reports.', impact: 'High', effort: '1 wk', wave: '3' }
+    ];
+    const statusStyle = (s) => s.startsWith('New') ? 'background:#ededfb;color:#3f2fb0' : s.startsWith('Planned') ? 'background:rgba(47,98,201,.08);color:#2f62c9' : 'background:rgba(202,138,4,.1);color:#7a4a05';
+    const tab = this.state.tab;
+    const shown = F.filter((f) => tab === 'All' || f.group === tab).map((f) => ({ ...f, statusStyle: statusStyle(f.status) }));
+    const tabs = ['All', 'Create', 'Grow', 'Deliver'].map((label) => ({
+      label, pressed: String(tab === label),
+      style: tab === label ? 'background:#111113;color:#fff;border-color:#111113' : '',
+      pick: () => this.setState({ tab: label })
+    }));
+    const have = [
+      { label: '13-step pipeline' }, { label: 'Cheap, Motion, Premium modes' }, { label: 'Client approval portal' },
+      { label: 'YouTube, Instagram, Facebook, Threads' }, { label: 'Analytics and learning loop' }, { label: 'Content intel and opportunities' },
+      { label: 'Claude connector (MCP)' }, { label: 'In-app assistant' }, { label: 'Billing, plans, admin' },
+      { label: '12 video styles, credits', branch: true }, { label: 'Story Mode, multi-voice', branch: true }, { label: 'Mobile app M0', branch: true }
+    ];
+    const waves = [
+      { when: 'Wave 1 · now', title: 'Make more videos, faster', items: 'Create chat, Clip finder, Product to ad', why: 'No platform approvals needed. These work in simulation and sell on day one.' },
+      { when: 'Wave 2 · with go-live', title: 'Reach more people', items: 'Dub studio, Autopilot series, Trend radar', why: 'They build on the voice, schedule and intel modules that already exist.' },
+      { when: 'Wave 3 · after live data', title: 'Prove results, keep clients', items: 'Hook lab, Engagement inbox, Client report', why: 'They need live analytics and comment permissions from the platform reviews.' }
+    ];
+    return { shown, tabs, have, waves };
+  }
+}
+</script>
+</body>
+</html>

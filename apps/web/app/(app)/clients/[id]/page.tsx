@@ -13,6 +13,7 @@ import { Badge, Breadcrumbs, Button, Card, ErrorBanner, Field, Input, MODE_LABEL
 import { BrandLogoField } from '../../../../components/brand-logo';
 import { ClientExportCard, ClientOffboardingCard } from '../../../../components/client-offboarding';
 import { ClientResultsCard } from '../../../../components/client-results';
+import { ClientReportBuilder } from '../../../../components/client-report-builder';
 import { PlaybookCard } from '../../../../components/playbook-card';
 import { IntelCard } from '../../../../components/intel-card';
 import { SceneLibraryCard } from '../../../../components/scene-library';
@@ -205,6 +206,9 @@ export default function ClientDetail() {
           <IntelCard clientId={c.id} onUse={(o) => { const d = opportunityDefaults(o); setNp({ title: o.title.slice(0, 120), videoMode: '', topic: d.topic, opportunityId: o.id, targetSeconds: d.targetSeconds, platforms: d.platforms ?? c.defaultPlatforms, brief: d.brief }); setNewOpen(true); }} />
 
           <PlaybookCard clientId={c.id} clientName={c.name} />
+
+          {/* docs/38 §3.9: the client report builder (admins: report links, sections, branding, PDF, Send now). */}
+          {isAdmin && <ClientReportBuilder clientId={c.id} clientName={c.name} hasEmail={!!c.contactEmail} />}
 
           <SceneLibraryCard clientId={c.id} clientName={c.name} readOnly={!!c.archivedAt} />
 

@@ -32,7 +32,7 @@ export function parseWavHeader(buf: Buffer): WavInfo | null {
 const SR = 24_000; // the bed has nothing above ~3 kHz; FFmpeg resamples it to 48 kHz in the mix
 
 /** FR-REN-02 music library: generated beds, one per style (no licensing, deterministic, offline). */
-export type BedStyle = 'calm' | 'upbeat' | 'cinematic' | 'lofi';
+export type BedStyle = 'calm' | 'upbeat' | 'cinematic' | 'lofi' | 'suspense';
 
 interface Style {
   chords: number[][]; // MIDI notes per chord
@@ -56,6 +56,8 @@ const STYLES: Record<BedStyle, Style> = {
   cinematic: { chords: [[38, 50, 53, 57], [34, 46, 50, 53], [41, 48, 53, 57], [36, 48, 52, 55]], chordS: 6, xf: 2.5, pad: 1.1, bass: 0.3, swellHz: 0.04, beatS: null, kick: 0, hat: 0, arp: 0, wobble: 0 },
   // ii7–V7–Imaj7–vi7 in C at 80 bpm: warm sevenths, kick on 1 and 3, soft hats, tape wow.
   lofi: { chords: [[50, 53, 57, 60], [43, 53, 55, 59], [48, 52, 55, 59], [45, 52, 55, 60]], chordS: 3, xf: 0.6, pad: 0.8, bass: 0.2, swellHz: 0, beatS: 0.75, kick: 0.45, hat: 0.05, arp: 0, wobble: 0.004 },
+  // docs/37 phase D: i–bII–i–v in D phrygian, low and close, a slow heartbeat kick (every 1.6 s), a faint unsteady pitch.
+  suspense: { chords: [[38, 50, 53, 57], [39, 51, 54, 58], [38, 50, 53, 57], [45, 52, 57, 60]], chordS: 5, xf: 2, pad: 0.85, bass: 0.32, swellHz: 0.05, beatS: 0.8, kick: 0.42, hat: 0, arp: 0, wobble: 0.002 },
 };
 
 /**
