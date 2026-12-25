@@ -121,6 +121,8 @@ model Workspace {
   publishGraceMin       Int                @default(60) @map("publish_grace_min")
   /// docs/35 G23 (FR-BUD-04): regenerations a person may ask for per step and run. 0 = no limit.
   maxRegenerations      Int                @default(10) @map("max_regenerations")
+  /// AI models → Claude Code: null = off; else the model the signed-in `claude` CLI on this machine uses (sonnet | haiku | opus).
+  claudeCode            String?            @map("claude_code")
   notificationSettings  Json?              @map("notification_settings")
   aiMonthlyCap          Decimal            @default(60) @map("ai_monthly_cap") @db.Decimal(12, 2)
   aiRunCap              Decimal            @default(6) @map("ai_run_cap") @db.Decimal(12, 2)
@@ -287,6 +289,7 @@ model Project {
   extraFormats      String[]      @default([]) @map("extra_formats") // FR-REN-04: also render reframed copies in these formats
   aspectRatio       String        @default("9x16") @map("aspect_ratio") // docs/29 V9: the native format (9x16 | 16x9 | 1x1)
   motionTemplateKey String?       @map("motion_template_key") // docs/29 V10: workspace Motion template (latest version)
+  kind              String        @default("shorts") // migration 0094: shorts | story | audio (the home dashboard mode switch)
   version           Int           @default(1)
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -303,6 +306,7 @@ model Project {
 
   @@index([workspaceId])
   @@index([clientId, status])
+  @@index([workspaceId, kind], map: "projects_workspace_kind_idx")
   @@map("projects")
 }
 
@@ -339,7 +343,7 @@ model Video {
   language      String? // null = the project's
   voice         String?
   voiceSpeed    Decimal?    @map("voice_speed") @db.Decimal(3, 2) // null = the project's
-  music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | none; null = the brand kit decides
+  music         String? // FR-REN-02: calm | upbeat | cinematic | lofi | suspense | none; null = the brand kit decides
   captionStyle  String?     @map("caption_style") // docs/26: karaoke | word_pop | highlight | bounce | typewriter | clean; null = the brand kit decides
   sceneTrims    Json?       @map("scene_trims") // FR-REN-02: [{sceneNo, startMs, endMs}] cut in the final assembly only
   platforms     Platform[] // empty = the project's
@@ -352,6 +356,7 @@ model Video {
   lateDecidedAt DateTime?   @map("late_decided_at") @db.Timestamptz(3)
   budgetCap     Decimal?    @map("budget_cap") @db.Decimal(12, 6)
   costActual    Decimal     @default(0) @map("cost_actual") @db.Decimal(12, 6)
+  storyChapterNo Int?       @map("story_chapter_no") // docs/37: the chapter of the project's story this video is
   createdBy     String?     @map("created_by") @db.Uuid
   version       Int         @default(1)
   createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -2695,4 +2700,49 @@ model InboxSetting {
   updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("inbox_settings")
+}
+
+/// docs/37 Story Mode (migration 0090): a long 16:9 story. The project holds its chapters as videos
+/// (videos.story_chapter_no); this row holds the story bible and the chapter outline. FKs live in SQL.
+model Story {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  workspaceId   String   @map("workspace_id") @db.Uuid
+  clientId      String   @map("client_id") @db.Uuid
+  projectId     String   @unique @map("project_id") @db.Uuid
+  title         String
+  logline       String
+  idea          String
+  genre         String
+  style         String
+  language      String   @default("en")
+  minutes       Int
+  narratorVoice String   @map("narrator_voice")
+  bible         Json
+  chapters      Json
+  simulated     Boolean  @default(false)
+  providerId    String?  @map("provider_id")
+  promptVersion String?  @map("prompt_version")
+  fullCut       Json?    @map("full_cut") // docs/37 phase C: the joined full story (video, version, chapter marks, QC)
+  version       Int      @default(1)
+  createdBy     String?  @map("created_by") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([workspaceId, updatedAt], map: "stories_workspace_idx")
+  @@map("stories")
+}
+
+/// docs/37 phase D: a story character's reference picture, drawn once per look and reused by every scene they are in.
+model StoryCharacterRef {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  storyId     String   @map("story_id") @db.Uuid
+  characterId String   @map("character_id")
+  lookSha     String   @map("look_sha") // sha256 of the look text it was drawn from
+  assetId     String   @map("asset_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([storyId, characterId, lookSha], map: "story_character_refs_unique")
+  @@index([workspaceId], map: "story_character_refs_workspace_idx")
+  @@map("story_character_refs")
 }

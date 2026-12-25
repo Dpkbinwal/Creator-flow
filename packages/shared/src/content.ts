@@ -32,6 +32,10 @@ export const ScriptScene = z.object({
   sceneNo: z.number().int().min(1).max(20),
   text: z.string().trim().min(1).max(600), // narration for this scene
   caption: z.string().trim().min(1).max(60), // short on-screen caption
+  /** docs/37 phase B: who speaks this line (a story's `narrator` or a character id); captions break where it changes. */
+  speaker: z.string().trim().min(1).max(40).optional(),
+  /** docs/37 phase B: the voice that speaks this line, when not the video's own voice. Ignored if it can't speak the script's language. */
+  voice: z.string().trim().min(1).max(40).optional(),
 });
 /** docs/29 §9.2: the kind of opening line. The script step reports it, so the learning loop compares like with like. */
 export const HOOK_TYPES = ['question', 'bold_claim', 'statistic', 'pattern_interrupt', 'story', 'how_to'] as const;
@@ -168,7 +172,7 @@ export interface VoiceView {
   id: string; version: number; scriptId: string; scriptVersion: number; stale: boolean; voice: string; speed: number; language: string;
   providerId: string; alignerId: string; simulated: boolean; durationMs: number; audioUrl: string; words: WordTiming[]; createdAt: string;
   /** FR-VO-03: one line per script scene, with its span in the track (they tile the track). */
-  lines: { lineNo: number; text: string; startMs: number; endMs: number }[];
+  lines: { lineNo: number; text: string; startMs: number; endMs: number; /** docs/37 phase B: the voice that speaks this line. */ voice?: string }[];
 }
 export interface VoicePreview { audioUrl: string; durationMs: number; providerId: string; simulated: boolean }
 

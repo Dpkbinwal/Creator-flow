@@ -1,5 +1,5 @@
 // Typed API client for /api/v1 (docs/09). Same-origin; the session cookie is HttpOnly.
-import type { ApiErrorBody, AppearancePrefs, CaptionStyle, ErrorCode } from '@cf/shared';
+import type { ApiErrorBody, AppearancePrefs, CaptionStyle, ErrorCode, ProjectKind } from '@cf/shared';
 
 let csrfToken: string | null = null;
 export const setCsrf = (t: string | null) => { csrfToken = t; };
@@ -82,6 +82,8 @@ export interface Project { aspectRatio?: '9x16' | '16x9' | '1x1'; id: string; cl
   brief?: string | null;
   /** List view only: videos in the project (not cancelled), how many have a final render, how many are live. */
   videos?: { total: number; rendered: number; published: number };
+  /** Migration 0094: shorts | story | audio (the home mode switch). Optional so an older backend still type-checks. */
+  kind?: ProjectKind;
 }
 export interface Member { userId: string; email: string; name: string; role: Role; deactivated: boolean; lastLoginAt: string | null; lastActiveAt?: string | null; joinedAt?: string }
 export interface InviteView { id: string; email: string; name: string | null; role: Role; status: 'pending' | 'expired' | 'accepted' | 'revoked'; expiresAt: string; createdAt: string }
@@ -111,6 +113,8 @@ export interface Run {
 export interface RunSummary {
   id: string; projectId: string; projectTitle?: string; status: RunStatus; gateReason: string | null; templateKey: string;
   videoId?: string;
+  /** Migration 0094: the run's project kind (home mode switch). */
+  projectKind?: ProjectKind;
   costActual: number; startedAt: string; finishedAt: string | null; progress: { done: number; total: number }; currentNode: string | null;
 }
 /** GET /runs/stats (docs/35 G24): over every run, not a page. */

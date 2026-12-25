@@ -582,13 +582,13 @@ export class RunsService implements OnModuleInit {
     });
     const runs = rows.slice(0, limit);
     const nextCursor = rows.length > limit ? runs[runs.length - 1]!.id : null;
-    const titles = new Map((await this.prisma.project.findMany({ where: { id: { in: runs.map((r) => r.projectId) } }, select: { id: true, title: true } })).map((p) => [p.id, p.title]));
+    const projs = new Map((await this.prisma.project.findMany({ where: { id: { in: runs.map((r) => r.projectId) } }, select: { id: true, title: true, kind: true } })).map((p) => [p.id, p]));
     return {
       items: runs.map((r) => {
         const enabled = r.steps.filter((s) => s.status !== 'disabled');
         const current = enabled.find((s) => !['succeeded', 'skipped'].includes(s.status));
         return {
-          id: r.id, projectId: r.projectId, videoId: r.videoId, projectTitle: titles.get(r.projectId), status: r.status, gateReason: r.gateReason,
+          id: r.id, projectId: r.projectId, videoId: r.videoId, projectTitle: projs.get(r.projectId)?.title, projectKind: projs.get(r.projectId)?.kind ?? 'shorts', status: r.status, gateReason: r.gateReason,
           templateKey: r.templateKey, costActual: Number(r.costActual), startedAt: r.startedAt, finishedAt: r.finishedAt,
           progress: { done: enabled.filter((s) => ['succeeded', 'skipped'].includes(s.status)).length, total: enabled.length },
           currentNode: current?.node ?? null,

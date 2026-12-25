@@ -29,8 +29,8 @@ function cameraFor(movement: string, seed: string): Camera {
   const room = (z: number) => (1 - 1 / z) / 2;
   switch (m) {
     case 'static':
-      // Imperceptible breathing so QC's freeze detection does not flag an intentional hold.
-      return { zoom: '(1.01+0.012*e)', dx: '0', dy: '0', rot: '0', key: '0' };
+      // A calm hold that still breathes: a slow 5 % push. (An imperceptible one read as a frozen picture on screen.)
+      return { zoom: '(1.01+0.05*e)', dx: `(${driftX}*0.5*e)`, dy: `(${driftY}*0.5*e)`, rot: '0', key: '0' };
     case 'pull-out':
     case 'pull out':
       return { zoom: '(1.16-0.16*e)', dx: `(${driftX}*(1-e))`, dy: `(${driftY}*(1-e))`, rot: '0', key: '0' };
@@ -85,11 +85,13 @@ function cinematicCamera(seed: string): Camera {
  * The perspective filter maps 4 source points to the output corners. The window is (W/z × H/z) around the centre
  * (W/2 + dx·W, H/2 + dy·H), rotated by rot, with its top edge narrowed by `key`.
  */
-function perspectiveFilter(cam: Camera, frames: number): string {
+function perspectiveFilter(cam: Camera, frames: number, interpolation: 'cubic' | 'linear' = 'cubic'): string {
   const last = Math.max(1, frames - 1);
-  // Variables available per frame: W, H, on (output frame index). p = linear progress, e = eased (sine in-out).
+  // Variables available per frame: W, H, on (output frame index). p = linear progress, e = eased progress: mostly
+  // linear with a soft sine ease, so the camera never stops dead at a scene's start or end (a full ease-in-out made
+  // every short scene open and close on a near-frozen second, which read as stutter across cuts).
   const p = `(on/${last})`;
-  const e = `((1-cos(3.14159265*${p}))/2)`;
+  const e = `(0.6*${p}+0.4*(1-cos(3.14159265*${p}))/2)`;
   const sub = (s: string) => s.replace(/\be\b/g, e).replace(/\bp\b/g, p);
   const z = sub(cam.zoom);
   const cx = `(W/2+${sub(cam.dx)}*W)`;
@@ -109,7 +111,7 @@ function perspectiveFilter(cam: Camera, frames: number): string {
   const [x2, y2] = corner(-1, 1);
   const [x3, y3] = corner(1, 1);
   const q = (s: string) => `'${s}'`;
-  return `perspective=x0=${q(x0)}:y0=${q(y0)}:x1=${q(x1)}:y1=${q(y1)}:x2=${q(x2)}:y2=${q(y2)}:x3=${q(x3)}:y3=${q(y3)}:interpolation=cubic:sense=source:eval=frame`;
+  return `perspective=x0=${q(x0)}:y0=${q(y0)}:x1=${q(x1)}:y1=${q(y1)}:x2=${q(x2)}:y2=${q(y2)}:x3=${q(x3)}:y3=${q(y3)}:interpolation=${interpolation}:sense=source:eval=frame`;
 }
 
 /** Replaces the `t` (seconds) variable — perspective has no `t`, only `on`. */
@@ -119,15 +121,27 @@ export function frameCount(durationMs: number, fps: number): number {
   return Math.max(1, Math.round((durationMs * fps) / 1000));
 }
 
+/**
+ * The camera moves over a picture this much larger than the output, then the frame is scaled down: a slow sub-pixel
+ * move sampled at output size shimmers in a few-frame rhythm (measured as an uneven 0.14 / 0.19 / 0.25 step pattern),
+ * which looks like a low frame rate.
+ */
+export const KB_SUPERSAMPLE = 1.5;
+const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+
 /** Filter chain for a Ken Burns clip from a still of any size. */
 export function kenBurnsFilter(o: { width: number; height: number; fps: number; frames: number; movement: string; seed: string }): string {
   const cam = cameraFor(o.movement, o.seed);
+  const sw = even(o.width * KB_SUPERSAMPLE);
+  const sh = even(o.height * KB_SUPERSAMPLE);
   return [
-    `scale=${o.width}:${o.height}:force_original_aspect_ratio=increase:flags=lanczos`,
-    `crop=${o.width}:${o.height}`,
+    `scale=${sw}:${sh}:force_original_aspect_ratio=increase:flags=lanczos`,
+    `crop=${sw}:${sh}`,
     'setsar=1',
     'format=yuv444p',
-    withSeconds(perspectiveFilter(cam, o.frames), o.fps),
+    // Linear is enough on the larger picture (as smooth as cubic, measured) and ~25 % faster.
+    withSeconds(perspectiveFilter(cam, o.frames, 'linear'), o.fps),
+    `scale=${o.width}:${o.height}:flags=area`,
     'format=yuv420p',
   ].join(',');
 }

@@ -159,6 +159,11 @@ const schema = z.object({
   // automatic dummy key. Set AI_SIMULATE=false once real keys and live adapters are in place.
   AI_SIMULATE: z.enum(['true', 'false']).default('true'),
   LOCAL_GPU: z.enum(['true', 'false']).default('false'), // S1: this laptop has no NVIDIA GPU
+  // Claude Code on this laptop (AI models → Claude Code). Unset = find the installed `claude` CLI. Tests point it at a
+  // fake script (.mjs/.js, run with node) and the engine refuses anything else under NODE_ENV=test.
+  CLAUDE_CODE_BIN: z.preprocess(emptyToUndefined, z.string().optional()),
+  CLAUDE_CODE_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(3), // CLI calls at once in this process
+  CLAUDE_CODE_TIMEOUT_MS: z.coerce.number().int().positive().default(170_000),
   BREAKER_THRESHOLD: z.coerce.number().int().positive().default(5), // failures …
   BREAKER_WINDOW_MS: z.coerce.number().int().positive().default(120_000), // … within this window open the circuit
   BREAKER_COOLDOWN_MS: z.coerce.number().int().positive().default(60_000), // then one probe is allowed (half-open)

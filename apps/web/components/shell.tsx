@@ -8,6 +8,7 @@ import { api, ApiError, type Client, type Me, type Project, atLeast } from '../l
 import { useCreateWorkspace, useSwitchWorkspace } from '../lib/workspaces';
 import { Dialog } from './dialog';
 import { Icon, type IconName } from './icons';
+import { KindMark } from './home-mode';
 import { Badge, Button, ErrorBanner, Field, Input, MODE_LABEL, Select } from './ui';
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ');
@@ -93,7 +94,7 @@ export function WorkspaceMenu({ me, clientCount, projectCount }: { me: Me; clien
         <span aria-hidden className="flex flex-col text-fg-3"><Icon name="up" className="-mb-1 h-3 w-3" /><Icon name="down" className="h-3 w-3" /></span>
       </button>
       {open && (
-        <div role="menu" aria-label="Workspace" className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-[12px] border border-line bg-surface shadow-xl animate-menu-in">
+        <div role="menu" aria-label="Workspace" className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-[12px] border border-line bg-surface-solid shadow-xl animate-menu-in">
           <div className="border-b border-line bg-surface-2/60 px-3 py-3">
             <p className="text-xs font-medium uppercase tracking-[0.06em] text-fg-3">Workspace</p>
             <p className="mt-1 truncate font-semibold">{ws.name}</p>
@@ -154,7 +155,7 @@ export function WorkspaceMenu({ me, clientCount, projectCount }: { me: Me; clien
 }
 
 // ───────── project switcher (the "Project:" line in the Create section) ─────────
-export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Project[]; currentId: string | null; onPick: (id: string) => void }) {
+export function ProjectSwitcher({ projects, currentId, onPick, empty }: { projects: Project[]; currentId: string | null; onPick: (id: string) => void; empty?: { text: string; href: string } }) {
   const { open, setOpen, root, trigger } = usePopover();
   const [q, setQ] = useState('');
   const current = projects.find((p) => p.id === currentId);
@@ -165,7 +166,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
   useEffect(() => { if (!open) setQ(''); }, [open]);
 
   if (!projects.length) {
-    return <Link href="/projects" className="mx-0.5 mb-1 block rounded-ctl border border-dashed border-line-2 px-2.5 py-2 text-xs text-fg-3 hover:text-fg">Create a project to use the studios</Link>;
+    return <Link href={empty?.href ?? '/projects'} className="mx-0.5 mb-1 block rounded-ctl border border-dashed border-line-2 px-2.5 py-2 text-xs text-fg-3 hover:text-fg">{empty?.text ?? 'Create a project to use the studios'}</Link>;
   }
   return (
     <div ref={root} className="relative mx-0.5 mb-1">
@@ -178,7 +179,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
         title="Switch the project the studios open"
         className={cx('flex w-full items-center gap-2 rounded-ctl border px-2.5 py-1.5 text-left transition-colors', open ? 'border-line-2 bg-surface-2' : 'border-line hover:border-line-2 hover:bg-surface-2')}
       >
-        <Icon name="folder" className="h-3.5 w-3.5 shrink-0 text-fg-3" />
+        {current ? <KindMark kind={current.kind ?? 'shorts'} /> : <Icon name="folder" className="h-3.5 w-3.5 shrink-0 text-fg-3" />}
         <span className="min-w-0 flex-1 leading-tight">
           <span className="block truncate text-sm text-fg">{current?.title ?? 'Choose a project'}</span>
           {current?.client?.name && <span className="block truncate text-[11px] text-fg-3">{current.client.name}</span>}
@@ -186,7 +187,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
         <span className="shrink-0 text-[11px] text-fg-3">Switch</span>
       </button>
       {open && (
-        <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-[12px] border border-line bg-surface shadow-xl animate-menu-in">
+        <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-50 overflow-hidden rounded-[12px] border border-line bg-surface-solid shadow-xl animate-menu-in">
           <label className="flex items-center gap-2 border-b border-line px-3 py-2">
             <Icon name="search" className="h-4 w-4 text-fg-3" />
             <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a project or client" aria-label="Find a project" className="min-w-0 flex-1 bg-transparent text-sm focus:outline-none" />
@@ -198,7 +199,7 @@ export function ProjectSwitcher({ projects, currentId, onPick }: { projects: Pro
                 <button type="button" onClick={() => { onPick(p.id); setOpen(false); }} className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface-2">
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] bg-surface-3 text-[10.5px] font-semibold text-fg-2">{initials(p.client?.name ?? p.title)}</span>
                   <span className="min-w-0 flex-1 leading-tight">
-                    <span className="block truncate text-sm">{p.title}</span>
+                    <span className="flex items-center gap-1.5"><KindMark kind={p.kind ?? 'shorts'} /><span className="truncate text-sm">{p.title}</span></span>
                     <span className="block truncate text-xs text-fg-3">{p.client?.name}</span>
                   </span>
                   {p.id === currentId && <Icon name="check" className="h-4 w-4 text-accent" />}

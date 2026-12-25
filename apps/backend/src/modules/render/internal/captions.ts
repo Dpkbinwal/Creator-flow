@@ -17,6 +17,8 @@ export interface CaptionsInput {
   maxCharsPerLine?: number;
   /** docs/26: the animated look. Default karaoke (the original style, output unchanged). */
   style?: CaptionStyle;
+  /** docs/37 phase B: times (seconds) where another speaker starts. A caption never runs across one. */
+  breaks?: number[];
 }
 
 /** CSS hex colour (#rgb, #rrggbb, #rrggbbaa) → ASS &HAABBGGRR. Unknown formats fall back to `fallback`. */
@@ -62,8 +64,8 @@ interface Phrase {
   lines: WordTiming[][];
 }
 
-/** Greedy phrasing: ≤ 2 lines of ≤ maxChars, breaking early at sentence punctuation and at pauses. */
-function phrase(words: WordTiming[], maxChars: number): Phrase[] {
+/** Greedy phrasing: ≤ 2 lines of ≤ maxChars, breaking early at sentence punctuation, at pauses and where the speaker changes. */
+function phrase(words: WordTiming[], maxChars: number, breaks: number[] = []): Phrase[] {
   const out: Phrase[] = [];
   let lines: WordTiming[][] = [[]];
   const len = (l: WordTiming[]) => l.reduce((a, w, i) => a + clean(w.w).length + (i ? 1 : 0), 0);
@@ -86,8 +88,9 @@ function phrase(words: WordTiming[], maxChars: number): Phrase[] {
     const next = words[i + 1];
     const endsSentence = /[.!?…]["')\]]*$/.test(w.w);
     const pause = next ? next.s - w.e > 0.6 : false;
+    const turn = next ? breaks.some((b) => b > w.s && b <= next.s + 0.05) : false;
     const softBreak = /[,;:–—]["')\]]*$/.test(w.w) && len(lines.flat()) >= maxChars * 0.6;
-    if (endsSentence || pause || softBreak) flush();
+    if (endsSentence || pause || softBreak || turn) flush();
   }
   flush();
   return out;
@@ -191,7 +194,7 @@ function styledCaptions(input: CaptionsInput, style: Exclude<CaptionStyle, 'kara
   const accent = assRgb(accentCss, '#FFD400');
 
   const words = [...input.words].filter((w) => Number.isFinite(w.s) && Number.isFinite(w.e)).sort((a, b) => a.s - b.s);
-  let phrases = phrase(words, maxChars);
+  let phrases = phrase(words, maxChars, input.breaks);
   if (style === 'word_pop') phrases = beats(phrases, 3);
 
   const events: string[] = [];
@@ -280,7 +283,7 @@ export function captionsAss(input: CaptionsInput): string {
   ];
 
   const words = [...input.words].filter((w) => Number.isFinite(w.s) && Number.isFinite(w.e)).sort((a, b) => a.s - b.s);
-  const phrases = phrase(words, maxChars);
+  const phrases = phrase(words, maxChars, input.breaks);
   const events: string[] = [];
   phrases.forEach((p, pi) => {
     const [start, end] = span(phrases, pi, input.durationMs);
