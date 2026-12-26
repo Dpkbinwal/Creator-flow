@@ -38,8 +38,12 @@ export class RealtimeGateway implements OnApplicationBootstrap, OnModuleDestroy 
     });
 
     this.io.use(async (socket, next) => {
-      const token = parseCookies(socket.handshake.headers.cookie)['cf_session'];
-      const s = await this.sessions.resolve(token).catch(() => null);
+      // docs/35 B1: the mobile app sends its bearer access token in the handshake (`auth: { token }`) instead of a cookie.
+      const cookie = parseCookies(socket.handshake.headers.cookie)['cf_session'];
+      const bearer = (socket.handshake.auth as { token?: unknown } | undefined)?.token;
+      const s = cookie
+        ? await this.sessions.resolve(cookie).catch(() => null)
+        : typeof bearer === 'string' ? await this.sessions.resolve(bearer, 'bearer').catch(() => null) : null;
       if (!s) return next(new Error('UNAUTHENTICATED'));
       if (!s.workspaceId || (s.workspaceStatus !== 'active' && !s.impersonatorUserId)) return next(new Error('NO_WORKSPACE')); // reconnects after a switch
       socket.data.workspaceId = s.workspaceId;

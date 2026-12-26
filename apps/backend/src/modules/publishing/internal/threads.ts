@@ -11,6 +11,7 @@
 import { PermanentError, TransientError } from '@cf/shared';
 import { Graph, insightValues, type Fetch } from './meta-graph';
 import { ENGAGEMENT_SCOPES, type AccountRef, type Handle, type PlatformAdapter, type PostMetrics, type RemoteComment, type RemoteStatus, type Tokens, type UploadInput } from './platforms';
+import { publishError } from './publish-errors';
 
 export const THREADS_SCOPES = ['threads_basic', 'threads_content_publish', 'threads_manage_insights'];
 export interface ThreadsConfig { appId: string; appSecret: string; redirectUri: string; graphBase: string }
@@ -34,7 +35,7 @@ export class ThreadsAdapter implements PlatformAdapter {
   }
 
   private token(account: AccountRef) {
-    if (!account.accessToken) throw PermanentError('Threads: no access token (reconnect the account).');
+    if (!account.accessToken) throw publishError('reconnect', 'Threads: no access token (reconnect the account).');
     return account.accessToken;
   }
 

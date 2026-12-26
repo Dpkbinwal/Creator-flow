@@ -330,6 +330,8 @@ export interface StoryboardInput {
   aspect?: '9x16' | '16x9' | '1x1';
   /** docs/37 Story Mode: the story bible (one fixed look per character and place) and, per scene, who and where. */
   story?: { style: string; bible: string[]; scenes: { sceneNo: number; subject: string; shot: string }[] } | null;
+  /** docs/34: the video's named style (lines for the writer, and the one-line style every scene prompt starts with). */
+  videoStyle?: { lines: string[]; style: string } | null;
 }
 
 const STYLES = ['Warm cinematic realism, soft morning light', 'Clean minimal studio look, pastel palette', 'Documentary handheld feel, natural colour', 'Bold graphic style, high contrast'];
@@ -367,6 +369,7 @@ export const storyboardPrompt: Prompt<StoryboardInput, z.infer<typeof Storyboard
   render: (i) => [
     `Title: ${i.title}`, i.niche ? `Niche: ${i.niche}` : '', `Brand tone: ${i.tone ?? 'not set'}`, i.guidance ? `Guidance: ${i.guidance}` : '',
     i.aspect && i.aspect !== '9x16' ? `Format: ${FORMAT_WORDS[i.aspect]} (not vertical): frame every scene for it.` : '',
+    ...(i.videoStyle?.lines ?? []),
     ...(i.look?.lines ?? []),
     ...(i.story ? [
       `Story chapter. Style for every scene: ${i.story.style}.`,
@@ -380,7 +383,7 @@ export const storyboardPrompt: Prompt<StoryboardInput, z.infer<typeof Storyboard
   simulate: (i) => {
     const r = rng(`story|${i.seed}|${i.title}|${i.guidance ?? ''}`);
     const picked = pick(r, STYLES);
-    const style = i.story?.style ?? i.look?.style ?? picked;
+    const style = i.story?.style ?? i.videoStyle?.style ?? i.look?.style ?? picked;
     const durations = fitDurations(i.scenes.map((s) => s.estMs), i.totalMs);
     const scenes = i.scenes.map((s, k) => ({ ...sceneFromScript(r, s, style, i.guidance, { aspect: i.aspect, story: i.story?.scenes.find((x) => x.sceneNo === s.sceneNo) ?? null }), durationMs: durations[k] }));
     return {

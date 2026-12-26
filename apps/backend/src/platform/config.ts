@@ -35,6 +35,9 @@ const schema = z.object({
   ),
   COOKIE_SECURE: z.preprocess(emptyToUndefined, z.enum(['true', 'false']).optional()),
   SESSION_TTL_DAYS: z.coerce.number().positive().default(7),
+  // docs/35 B1: the mobile app's access token (bearer) is short-lived; its refresh token rotates on every use.
+  MOBILE_ACCESS_TTL_MIN: z.coerce.number().positive().default(60),
+  MOBILE_REFRESH_TTL_DAYS: z.coerce.number().positive().default(60),
   LOGIN_RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(20),
   LOCKOUT_THRESHOLD: z.coerce.number().int().positive().default(5),
   LOCKOUT_MINUTES: z.coerce.number().positive().default(15),
@@ -126,6 +129,10 @@ const schema = z.object({
   // G2: Premium video (image-to-video, so the scene's still is the first frame) and stock footage.
   REPLICATE_BASE_URL: z.string().url().default('https://api.replicate.com/v1'),
   REPLICATE_VIDEO_MODEL: z.string().default('wan-video/wan-2.1-i2v-480p'),
+  // docs/34: fal.ai queue API (style keyframes + image-to-video). FAL_KEY is the PLATFORM's key: credit-billed style
+  // tiers run on it when the workspace has no fal key of its own (Enterprise BYOK stores one per workspace).
+  FAL_QUEUE_URL: z.string().url().default('https://queue.fal.run'),
+  FAL_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   PEXELS_BASE_URL: z.string().url().default('https://api.pexels.com'),
   PIXABAY_BASE_URL: z.string().url().default('https://pixabay.com/api'),
   // In-app assistant (Phase F5). The PLATFORM pays: this key is CreatorFlow's own, never a workspace's. Unset = the

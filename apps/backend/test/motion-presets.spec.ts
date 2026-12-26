@@ -30,6 +30,8 @@ const SAMPLES: Record<PresetId, { slots: unknown; narration: string }> = {
   chat: { slots: { messages: [{ from: 'them', text: 'How do you post daily?' }, { from: 'me', text: 'I batch film on Sundays.' }, { from: 'them', text: 'That simple?' }] }, narration: 'How do you post daily? I batch film on Sundays.' },
   quote: { slots: { quote: 'Done is better than perfect', by: 'Every creator who ships' }, narration: 'Done is better than perfect' },
   sketch: { slots: { title: 'The 3-step plan', points: ['Pick one platform', 'Post daily', 'Double down'] }, narration: 'Pick one platform. Post daily. Double down.' },
+  comic_panel: { slots: { title: 'Monday, 6 a.m.', panels: ['The alarm rings.', 'One coffee later…', 'Four videos filmed!'] }, narration: 'The alarm rings. One coffee later, four videos filmed.' },
+  lowpoly_3d: { slots: { title: 'Level up your feed', subtitle: 'One clip a day', shape: 'gem' }, narration: 'Level up your feed with one clip a day' },
 };
 
 let svc: RenderService;

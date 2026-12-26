@@ -146,7 +146,7 @@ export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
 /** refunded = paid, then refunded in full (credit notes). */
 export const INVOICE_STATUSES = ['paid', 'open', 'failed', 'void', 'refunded'] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
-export const INVOICE_KINDS = ['subscription', 'renewal', 'upgrade'] as const;
+export const INVOICE_KINDS = ['subscription', 'renewal', 'upgrade', 'credits'] as const;
 export type InvoiceKind = (typeof INVOICE_KINDS)[number];
 /** Simulated test cards, like a payment provider's test mode. */
 export const SIM_CARDS = { '4242': { brand: 'Visa', outcome: 'succeeds' }, '0002': { brand: 'Visa', outcome: 'declines' } } as const;
@@ -163,6 +163,8 @@ export const CheckoutBody = z.union([
     coupon: z.string().trim().toUpperCase().max(40).optional(),
   }).strict(),
   z.object({ mode: z.literal('card') }).strict(),
+  /** docs/34 §4: buy a credit pack (one-time; GST like a plan). */
+  z.object({ mode: z.literal('credits'), packId: z.enum(['pack_1k', 'pack_5k', 'pack_20k']) }).strict(),
 ]);
 export type CheckoutBody = z.infer<typeof CheckoutBody>;
 /** Downgrades (and moving to Free) take effect at the end of the period: nothing to pay now. */

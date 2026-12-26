@@ -208,7 +208,7 @@ describe('reliability (FR-PUB-06..08)', () => {
     const p = await waitPost(s, r.body.items[0].id, (x) => x.status === 'published');
     expect(await simPosts(fb.externalId)).toBe(1);
     const ev = (await get(s, `/posts/${p.id}/attempts`)).body.items[0].events.map((e: { message: string }) => e.message).join(' | ');
-    expect(ev).toMatch(/Will retry: Timed out.*already published \(recovered\)/);
+    expect(ev).toMatch(/Unconfirmed, will check before retrying: Could not confirm the publish: Timed out.*already published \(recovered\)/);
   });
 
   it('TC-PUB-03: Instagram daily limit reached → held with the reason and the next slot', async () => {

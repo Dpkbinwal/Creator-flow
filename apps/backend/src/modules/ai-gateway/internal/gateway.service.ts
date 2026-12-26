@@ -186,9 +186,11 @@ export class AiGatewayService {
     const overrides = await this.overrides.all(ws);
     // FR-MOT-02: a project can prefer a provider (e.g. its Motion HTML writer). It goes first, but every rule below
     // (mode, free tiers, key, quota, breaker, budget) still applies, and the rest of the route stays as the fallback.
-    const routed = claudeCodeFirst(capability, scope.prefer && providerDef(scope.prefer)?.capabilities.includes(capability)
-      ? [scope.prefer, ...route.order.filter((id) => id !== scope.prefer)]
-      : route.order);
+    // docs/34 §3: a style's ordered list works the same way, ahead of the single preference; Claude Code still goes first when it is on.
+    const preferred = [...(scope.preferList ?? []), ...(scope.prefer ? [scope.prefer] : [])]
+      .filter((id, i, a) => a.indexOf(id) === i && providerDef(id)?.capabilities.includes(capability));
+    const paidOk = new Set(scope.paidStyle ? scope.preferList ?? [] : []);
+    const routed = claudeCodeFirst(capability, preferred.length ? [...preferred, ...route.order.filter((id) => !preferred.includes(id))] : route.order);
     // docs/29 §5.3: providers that can use more of the request (e.g. a character reference) go first.
     const ranked = rank(routed, (id) => { const d = providerDef(id); const f = d ? fit(d, request) : null; return f?.ok ? f.score : 0; });
     const deferred = deferBusyLocalVoice(ranked, capability, (id) => providerDef(id)?.tier === 'local', localVoiceBacklog(), config.VOICE_BACKLOG_MAX);
@@ -199,7 +201,7 @@ export class AiGatewayService {
       const catalogDef = providerDef(id);
       if (!catalogDef || !catalogDef.capabilities.includes(capability)) continue;
       const def = OverridesService.apply(catalogDef, overrides.get(id));
-      if (!tierAllowed(def.tier, route.mode)) { skipped.push(`${def.label}: not allowed in this mode`); continue; }
+      if (!tierAllowed(def.tier, route.mode) && !paidOk.has(id)) { skipped.push(`${def.label}: not allowed in this mode`); continue; }
       if (project?.noFreeTiers && def.tier === 'cloud_free') { skipped.push(`${def.label}: free tiers are off for this project`); continue; }
       // docs/29 §5.3: licence, language, vision and reference requirements, in one place (capabilities.ts).
       const f = fit(def, request);
@@ -238,6 +240,8 @@ export class AiGatewayService {
         if (costUsd > 0) metrics.aiCostUsd.inc({ provider: id }, costUsd);
         return {
           data: data as T, capability, providerId: id, model: def.model, costUsd, latencyMs, units, holdId, simulated,
+          // docs/34 §4: credits pay for paid style calls on the platform's key; a workspace's own key (BYOK) pays the vendor.
+          ...(scope.paidStyle && costUsd > 0 && !(await this.keys.state(ws, id)).own ? { paidStyle: true } : {}),
           notes: [...(incidents.length ? [`${stepLabel}: used backup provider ${def.label} (${incidents.join('; ')})`] : []), ...(fitNote ? [`${stepLabel}: ${fitNote}`] : []), ...(deferred.note && def.tier !== 'local' ? [`${stepLabel}: ${deferred.note}`] : [])],
         };
       } catch (e) {
@@ -284,7 +288,7 @@ export class AiGatewayService {
         return { data: r.text, units: r.units, simulated: false };
       }
       if (request.kind === 'image' && live.image) {
-        const r = await live.image({ prompt: request.prompt, width: request.width, height: request.height, seed: `${def.id}|${request.seed}`, ...(request.reference ? { reference: request.reference } : {}) }, key.secret!, signal);
+        const r = await live.image({ prompt: request.prompt, width: request.width, height: request.height, seed: `${def.id}|${request.seed}`, ...(request.reference ? { reference: request.reference } : {}), ...(request.negativePrompt ? { negativePrompt: request.negativePrompt } : {}), ...(request.lora ? { lora: request.lora } : {}) }, key.secret!, signal);
         return { data: r.data, units: r.units, simulated: false };
       }
       if (request.kind === 'speech' && live.speech) {
@@ -300,7 +304,7 @@ export class AiGatewayService {
         return { data: r.data, units: r.units, simulated: false };
       }
       if (request.kind === 'video' && live.video) {
-        const r = await live.video({ png: request.png, prompt: request.prompt, durationMs: request.durationMs, width: request.width, height: request.height, fps: request.fps, seed: `${def.id}|${request.seed}` }, key.secret!, signal);
+        const r = await live.video({ png: request.png, prompt: request.prompt, durationMs: request.durationMs, width: request.width, height: request.height, fps: request.fps, seed: `${def.id}|${request.seed}`, ...(request.negativePrompt ? { negativePrompt: request.negativePrompt } : {}) }, key.secret!, signal);
         return { data: r.data, units: r.units, simulated: false };
       }
       if (request.kind === 'stock' && live.stock) {

@@ -68,13 +68,18 @@ export class SessionGuard implements CanActivate {
     const cookie = req.cookies?.[SESSION_COOKIE];
     // docs/29 §6.1: automation authenticates with an API key instead of a session (no cookie, so no CSRF to check).
     // docs/29 §6.2: OAuth access tokens (cfo_…) from remote MCP clients take the same path, with their own lookup.
-    const bearer = /^Bearer\s+(cf[ko]_[\w-]+)$/.exec(req.header('authorization') ?? '')?.[1];
-    if (!cookie && bearer) return this.viaApiKey(req, bearer, meta, ctx);
-    const s = await this.sessions.resolve(cookie);
-    if (!s) { challenge(ctx); throw Errors.unauthenticated(); }
+    // docs/35 B1: the mobile app's access tokens (cfm_…) are sessions too, sent as a bearer header: no cookie, no CSRF.
+    const bearer = /^Bearer\s+(cf[kom]_[\w-]+)$/.exec(req.header('authorization') ?? '')?.[1];
+    if (!cookie && bearer && !bearer.startsWith('cfm_')) return this.viaApiKey(req, bearer, meta, ctx);
+    const viaBearer = !cookie && !!bearer;
+    const s = await this.sessions.resolve(viaBearer ? bearer : cookie, viaBearer ? 'bearer' : 'cookie');
+    if (!s) {
+      challenge(ctx, viaBearer ? 'error="invalid_token"' : undefined);
+      throw Errors.unauthenticated(viaBearer ? 'The access token is invalid or expired. Refresh it, or sign in again.' : undefined);
+    }
 
     const mutating = !SAFE_METHODS.has(req.method);
-    if (mutating) {
+    if (mutating && !viaBearer) {
       const header = req.header('x-csrf-token');
       if (!header || !sameToken(header, s.csrfToken)) throw Errors.forbidden('Missing or invalid CSRF token.');
       if (s.readOnly && !meta<boolean>(READONLY_OK_KEY)) throw Errors.readOnly();
@@ -82,6 +87,7 @@ export class SessionGuard implements CanActivate {
 
     const platformMin = meta<Exclude<PlatformRole, 'none'> | undefined>(PLATFORM_KEY);
     if (platformMin) {
+      if (viaBearer) throw Errors.forbidden('The Admin Panel is not available in the mobile app.');
       // Platform routes never act inside a support session: end support mode first.
       if (s.impersonatorUserId || PLATFORM_RANK[s.platformRole] < PLATFORM_RANK[platformMin]) throw Errors.forbidden();
       if (platformAdminIps.length && !platformAdminIps.includes(clientIp(req) ?? '')) throw Errors.forbidden('The Admin Panel is not available from this network.');

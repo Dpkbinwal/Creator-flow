@@ -18,6 +18,7 @@
 - **Auth:**
   - Team users authenticate with a session cookie (`HttpOnly`, `Secure`, `SameSite=Lax`).
   - Every mutating request needs a CSRF token header (`X-CSRF-Token`).
+  - **Mobile app** (docs/35 B1): `Authorization: Bearer cfm_…` from `POST /auth/token`. No cookie, so no CSRF header. A 401 carries `WWW-Authenticate: Bearer error="invalid_token"`: refresh, then retry once. The Admin Panel (`/platform/*`) refuses bearer tokens.
 - **Review portal:** uses `Authorization: Review <token>`, a signed, scoped token sent from the review link.
 - **Idempotency:** mutating POSTs accept an `Idempotency-Key` header. Repeating a request with the same key returns the original response for 24 h.
 - **Concurrency:** resources with a `version` return an `ETag`. Updates must send `If-Match`, and a mismatch returns `412 PRECONDITION_FAILED`.
@@ -68,6 +69,9 @@
 | POST | `/auth/password/forgot` | public | `{email}` → always `{ok:true}`; sends a 1 h reset link if the account exists |
 | POST | `/auth/password/reset` | public | `{token, password}` → new password; signs out every device |
 | POST | `/auth/logout` | any, no workspace | End the session (also allowed in the support view) |
+| POST | `/auth/token` | public | Mobile sign-in: `{email, password, deviceName?}` → `{tokens: {accessToken (cfm_, 60 min), refreshToken (cfr_, 60 days), expiresAt, refreshExpiresAt}, profile}`. 403 when the account has no workspace (the app has no Admin Panel). Same rate limit, lockout and audit as `/auth/login` |
+| POST | `/auth/token/refresh` | public | `{refreshToken}` → new `{tokens, profile}`; both tokens rotate. Re-using an old refresh token ends the session; 401 means sign in again |
+| DELETE | `/auth/token` | any, no workspace, bearer only | Mobile sign-out (204) |
 | GET | `/me` | any, no workspace | Profile, current workspace and role, `workspaces[]`, `platformRole`, `emailVerified`, `impersonation`, CSRF token |
 | PATCH | `/me` | any, no workspace | Update name, locale, `themePref` |
 | POST | `/auth/switch-workspace` | any, no workspace | `{workspaceId}` → session moves; the CSRF token rotates (403 in the support view) |
@@ -246,7 +250,7 @@ Posts (§2.7) also carry `aiDisclosure` (default `true`), the platform's AI-cont
 | GET · POST | `/projects/:id/videos` | EDT+ | List (with counts per status) · create a video (all fields optional; empty = the project's) |
 | GET · PATCH | `/videos/:videoId` | EDT+ | Detail with effective settings and which ones it overrides · edit (If-Match; `null` = back to the project's) |
 | POST | `/videos/:videoId/cancel` | EDT+ | Cancel a video with no active run and no live posts |
-| GET · POST | `/videos/:videoId/…` (ideas, ideas/:ideaId/choose, scripts, scripts/:v, scripts/:v/restore, storyboard, voice, voice/preview, studio, versions, video-mode, runs) | EDT+ | Per-video versions of the content, production and run routes; the `/projects/:id/…` ones act on the newest video |
+| GET · POST | `/videos/:videoId/…` (ideas, ideas/:ideaId/choose, scripts, scripts/:v, scripts/:v/restore, storyboard, voice, voice/preview, studio, versions, video-mode, runs) | EDT+ | Per-video versions of the content, production and run routes; the `/projects/:id/…` ones act on the newest video. `GET …/studio?lite=1` (docs/35 B5) answers the same shape for phones: no Motion scene previews, only the newest version, no extras |
 | GET | `/projects/:id/idea-backlog` | EDT+ | Every idea of the project and the video that used it |
 | GET · PUT | `/projects/:id/schedule` | EDT+ | The posting schedule with capacity (blockers / warnings) · save (If-Match honoured; turning it on with blockers → 409 `details.blockers`) |
 | POST | `/projects/:id/schedule/pause` · `/projects/:id/schedule/resume` | EDT+ | Pause · turn on again |
@@ -259,9 +263,35 @@ Posts (§2.7) also carry `aiDisclosure` (default `true`), the platform's AI-cont
 | POST | `/review/batch/approvals/:approvalId/decision` · `/review/batch/videos/:videoId/late-decision` | public (Review token) | The client decides; ids must belong to the link's project |
 | GET | `/videos?from&to&clientId` · `/videos/attention` | EDT+ | Planned videos for the calendar (at most 62 days) · Dashboard "Needs you" (late, due within 6 h, paused schedules) |
 
+### 2.13 Video styles and credits (docs/34)
+
+| Method | Path | Role | Purpose |
+|---|---|---|---|
+| GET | `/styles` | any member | The 12 styles: lane and hero seconds per tier, whether the plan allows the tier, credits for a 60 s video |
+| GET | `/credits/estimate?style&tier&durationS&heroSeconds` | any member | Before a run: tier after plan gating (`downgraded`, `upgradeTo`), hero seconds, credits, models, `enough` |
+| GET | `/credits/wallet` | any member | Plan credits (this period), purchased credits, held, available; applies a due plan grant first |
+| GET | `/credits/ledger?cursor&limit` | any member | Append-only history (grant, expire, purchase, hold, spend, release, refund, adjust), newest first |
+| GET | `/credits/packs` | any member | Top-up packs (1k / 5k / 20k) with USD and INR prices |
+| POST | `/credits/packs/:id/checkout` | ADM | Same checkout as a plan (`/billing/checkout` with `{mode: "credits", packId}`): simulated page or Razorpay link; credited once on payment, with a `credits` invoice |
+
+**Quality loop (docs/34 Phase 5)**
+
+| Method | Path | Role | Purpose |
+|---|---|---|---|
+| GET | `/projects/:id/style-lock` | any member | The project's series lock (`{lock: null}` when none) |
+| POST | `/projects/:id/style-lock` | EDT+ | `{videoId}`: lock the look of a finished pilot video of this project (style + tier, character + reference image, caption style). 400 for another project's video, 409 with no render or a failed QC |
+| DELETE | `/projects/:id/style-lock` | EDT+ | Release the lock (204) |
+| GET | `/videos/:videoId/post-kit` | any member | The newest render's post kit (`{kit: null}` when none) |
+| POST | `/videos/:videoId/post-kit` | EDT+ | Write (or rewrite) it: caption, 3–5 hashtags, cover line, cover frame. Runs on the interactive worker lane; billed as an editor action. 409 before the first render |
+| PUT | `/videos/:videoId/own-voice` | EDT+ | `{assetId}` of an uploaded MP3/WAV/M4A (via `POST /media/uploads`), or `null` for the AI voice. The next Voice step uses it (no speech call) |
+
+`GET /videos/:videoId` gains `ownVoice` and `styleLock {id, pilotVideoId, style, qualityTier, applies}`; QC reports gain `unchecked: string[]`.
+
+Starting a run (`POST /projects/:id/runs`, `/videos/:videoId/runs`) for a Pro or Ultra style sets the estimate aside; a short wallet gives `402 CREDITS_NEEDED` with `details: {needed, available, packs}`. A tier the plan lacks is lowered (run event names the plan needed).
+
 ## 3. WebSocket (Socket.IO)
 
-**Connection:** `wss://<host>/ws` with the session cookie. The client then joins rooms; joining is authorised per workspace.
+**Connection:** `wss://<host>/ws` with the session cookie, or (mobile) `auth: { token: "cfm_…" }` in the Socket.IO handshake. The client then joins rooms; joining is authorised per workspace.
 
 | Client → server | Payload |
 |---|---|

@@ -4,7 +4,7 @@
 import { createHash } from 'crypto';
 import { z } from 'zod';
 import type { MotionLook } from '../../style/public';
-import { choosePreset, PRESET_GUIDE, PRESET_IDS, type PresetId } from './presets';
+import { BASE_PRESET_IDS, choosePreset, KIT_PRESET_IDS, PRESET_GUIDE, PRESET_IDS, type PresetId } from './presets';
 
 /** A free-form file written by the model (the fallback when no preset fits). */
 export const MotionHtmlOutput = z.object({
@@ -35,11 +35,13 @@ export interface MotionInput {
 }
 export type MotionFault = 'network' | 'no_cf' | 'loop' | 'blank';
 
-export const MOTION_PROMPT_VERSION = 'motion@3'; // @3: the frame can be vertical, horizontal or square (docs/29 V9)
+export const MOTION_PROMPT_VERSION = 'motion@4'; // @3: the frame can be vertical, horizontal or square (docs/29 V9); @4: style kits (docs/34)
 export const motionSystem = [
   'You design ONE scene of a short social video (Reels, Shorts or a regular YouTube video). The scene line gives the frame size: lay the scene out for that shape (vertical, horizontal or square).',
   'Prefer one of these tested, trending animation presets and fill its slots; the platform renders it on brand:',
-  ...PRESET_IDS.map((id) => `- ${id}: ${PRESET_GUIDE[id].slots} (${PRESET_GUIDE[id].use})`),
+  ...BASE_PRESET_IDS.map((id) => `- ${id}: ${PRESET_GUIDE[id].slots} (${PRESET_GUIDE[id].use})`),
+  'Style kits (only when the scene line says this video allows them):',
+  ...KIT_PRESET_IDS.map((id) => `- ${id}: ${PRESET_GUIDE[id].slots} (${PRESET_GUIDE[id].use})`),
   'Preset rules:',
   '- Text only from the caption and narration: no invented facts, names, quotes or numbers. A stat value must appear in them.',
   '- Short and punchy: on-screen text is read in a second or two, the voice carries the rest.',
@@ -66,7 +68,7 @@ export function motionUser(i: MotionInput) {
     `Narration (spoken during this scene, word timings in seconds from the scene start):`,
     i.words.map((w) => `${w.w}@${w.s.toFixed(2)}`).join(' ') || i.narration,
     ...(i.look ? lookLines(i.look) : []),
-    i.allowedPresets?.length ? `This project's Motion template allows only these presets: ${i.allowedPresets.join(', ')}. Use one of them.` : '',
+    i.allowedPresets?.length ? `This video allows only these presets: ${i.allowedPresets.join(', ')}. Use one of them.` : '',
     i.instructions ? `Changes requested by the team: ${i.instructions}` : '',
   ].filter(Boolean).join('\n');
 }

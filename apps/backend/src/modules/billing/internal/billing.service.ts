@@ -1,7 +1,7 @@
 import { Inject, Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Prisma, type BillingProfile, type Coupon, type Invoice, type Subscription } from '@prisma/client';
 import {
-  billingSettings, fmtMoney, intervalMonths, PLAN_IDS, planOverage, planPrice, PLANS, SIM_CARDS,
+  billingSettings, creditPack, fmtMoney, intervalMonths, PLAN_IDS, planOverage, planPrice, PLANS, SIM_CARDS,
   type BillingInterval, type BillingProfileBody, type BillingProfileView, type BillingSummary, type ChangePlanBody, type CheckoutBody, type CheckoutResult,
   type ClientStatementsView, type Currency, type InvoiceKind, type InvoiceLine, type InvoiceParty, type InvoiceStatus, type InvoiceView, type PlanId,
   type CreditNoteBody, type CreditNoteView, type QuoteBody, type QuoteView, type SimCard, type StatementsQuery, type SubscriptionStatus, type SubscriptionView, type TaxLine,
@@ -17,6 +17,7 @@ import { AiBudget } from '../../ai-gateway/public';
 import { AuditService } from '../../audit/public';
 import type { AuthContext } from '../../auth/public';
 import { AlertsService } from '../../ops/public';
+import { CreditsService } from './credits.service';
 import { SimulatedPayments, type Card, type PaymentsProvider } from './payments';
 import { PlanCatalogService } from './plan-catalog.service';
 import { couponDiscount, couponMismatch, couponRefusal, couponText, creditSplit, discountLine, gstLines, sellerParty } from './pricing';
@@ -65,7 +66,7 @@ type StoredQuote = Omit<Quote, 'periodStart' | 'periodEnd' | 'coupon'> & { perio
  * starts: the customer pays exactly that, on our simulated page within 30 minutes or on the provider's page possibly
  * hours later, and the invoice records it. The session is consumed in the transaction that applies the payment.
  */
-interface CheckoutSession { workspaceId: string; userId: string; mode: 'plan' | 'card'; planId?: PlanId; interval?: BillingInterval; quote?: StoredQuote; amount?: number; currency?: Currency; quotedAt?: string; linkId?: string }
+interface CheckoutSession { workspaceId: string; userId: string; mode: 'plan' | 'card' | 'credits'; planId?: PlanId; packId?: string; interval?: BillingInterval; quote?: StoredQuote; amount?: number; currency?: Currency; quotedAt?: string; linkId?: string }
 /** Pay-by-link sessions live as long as the link (24 h) plus a margin for the webhook. */
 const LINK_TTL_MS = 24 * 3_600_000;
 type Tx = Prisma.TransactionClient;
@@ -93,6 +94,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly alerts: AlertsService,
     private readonly budget: AiBudget,
     private readonly catalog: PlanCatalogService,
+    private readonly credits: CreditsService,
   ) {}
 
   onApplicationBootstrap() {
@@ -356,6 +358,11 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
       if (q.couponRefusal) throw Errors.conflict(q.couponRefusal);
       Object.assign(s, { planId: body.planId, interval: body.interval, quote: this.storeQuote(q) });
       if (q.bill.total <= 0) return { url: await this.applyFree(a, s) };
+    } else if (body.mode === 'credits') {
+      // docs/34 §4: a credit pack, one-time, in the buyer's currency (GST for Indian buyers, like a plan).
+      const q = await this.creditsQuote(this.prisma, sub, body.packId);
+      Object.assign(s, { packId: body.packId, quote: this.storeQuote(q) });
+      if (q.bill.total <= 0) return { url: await this.applyFree(a, s) };
     }
     const token = randomToken(24);
     if (this.payments.createLink) return this.hostedCheckout(a, s, token);
@@ -418,10 +425,10 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     let amount: number;
     let currency: Currency;
     let description: string;
-    if (s.mode === 'plan') {
+    if (s.mode === 'plan' || s.mode === 'credits') {
       amount = s.quote!.bill.total;
       currency = s.quote!.currency;
-      description = `CreatorFlow: ${s.quote!.lines[0]?.description ?? PLANS[s.planId!].name}`;
+      description = `CreatorFlow: ${s.quote!.lines[0]?.description ?? (s.planId ? PLANS[s.planId].name : 'credits')}`;
     } else {
       const unpaid = await this.prisma.invoice.findMany({ where: { workspaceId: a.workspaceId, status: { in: ['open', 'failed'] } }, orderBy: { issuedAt: 'asc' } });
       amount = round2(unpaid.reduce((t, i) => t + Number(i.total), 0));
@@ -494,6 +501,19 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const credit = sub.currency === q.currency ? Number(sub.creditBalance) : 0;
     return { ...q, bill: await this.bill(db, sub.workspaceId, q.lines, credit) };
   }
+  /** What a credit pack costs now: its price in the buyer's currency (+ GST), less account credit in that currency. */
+  private async creditsQuote(db: Tx | PrismaService, sub: Subscription, packId: string, now = new Date()): Promise<Quote> {
+    const pack = creditPack(packId);
+    if (!pack) throw Errors.notFound('Credit pack');
+    const currency = this.paying(sub) ? (sub.currency as Currency) : this.currencyFor(await this.profileOf(sub.workspaceId, db));
+    const price = currency === 'INR' ? pack.priceInr : pack.priceUsd;
+    const lines: InvoiceLine[] = [{ description: `${pack.label} (valid 12 months)`, quantity: 1, unitUsd: price, amountUsd: price }];
+    const credit = sub.currency === currency ? Number(sub.creditBalance) : 0;
+    return {
+      kind: 'credits', currency, interval: 'month', lines, price: 0, periodStart: now, periodEnd: new Date(now.getTime() + 365 * DAY),
+      coupon: null, couponNew: false, couponPeriods: null, couponRefusal: null, bill: await this.bill(db, sub.workspaceId, lines, credit),
+    };
+  }
   private storeQuote(q: Quote): StoredQuote {
     const { coupon, periodStart, periodEnd, ...rest } = q;
     return { ...rest, periodStart: periodStart.toISOString(), periodEnd: periodEnd.toISOString(), couponId: coupon?.id ?? null };
@@ -505,6 +525,17 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
    */
   private async applyPaidQuote(tx: Tx, s: CheckoutSession, key: string, payment: { ref: string; card: Card | null; saveCard: boolean }): Promise<Invoice> {
     const q = s.quote!;
+    if (s.mode === 'credits') {
+      // docs/34 §4: a credit pack. The invoice is the tax record; the wallet is credited in the same transaction.
+      const sub = await tx.subscription.findUniqueOrThrow({ where: { workspaceId: s.workspaceId }, select: { planId: true } });
+      const inv = await this.createInvoice(tx, {
+        workspaceId: s.workspaceId, kind: 'credits', planId: sub.planId as PlanId, periodStart: new Date(q.periodStart), periodEnd: new Date(q.periodEnd),
+        currency: q.currency, lines: q.lines, bill: q.bill, key, card: payment.card, paid: payment.ref,
+      });
+      if (q.bill.creditApplied > 0) await tx.subscription.update({ where: { workspaceId: s.workspaceId }, data: { creditBalance: { decrement: q.bill.creditApplied } } });
+      await this.credits.purchase(tx, { workspaceId: s.workspaceId, packId: s.packId!, invoiceId: inv.id, amount: q.bill.total, currency: q.currency, paymentRef: payment.ref });
+      return inv;
+    }
     const inv = await this.createInvoice(tx, {
       workspaceId: s.workspaceId, kind: q.kind!, planId: s.planId!, periodStart: new Date(q.periodStart), periodEnd: new Date(q.periodEnd),
       currency: q.currency, lines: q.lines, bill: q.bill, key, card: payment.card, paid: payment.ref,
@@ -570,7 +601,7 @@ export class BillingService implements OnApplicationBootstrap, OnModuleDestroy {
     const q = s.quote;
     const money = (n: number) => fmtMoney(n, q?.currency ?? 'USD');
     const ret = (extra: string) => `/api/v1/billing/checkout/return?session=${encodeURIComponent(token)}${extra}`;
-    const title = s.mode === 'card' ? 'Update your card' : `Subscribe to ${PLANS[s.planId!].name}`;
+    const title = s.mode === 'card' ? 'Update your card' : s.mode === 'credits' ? `Buy ${creditPack(s.packId!)?.label ?? 'credits'}` : `Subscribe to ${PLANS[s.planId!].name}`;
     const rows = [...(q?.lines ?? []).map((l) => [l.description, l.amountUsd] as const), ...(q?.bill.taxLines ?? []).map((t) => [t.label, t.amount] as const)].map(([d, n]) => `<tr><td>${esc(d)}</td><td class="r">${money(n)}</td></tr>`).join('');
     return page(`<span class="sim">Simulated checkout · no money moves</span>
       <h1>${esc(title)}</h1><p>${esc(ws.name)}</p>

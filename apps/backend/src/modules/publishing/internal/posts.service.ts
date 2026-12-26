@@ -107,6 +107,10 @@ export class PostsService {
         return { title: story.title.slice(0, 100), caption: cut.description.slice(0, 4500), hashtags: words.map((w) => `#${w.toLowerCase()}`) };
       }
     }
+    // docs/34 Phase 5: the newest render's post kit, when one was made, gives the caption and hashtags.
+    const newest = await this.prisma.mediaVersion.findFirst({ where: { videoId, master: true }, orderBy: { version: 'desc' }, select: { id: true } });
+    const kit = newest ? await this.prisma.postKit.findUnique({ where: { mediaVersionId: newest.id } }) : null;
+    if (kit) return { title: (s?.title ?? p.title).slice(0, 100), caption: kit.caption, hashtags: kit.hashtags };
     const words = (s?.title ?? p.title).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).slice(0, 3);
     return {
       title: (s?.title ?? p.title).slice(0, 100),
@@ -239,7 +243,8 @@ export class PostsService {
     const acc = await this.prisma.socialAccount.findUniqueOrThrow({ where: { id: p.accountId } });
     if (acc.status === 'needs_reconnect' || acc.status === 'disconnected') throw conflict(`Reconnect ${acc.displayName} first.`);
     await this.prisma.$transaction(async (tx) => {
-      await tx.post.update({ where: { id }, data: { status: 'queued', holdReason: null, nextTryAt: null, error: null, ...(now ? { publishAt: new Date() } : {}), leaseUntil: null, leaseOwner: null, version: { increment: 1 } } });
+      // A person's retry gets a fresh set of automatic tries (dispatchSeq counts failures, docs/29 §10.1 #1).
+      await tx.post.update({ where: { id }, data: { status: 'queued', holdReason: null, nextTryAt: null, error: null, ...(now ? { publishAt: new Date() } : {}), leaseUntil: null, leaseOwner: null, dispatchSeq: 0, version: { increment: 1 } } });
       if (p.attempt?.state === 'failed') {
         const ev = [...((p.attempt.events as unknown[]) ?? []), { at: new Date().toISOString(), message: 'Retry requested by the team (same idempotency key)' }];
         await tx.publishAttempt.update({ where: { id: p.attempt.id }, data: { state: 'initiated', errorClass: null, error: null, events: ev as Prisma.InputJsonValue } });

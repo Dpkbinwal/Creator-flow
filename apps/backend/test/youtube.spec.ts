@@ -125,7 +125,7 @@ describe('YouTube adapter', () => {
     const yt = new YouTubeAdapter(cfg, null, g.http);
     expect(await yt.metrics(account, 'VIDS')).toEqual({ views: 1200, likes: 45, comments: 6, shares: 0, watchTimeS: 0, retention: null });
     expect(await yt.metrics(account, 'GONE')).toBeNull();
-    await expect(yt.metrics(account, 'QUOTA')).rejects.toMatchObject({ errorClass: 'PermanentError', message: expect.stringMatching(/quotaExceeded/) });
+    await expect(yt.metrics(account, 'QUOTA')).rejects.toMatchObject({ errorClass: 'QuotaError', publishClass: 'quota_hold', message: expect.stringMatching(/quotaExceeded/) }); // docs/29 §10.1 #1: wait for the reset
     await expect(yt.metrics(account, 'DOWN')).rejects.toMatchObject({ errorClass: 'TransientError' });
     await expect(yt.metrics({ ...account, accessToken: null }, 'VIDS')).rejects.toThrow(/no access token/);
   });

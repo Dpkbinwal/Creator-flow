@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CreditsService } from './internal/credits.service';
 import { EntitlementsService } from './internal/entitlements.service';
 import { PlanCatalogService } from './internal/plan-catalog.service';
 
@@ -7,5 +8,6 @@ import { PlanCatalogService } from './internal/plan-catalog.service';
  * without pulling in billing's own dependencies (ops, ai-gateway, audit) and without import cycles.
  */
 // PlanCatalogService lives here so every process that enforces limits also loads the live plan catalog.
-@Module({ providers: [EntitlementsService, PlanCatalogService], exports: [EntitlementsService, PlanCatalogService] })
+// docs/34: CreditsService (wallet, ledger, run holds) too: orchestration spends credits in its own transactions.
+@Module({ providers: [EntitlementsService, PlanCatalogService, CreditsService], exports: [EntitlementsService, PlanCatalogService, CreditsService] })
 export class EntitlementsModule {}

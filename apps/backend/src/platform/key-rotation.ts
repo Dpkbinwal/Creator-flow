@@ -7,6 +7,7 @@ export const ENCRYPTED_COLUMNS: { table: string; columns: string[]; key?: string
   { table: 'provider_keys', columns: ['secret_enc'], key: `workspace_id::text || '|' || provider_id` }, // composite primary key
   { table: 'social_accounts', columns: ['access_token_enc', 'refresh_token_enc'] },
   { table: 'webhook_endpoints', columns: ['secret_enc'] },
+  { table: 'client_report_links', columns: ['token_enc'] }, // docs/35 G14: the report link token, kept so monthly emails can reuse the link
 ];
 
 export interface RotationReport { table: string; column: string; rotated: number; current: number; failed: number }

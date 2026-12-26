@@ -388,6 +388,19 @@ export function QcChecks({ checks, label = 'Quality checks' }: { checks: QcCheck
   );
 }
 
+/** docs/34 Phase 5: an honest report lists what automatic QC did not check, so "pass" is never read as "all verified". */
+export function QcUnchecked({ items }: { items: string[] }) {
+  if (!items.length) return null;
+  return (
+    <div className="border-t border-line py-3" role="region" aria-label="Not checked automatically">
+      <p className="flex items-center gap-2 text-sm font-medium text-fg-2"><Icon name="eye" className="h-4 w-4" />Not checked automatically. A person should look at these:</p>
+      <ul className="mt-1.5 list-disc space-y-0.5 pl-9 text-sm text-fg-3">
+        {items.map((x) => <li key={x}>{x}</li>)}
+      </ul>
+    </div>
+  );
+}
+
 export function qcCounts(r: QcReportView) {
   return { pass: r.checks.filter((c) => c.result === 'pass').length, warn: r.checks.filter((c) => c.result === 'warn').length, fail: r.checks.filter((c) => c.result === 'fail').length };
 }

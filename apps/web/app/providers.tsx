@@ -3,6 +3,7 @@ import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@ta
 import { useState } from 'react';
 import { ConfirmHost } from '../components/confirm';
 import { UpgradeDialogHost } from '../components/upgrade';
+import { CreditsNeededHost } from '../components/credits';
 import { ApiError } from '../lib/api';
 
 /**
@@ -17,6 +18,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
       if (!(e instanceof ApiError)) return;
       if (SHELL_CODES.has(e.code)) void client.invalidateQueries({ queryKey: ['me'] });
       if (e.code === 'PLAN_LIMIT') window.dispatchEvent(new CustomEvent('cf:plan-limit', { detail: { message: e.message, details: e.details } }));
+      // docs/34: a paid style tier with too few credits opens the top-up dialog.
+      if (e.code === 'CREDITS_NEEDED') window.dispatchEvent(new CustomEvent('cf:credits-needed', { detail: { message: e.message, details: e.details } }));
     };
     const client: QueryClient = new QueryClient({
       defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -30,6 +33,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
       {children}
       <ConfirmHost />
       <UpgradeDialogHost />
+      <CreditsNeededHost />
     </QueryClientProvider>
   );
 }

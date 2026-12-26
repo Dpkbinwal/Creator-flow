@@ -37,6 +37,9 @@ const NOTICE_TTL_MS = 3 * 86_400_000;
  * deduplicated by key (a repeat bumps count + lastAt), auto-resolved when the condition clears, shown in-app and
  * delivered by email / Telegram according to each workspace's settings.
  */
+/** Order of ALERT_SEVERITIES (info < medium < high < critical); unknown values rank lowest. */
+const severityRank = (s: string) => ALERT_SEVERITIES.indexOf(s as AlertSeverity);
+
 @Injectable()
 export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
   @Inject(PeriodicJobs) private readonly periodic!: PeriodicJobs;
@@ -83,11 +86,14 @@ export class AlertsService implements OnApplicationBootstrap, OnModuleDestroy {
     const severity = i.severity ?? rule.severity;
     const existing = await this.prisma.alert.findUnique({ where: { dedupeKey: i.dedupeKey } });
     if (existing && i.once) return existing;
-    if (existing && !existing.resolvedAt) {
+    // An open alert that gets worse (e.g. disk low → renders paused, CH-13) is escalated and delivered again; one that
+    // stays the same only counts the repeat.
+    const worse = !!existing && severityRank(severity) > severityRank(existing.severity);
+    if (existing && !existing.resolvedAt && !worse) {
       return this.prisma.alert.update({ where: { id: existing.id }, data: { count: { increment: 1 }, lastAt: new Date(), message: i.message } });
     }
     const row = existing
-      ? await this.prisma.alert.update({ where: { id: existing.id }, data: { resolvedAt: null, readAt: null, acknowledgedBy: null, count: { increment: 1 }, lastAt: new Date(), message: i.message, deliveredAt: null, deliveries: [] } })
+      ? await this.prisma.alert.update({ where: { id: existing.id }, data: { severity, resolvedAt: null, readAt: null, acknowledgedBy: null, count: { increment: 1 }, lastAt: new Date(), message: i.message, deliveredAt: null, deliveries: [] } })
       : await this.prisma.alert.create({ data: { workspaceId: i.workspaceId, kind: i.kind, severity, title: i.title, message: i.message, link: i.link ?? null, dedupeKey: i.dedupeKey } });
     const payload = { alertId: row.id, kind: i.kind, severity, title: i.title, at: new Date().toISOString() };
     if (row.workspaceId) this.realtime.workspace(row.workspaceId, { type: 'alert.raised', payload });

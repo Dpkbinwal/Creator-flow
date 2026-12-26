@@ -1,5 +1,5 @@
 // Automatic quality checks on a final render (FR-QC-01). Each check is pass / warn / fail with a plain reason.
-import type { QcCheck } from '@cf/shared';
+import { frameShape, safeZoneFor, type QcCheck } from '@cf/shared';
 import type { Analysis, Probe, WordTiming } from '../../render/public';
 
 const PLATFORM_MAX_S = 180; // YouTube Shorts / Instagram Reels limit
@@ -91,11 +91,15 @@ export function runQc(i: {
   const m = i.captions ? assMargins(i.captions) : null;
   if (!m) add('safe_area', 'Safe area', i.captions ? 'warn' : 'pass', i.captions ? 'Could not read the caption style' : 'No captions to place');
   else {
-    // docs/29 V9: the clear band the platform UI needs depends on the frame shape (vertical 12 %, square 8 %, horizontal 5 %).
-    const minV = m.playX > m.playY ? 0.05 : m.playX === m.playY ? 0.08 : 0.12;
-    const vOk = m.vertical >= m.playY * minV;
-    const hOk = m.left >= m.playX * 0.05 && m.right >= m.playX * 0.05;
-    add('safe_area', 'Safe area', vOk && hOk ? 'pass' : 'fail', `Captions ${Math.round((m.vertical / m.playY) * 100)} % from the ${m.alignment >= 7 ? 'top' : 'bottom'}, side margins ${Math.round((m.left / m.playX) * 100)} % / ${Math.round((m.right / m.playX) * 100)} %`);
+    // docs/29 V9 + docs/34 Phase 5: the bands the platform UI covers depend on the frame shape (shared SAFE_ZONES):
+    // vertical keeps the bottom 20 % and the right-hand button rail (12 %) clear.
+    const zone = safeZoneFor(m.playX, m.playY);
+    const top = m.alignment >= 7;
+    const band = top ? zone.top : zone.bottom;
+    const vOk = m.vertical >= m.playY * band - 1;
+    const hOk = m.left >= m.playX * zone.left - 1 && m.right >= m.playX * zone.right - 1;
+    const where = `Captions ${Math.round((m.vertical / m.playY) * 100)} % from the ${top ? 'top' : 'bottom'} (needs ${Math.round(band * 100)} %), side margins ${Math.round((m.left / m.playX) * 100)} % / ${Math.round((m.right / m.playX) * 100)} % (needs ${Math.round(zone.left * 100)} % / ${Math.round(zone.right * 100)} %, ${frameShape(m.playX, m.playY)})`;
+    add('safe_area', 'Safe area', vOk && hOk ? 'pass' : 'fail', where);
   }
 
   const mb = probe.sizeBytes / 1024 / 1024;

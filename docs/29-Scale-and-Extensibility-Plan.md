@@ -42,7 +42,7 @@ How to read this:
   - There are no metrics.
 - **Platform quotas.** Since June 2026, **YouTube allows 100 uploads a day per API project, across all tenants.**
 - **Licences:**
-  - Postiz and TryPost are AGPL: we can use their ideas, but not their code.
+  - Postiz, TryPost and Postly are AGPL: we can use their ideas, but not their code (Postly added 2026-12-09, docs/33).
   - Dify cannot be run as a multi-tenant service.
   - FLUX [dev] and the InsightFace weights are **non-commercial**.
   - Remotion needs a paid licence (from $100 a month).
@@ -721,7 +721,7 @@ Stage 7  Growth                ─ partitions, read replica, autoscaling, tenant
 | Platform reviews take months (Meta Business Verification reported stuck for 22+ business days; TikTok audit 2–6 weeks) | High | Blocks launch | Submit now (Track X); YouTube first; TikTok Inbox mode meanwhile |
 | YouTube 100 uploads a day per project | Certain | Caps growth at ~3k uploads a month | Quota extension; BYO Google project for large agencies |
 | Model licence violation (non-commercial weights) | Medium | Legal | `licence.commercialUse` on every provider (§5.3); router refuses non-commercial weights in production |
-| AGPL contamination from studying Postiz or TryPost | Low if careful | Legal | Patterns only; no copy-paste; note the source of each idea in the PR |
+| AGPL contamination from studying Postiz, TryPost or Postly | Low if careful | Legal | Patterns only; no copy-paste; note the source of each idea in the PR |
 | MCP spec churn (stateless 2026-07-28; SDK v2 beta vs stable) | Medium | Rework | Thin MCP module over services; support two protocol versions |
 | An AI agent spends or posts unexpectedly | Medium | Trust | Policy effects; `spend`/`publish` scopes; MRTR confirmations; budgets; human approval invariant |
 | The learning loop optimises for clickbait | Medium | Brand damage | Composite score, never views alone; brand rules and fact-check override it; human-editable playbook |
@@ -736,7 +736,7 @@ Stage 7  Growth                ─ partitions, read replica, autoscaling, tenant
 2. **Don't replace the Motion renderer with Remotion.** Pilot Remotion only for human-authored templates, after the benchmark and a licence decision.
 3. **Don't build a marketplace.** Define the contracts in Stage 7: provider adapter, social connector, skill package, tool, source connector, each with Activepieces-style semver rules. Run third-party code only after there is a sandbox.
 4. **Don't split into microservices.** Extract the render worker image only when the ADR-009 triggers are measured.
-5. **Don't embed Dify or Flowise,** and don't copy Postiz or TryPost code.
+5. **Don't embed Dify or Flowise,** and don't copy Postiz, TryPost or Postly code.
 6. **Don't add more admin or billing SaaS features** until Stage 3 is done. This is the review's advice, and it is correct.
 7. **Don't move to a DAG pipeline** until a feature needs one.
 
