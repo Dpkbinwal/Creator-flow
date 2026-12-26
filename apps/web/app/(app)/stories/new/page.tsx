@@ -45,11 +45,15 @@ export default function NewStoryPage() {
   }, [create.isPending]);
 
   const ideaOk = form.idea.trim().length >= 10;
+  const chapterSec = Math.round((form.minutes * 60) / chapters);
+  const voiceDef = voices.find((v) => v.id === voice);
+  const langLabel = SCRIPT_LANGUAGES.find((l) => l.id === form.language)?.label ?? form.language;
+  const clientName = live.find((c) => c.id === form.clientId)?.name;
   return (
-    <div className="mx-auto max-w-4xl">
+    <div>
       <PageHeader title="New story" subtitle="Describe the story. You'll review the bible and every line before anything is produced." crumbs={[{ label: 'Story Mode', href: '/stories' }, { label: 'New story' }]} />
       {create.isPending ? (
-        <Card className="flex flex-col items-center px-6 py-14 text-center">
+        <Card className="mx-auto flex max-w-2xl flex-col items-center px-6 py-14 text-center">
           <Spinner label="" />
           <p className="mt-4 text-md font-medium">Writing a {form.minutes}-minute story in {chapters} chapters</p>
           <ol className="mt-4 space-y-1.5 text-left text-base">
@@ -62,7 +66,9 @@ export default function NewStoryPage() {
           <p className="mt-4 text-sm text-fg-3">This usually takes under two minutes.</p>
         </Card>
       ) : (
-        <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); if (ideaOk && form.clientId) create.mutate(); }}>
+        // Wide screens: the form on the left, a sticky summary of the story being set up on the right.
+        <form className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_360px]" onSubmit={(e) => { e.preventDefault(); if (ideaOk && form.clientId) create.mutate(); }}>
+          <div className="min-w-0 space-y-5">
           <ErrorBanner error={create.error} />
           <Card className="space-y-4 p-5">
             <Field label="Story idea" hint="A sentence or a paragraph: who it's about, what they want, what stands in the way.">
@@ -122,10 +128,58 @@ export default function NewStoryPage() {
             </Field>
           </Card>
 
-          <div className="flex items-center justify-end gap-3">
-            <span className="text-sm text-fg-3">Writing the story is one AI call; nothing is rendered until you produce a chapter.</span>
-            <Button type="submit" disabled={!ideaOk || !form.clientId}><Icon name="spark" className="h-4 w-4" />Write the story</Button>
           </div>
+
+          <aside className="space-y-4 xl:sticky xl:top-4" aria-label="Your story">
+            <Card className="overflow-hidden">
+              <Swatch style={form.style} className="h-24 w-full !rounded-none !border-0" />
+              <div className="space-y-4 p-5">
+                <div>
+                  <p className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-3">Your story</p>
+                  <p className={cx('mt-1 line-clamp-3 text-base leading-[1.45]', form.idea.trim() ? 'text-fg' : 'text-fg-3')}>{form.idea.trim() || 'Write an idea, or pick one of the examples.'}</p>
+                </div>
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                  <div><dt className="text-fg-3">Style</dt><dd className="font-medium">{STYLE_INFO[form.style].label}</dd></div>
+                  <div><dt className="text-fg-3">Genre</dt><dd className="font-medium">{STORY_GENRE_LABELS[form.genre]}</dd></div>
+                  <div><dt className="text-fg-3">Language</dt><dd className="font-medium">{langLabel}</dd></div>
+                  <div><dt className="text-fg-3">Client</dt><dd className="truncate font-medium">{clientName ?? '—'}</dd></div>
+                  <div className="col-span-2"><dt className="text-fg-3">Narrator</dt><dd className="truncate font-medium">{voiceDef ? `${voiceDef.label} · ${voiceDef.accent}` : voice}</dd></div>
+                </dl>
+                <div>
+                  <div className="mb-1.5 flex items-baseline justify-between text-sm">
+                    <span className="font-medium">{chapters} chapters</span>
+                    <span className="font-mono text-xs text-fg-3">~{form.minutes} min · 16:9</span>
+                  </div>
+                  <ol className="flex gap-1" aria-label={`${chapters} chapters of about ${chapterSec} seconds`}>
+                    {Array.from({ length: chapters }, (_, k) => (
+                      <li key={k} className="h-2 flex-1 rounded-full bg-info/70" title={`Chapter ${k + 1} · about ${chapterSec} s`} />
+                    ))}
+                  </ol>
+                </div>
+              </div>
+            </Card>
+
+            <Card className="p-5">
+              <p className="mb-3 text-base font-medium">What happens next</p>
+              <ol className="space-y-3 text-sm">
+                {[
+                  ['board', 'The story bible and every chapter are written. You review each line before anything is made.'],
+                  ['video', 'Chapters are produced one at a time, each line in its speaker\'s voice; you approve each one.'],
+                  ['film', 'Approved chapters are joined into one film for YouTube, with chapter timestamps.'],
+                ].map(([icon, text], k) => (
+                  <li key={k} className="flex gap-3">
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-surface-3 text-fg-2"><Icon name={icon as 'board'} className="h-3.5 w-3.5" /></span>
+                    <span className="pt-1 text-fg-2">{text}</span>
+                  </li>
+                ))}
+              </ol>
+            </Card>
+
+            <div className="space-y-2">
+              <Button type="submit" className="w-full justify-center" disabled={!ideaOk || !form.clientId}><Icon name="spark" className="h-4 w-4" />Write the story</Button>
+              <p className="text-center text-xs text-fg-3">{!ideaOk ? 'Write at least a sentence to start.' : !form.clientId ? 'Pick a client first.' : 'Writing the story is one AI call; nothing is rendered until you produce a chapter.'}</p>
+            </div>
+          </aside>
         </form>
       )}
     </div>
