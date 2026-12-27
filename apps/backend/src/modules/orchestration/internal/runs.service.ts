@@ -102,7 +102,7 @@ export class RunsService implements OnModuleInit {
   }
 
   /** `stepGuidance` (docs/38 Create chat): a note for a step's first run, e.g. the look the person asked for, read by the storyboard step. */
-  async start(a: AuthContext, ref: { videoId: string } | { projectId: string }, input: z.output<typeof StartRunBody>, opts: { stepGuidance?: Partial<Record<NodeId, string>> } = {}) {
+  async start(a: AuthContext, ref: { videoId: string } | { projectId: string }, input: z.output<typeof StartRunBody>, opts: { stepGuidance?: Partial<Record<NodeId, string>>; stepTimeoutsMs?: Partial<Record<NodeId, number>> } = {}) {
     const { project, video, settings } = await resolveVideo(this.prisma, a.workspaceId, ref);
     const projectId = project.id;
     if (project.status === 'archived') throw conflict('INVALID_TRANSITION', 'This project is archived.');
@@ -137,7 +137,7 @@ export class RunsService implements OnModuleInit {
         const r = await tx.workflowRun.create({
           data: {
             workspaceId: a.workspaceId, projectId, videoId: video.id, templateKey: input.templateKey, runMode: ws.defaultRunMode,
-            videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(styleRoute ? { styleRoute: JSON.parse(JSON.stringify(styleRoute)) as Prisma.InputJsonObject } : {}), ...(styleLock ? { styleLock: JSON.parse(JSON.stringify(styleLock)) as Prisma.InputJsonObject } : {}), ...(simulate ? { simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}) } as Prisma.InputJsonValue,
+            videoMode, createdBy: a.userId, options: { skills: SKILL_PINS, ...(styleRoute ? { styleRoute: JSON.parse(JSON.stringify(styleRoute)) as Prisma.InputJsonObject } : {}), ...(styleLock ? { styleLock: JSON.parse(JSON.stringify(styleLock)) as Prisma.InputJsonObject } : {}), ...(simulate ? { simulate } : {}), ...(input.topic ? { topic: input.topic } : {}), ...(input.targetSeconds ? { targetSeconds: input.targetSeconds } : {}), ...(opts.stepTimeoutsMs ? { stepTimeoutsMs: opts.stepTimeoutsMs } : {}) } as Prisma.InputJsonValue,
           },
         });
         await tx.workflowStep.createMany({

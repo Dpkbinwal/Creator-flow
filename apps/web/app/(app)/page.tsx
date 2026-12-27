@@ -182,6 +182,12 @@ export default function Dashboard() {
     { label: 'Approvals', icon: 'check', href: '/approvals' },
     { label: 'Social accounts', icon: 'share', href: '/social' },
     { label: 'Content calendar', icon: 'calendar', href: '/calendar' },
+  ] : mode === 'audio' ? [
+    { label: 'New episode', icon: 'plus', href: '/episodes/new' },
+    { label: 'All episodes', icon: 'wave', href: '/episodes' },
+    { label: 'Approvals', icon: 'check', href: '/approvals' },
+    { label: 'Social accounts', icon: 'share', href: '/social' },
+    { label: 'Content calendar', icon: 'calendar', href: '/calendar' },
   ] : spec.soon ? [] : [
     { label: 'New project', icon: 'folder', href: '/projects' },
     { label: 'Discover niches', icon: 'compass', href: current ? `/projects/${current.id}/niche` : '/projects' },
@@ -218,6 +224,11 @@ export default function Dashboard() {
                 className="group inline-flex h-12 items-center gap-2.5 rounded-[12px] bg-ink px-5 text-sm font-semibold uppercase tracking-[0.06em] text-ink-fg shadow-lg transition-transform hover:-translate-y-px hover:opacity-95">
                 <span className="grid h-6 w-6 place-items-center rounded-full bg-ink-fg/15"><Icon name="plus" className="h-3 w-3" /></span>Start new story
               </Link>
+            ) : mode === 'audio' ? (
+              <Link href="/episodes/new"
+                className="group inline-flex h-12 items-center gap-2.5 rounded-[12px] bg-ink px-5 text-sm font-semibold uppercase tracking-[0.06em] text-ink-fg shadow-lg transition-transform hover:-translate-y-px hover:opacity-95">
+                <span className="grid h-6 w-6 place-items-center rounded-full bg-ink-fg/15"><Icon name="plus" className="h-3 w-3" /></span>Start new episode
+              </Link>
             ) : spec.soon ? (
               <button type="button" aria-disabled="true" disabled
                 className="inline-flex h-12 cursor-not-allowed items-center gap-2.5 rounded-[12px] border border-dashed border-line-2 bg-surface-2 px-5 text-sm font-semibold uppercase tracking-[0.06em] text-fg-3">
@@ -231,6 +242,7 @@ export default function Dashboard() {
             )}
             <span className="text-sm text-fg-3">
               {mode === 'story' ? (current ? <>Continue <Link href="/stories" className="text-fg-2 hover:underline">{current.title}</Link> or write a new one</> : 'Write a story from one idea')
+                : mode === 'audio' ? (current ? <>Continue <Link href="/episodes" className="text-fg-2 hover:underline">{current.title}</Link> or start a new one</> : 'Turn one topic into a podcast episode')
                 : spec.soon ? 'Planned. There is nothing to set up yet.'
                   : current ? <>Pick a project, e.g. <span className="text-fg-2">{current.title}</span>, or create one</> : 'Pick a project or create one'}
             </span>
@@ -375,6 +387,9 @@ export default function Dashboard() {
                 {mode === 'story' ? <>
                   <p className="mt-1 text-sm text-fg-2">Produce a chapter and watch it build here, step by step.</p>
                   <Link href="/stories" className="mt-4 inline-flex h-9 items-center gap-2 rounded-ctl bg-ink px-3.5 text-sm font-medium text-ink-fg hover:opacity-90"><Icon name="film" className="h-3.5 w-3.5" />Open stories</Link>
+                </> : mode === 'audio' ? <>
+                  <p className="mt-1 text-sm text-fg-2">Produce an episode and watch it build here: voices, mix and master, check.</p>
+                  <Link href="/episodes" className="mt-4 inline-flex h-9 items-center gap-2 rounded-ctl bg-ink px-3.5 text-sm font-medium text-ink-fg hover:opacity-90"><Icon name="wave" className="h-3.5 w-3.5" />Open episodes</Link>
                 </> : spec.soon ? (
                   <p className="mt-1 text-sm text-fg-2">Audio runs will show here once Audio mode is live.</p>
                 ) : <>
@@ -387,7 +402,7 @@ export default function Dashboard() {
 
         <Card className="overflow-hidden">
           <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
-            <div><h2 className="font-semibold tracking-tight">{mode === 'story' ? 'Recent stories' : mode === 'all' ? 'Recent projects' : `Recent ${spec.label.toLowerCase()} projects`}</h2><p className="text-sm text-fg-3">Most recently updated.</p></div>
+            <div><h2 className="font-semibold tracking-tight">{mode === 'story' ? 'Recent stories' : mode === 'audio' ? 'Recent episodes' : mode === 'all' ? 'Recent projects' : `Recent ${spec.label.toLowerCase()} projects`}</h2><p className="text-sm text-fg-3">Most recently updated.</p></div>
             <Link href="/projects" className="text-sm text-fg-2 hover:text-fg">View all →</Link>
           </div>
           {projects.isLoading ? <div className="space-y-2 p-5">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-11" />)}</div> : modeItems.length ? (
@@ -396,7 +411,7 @@ export default function Dashboard() {
                 const lr = latestRun.get(p.id);
                 return (
                   <li key={p.id}>
-                    <Link href={`/projects/${p.id}`} className="group flex items-center gap-3 px-5 py-3 hover:bg-surface-2/60">
+                    <Link href={p.kind === 'audio' ? `/episodes?project=${p.id}` : `/projects/${p.id}`} className="group flex items-center gap-3 px-5 py-3 hover:bg-surface-2/60">
                       <Avatar name={p.client?.name ?? p.title} size="sm" />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5"><KindMark kind={p.kind ?? 'shorts'} /><span className="truncate text-sm font-medium group-hover:underline">{p.title}</span></span>
@@ -411,6 +426,7 @@ export default function Dashboard() {
             </ul>
           ) : (
             mode === 'story' ? <p className="px-5 py-8 text-center text-sm text-fg-3">No stories yet. <Link href="/stories/new" className="text-fg underline">Write one</Link>.</p>
+              : mode === 'audio' ? <p className="px-5 py-8 text-center text-sm text-fg-3">No episodes yet. <Link href="/episodes/new" className="text-fg underline">Start one</Link>.</p>
               : spec.soon ? <p className="px-5 py-8 text-center text-sm text-fg-3">Audio projects arrive with Audio mode.</p>
                 : <p className="px-5 py-8 text-center text-sm text-fg-3">No {mode === 'shorts' ? 'shorts projects' : 'projects'} yet. <Link href="/projects" className="text-fg underline">Create one</Link>.</p>
           )}
