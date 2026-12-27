@@ -59,7 +59,7 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 | SM-B | Story Mode phase B: multi-voice ([37](37-Story-Mode-Plan.md) §7) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Each line in its speaker's voice (one speech call per turn, joined, one alignment), speaker-aware captions, per-line voice on line regenerate, voice change re-scripts affected chapters, "Hear" previews. story.spec 13/13; 12 voice/caption/render/contract suites 104/104 |
 | SM-C | Story Mode phase C: join chapters ([37](37-Story-Mode-Plan.md) §8) | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-24 | 2026-12-24 | Approved chapters joined into a "full story" video (stream copy, one -14 LUFS pass, chapter marks in the MP4 and a YouTube description), full-story QC, own approval → normal publishing. Migration 0091. story.spec 18/18; approval/publishing/render/voice suites 138/138 |
 | HM | Home mode switch: All · Shorts · Story · Audio | ✅ built (branch `feature/story-mode`, not merged) | 2026-12-25 | 2026-12-25 | `projects.kind` (migration 0094), `/dashboard?mode=`, `/projects?kind=`, `projectKind` on runs; segmented switch on the dashboard, app-wide: sidebar Create group, mode badge, project switcher and Projects page follow it; kind marks on projects. Audio is a "Soon" preview. home-modes.spec 5/5; phase6/7/8 36/36; e2e/home-modes.mjs all checks |
-| AM-A | Audio Mode phase A: episodes ([39](39-Audio-Mode-Plan.md)) | ✅ built (branch `feature/audio-mode`, not merged) | 2026-12-26 | 2026-12-26 | Episode writer (one AI call, repair, simulator), `episodes` table (migration 0120), one audio project + video per episode, run voice → edit (music bed, ducking, −16 LUFS master, MP3 with chapters/tags/cover, 16:9 waveform video) → QC → approval. Web: Audio mode live on the dashboard, Episodes list, New episode, episode workspace. audio.spec 14/14; home-modes, g6-schema-lint, phase10-tenancy, story, phase5 63/63 |
+| AM-A | Audio Mode phase A: episodes ([39](39-Audio-Mode-Plan.md)) | ✅ merged into dev (`8343ff5`) | 2026-12-26 | 2026-12-28 | Episode writer (one AI call, repair, simulator), `episodes` table (migration 0120), one audio project + video per episode, run voice → edit (music bed, ducking, −16 LUFS master, MP3 with chapters/tags/cover, 16:9 waveform video) → QC → approval. Web: Audio mode live on the dashboard, Episodes list, New episode, episode workspace. audio.spec 14/14; home-modes, g6-schema-lint, phase10-tenancy, story, phase5 63/63 |
 
 ### AI Video Styles (docs/34) — branch `feature/video-styles`
 | Phase | Name | Status | Date | Notes |
@@ -185,6 +185,11 @@ Status: ⬜ Not started · 🟡 In progress · ✅ Done · ⛔ Blocked
 ---
 
 ## 4. Journal (newest first)
+
+### 2026-12-28 — feature/audio-mode merged into dev ✅
+- **Merge `8343ff5`** (dev was the branch's base, so no conflicts); dev and feature/audio-mode pushed.
+- **Dev DB:** 0120 (episodes) applied by hand with psql. Backup: `AI-Agent/db-backups/creatorflow-before-audio-merge-2026-12-28.dump`.
+- **Not in yet:** feature/next-features (:3200) and the creatorflow-app checkout (now on feature/shared-client) still show Audio as Soon until they take dev.
 
 ### 2026-12-26 — Audio Mode phase A (docs/39) ✅ built, not merged (branch feature/audio-mode, worktree creatorflow-audio)
 - **Plan:** docs/39-Audio-Mode-Plan.md (docs/38 was already the next-features plan). An episode is a project with `kind='audio'` and one video; its lines are that video's script (one scene per line with speaker and voice). Production is a normal run with the template start → voice → edit → qc → approval; edit and QC branch to `EpisodeSteps` for audio projects.
