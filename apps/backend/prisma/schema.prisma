@@ -2753,6 +2753,36 @@ model Story {
   @@map("stories")
 }
 
+/// docs/39 Audio Mode: a podcast-style episode over an audio project (projects.kind = 'audio') and its one video.
+model Episode {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  workspaceId   String   @map("workspace_id") @db.Uuid
+  clientId      String   @map("client_id") @db.Uuid
+  projectId     String   @unique @map("project_id") @db.Uuid
+  videoId       String   @map("video_id") @db.Uuid
+  title         String
+  summary       String
+  topic         String
+  format        String
+  language      String   @default("en")
+  minutes       Int
+  music         String   @default("calm")
+  hosts         Json
+  segments      Json
+  master        Json?
+  simulated     Boolean  @default(false)
+  providerId    String?  @map("provider_id")
+  promptVersion String?  @map("prompt_version")
+  version       Int      @default(1)
+  createdBy     String?  @map("created_by") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([workspaceId, updatedAt], map: "episodes_workspace_idx")
+  @@index([videoId], map: "episodes_video_idx")
+  @@map("episodes")
+}
+
 /// docs/37 phase D: a story character's reference picture, drawn once per look and reused by every scene they are in.
 model StoryCharacterRef {
   id          String   @id @default(uuid(7)) @db.Uuid

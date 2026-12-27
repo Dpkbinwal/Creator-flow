@@ -97,6 +97,7 @@ function ProjectsInner() {
         actions={<>
           {clientFilter && <Link href="/projects"><Button variant="secondary">Show all clients</Button></Link>}
           {mode === 'story' ? <Link href="/stories/new"><Button><Icon name="plus" className="h-4 w-4" />New story</Button></Link>
+            : mode === 'audio' ? <Link href="/episodes/new"><Button><Icon name="plus" className="h-4 w-4" />New episode</Button></Link>
             : <Button onClick={openCreate} disabled={!activeClients.length || spec.soon} title={spec.soon ? 'Audio projects arrive with Audio mode' : undefined}><Icon name="plus" className="h-4 w-4" />New project</Button>}
         </>}
       />
@@ -121,8 +122,9 @@ function ProjectsInner() {
       ) : list.data && (all.length === 0 ? (
         mode !== 'all' ? (
           <EmptyHero icon={mode === 'story' ? 'film' : mode === 'audio' ? 'wave' : 'video'} title={`No ${spec.label.toLowerCase()} projects${filterName ? ` for ${filterName}` : ''} yet`}
-            body={mode === 'story' ? 'A story becomes one project with a video per chapter. Write one from an idea.' : spec.soon ? 'Audio mode is planned: episodes made from a script, voices and music.' : 'Shorts projects make vertical videos for Reels, Shorts and TikTok.'}
+            body={mode === 'story' ? 'A story becomes one project with a video per chapter. Write one from an idea.' : mode === 'audio' ? 'An episode is one project: hosts, segments, one run that speaks, mixes and masters it.' : spec.soon ? 'Audio mode is planned: episodes made from a script, voices and music.' : 'Shorts projects make vertical videos for Reels, Shorts and TikTok.'}
             action={mode === 'story' ? <Link href="/stories/new"><Button><Icon name="plus" className="h-4 w-4" />New story</Button></Link>
+              : mode === 'audio' ? <Link href="/episodes/new"><Button><Icon name="plus" className="h-4 w-4" />New episode</Button></Link>
               : spec.soon ? <Button variant="secondary" onClick={() => setMode('all')}>Show all projects</Button>
                 : <Button onClick={openCreate}><Icon name="plus" className="h-4 w-4" />New project</Button>} />
         ) : (
@@ -173,12 +175,12 @@ function ProjectsInner() {
                   {shown.map((p) => {
                     const r = latest.get(p.id);
                     return (
-                      <tr key={p.id} className={cx('cursor-pointer hover:bg-surface-2', picked.has(p.id) && 'bg-accent-soft/40')} onClick={() => router.push(`/projects/${p.id}`)}>
+                      <tr key={p.id} className={cx('cursor-pointer hover:bg-surface-2', picked.has(p.id) && 'bg-accent-soft/40')} onClick={() => router.push(projectHref(p))}>
                         <td className="py-3 pl-5" onClick={(e) => e.stopPropagation()}>
                           <input type="checkbox" aria-label={`Select ${p.title}`} className="h-4 w-4 accent-[var(--accent)]" checked={picked.has(p.id)} onChange={(e) => { const n = new Set(picked); if (e.target.checked) n.add(p.id); else n.delete(p.id); setPicked(n); }} />
                         </td>
                         <td className="px-3 py-3">
-                          <Link href={`/projects/${p.id}`} onClick={(e) => e.stopPropagation()} className="flex items-center gap-3">
+                          <Link href={projectHref(p)} onClick={(e) => e.stopPropagation()} className="flex items-center gap-3">
                             <Avatar name={p.client?.name ?? p.title} size="sm" />
                             <span className="min-w-0"><span className="flex max-w-[320px] items-center gap-1.5"><KindMark kind={p.kind ?? 'shorts'} /><span className="truncate font-medium">{p.title}</span></span><span className="block truncate text-xs text-fg-3">{p.client?.name}</span></span>
                           </Link>
@@ -240,7 +242,7 @@ function ProjectCard({ p, run }: { p: Project; run?: RunSummary }) {
       <div className="flex items-start gap-3 p-5 pb-3">
         <Avatar name={p.client?.name ?? p.title} />
         <div className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5"><KindMark kind={p.kind ?? 'shorts'} /><Link href={`/projects/${p.id}`} className="block min-w-0 truncate font-semibold tracking-tight after:absolute after:inset-0" title={p.title}>{p.title}</Link></span>
+          <span className="flex items-center gap-1.5"><KindMark kind={p.kind ?? 'shorts'} /><Link href={projectHref(p)} className="block min-w-0 truncate font-semibold tracking-tight after:absolute after:inset-0" title={p.title}>{p.title}</Link></span>
           <p className="truncate text-sm text-fg-3">{p.client?.name}</p>
         </div>
         <Badge tone={STATUS_TONE[p.status]}><span className="capitalize">{p.status}</span></Badge>
@@ -287,6 +289,9 @@ function ProjectCard({ p, run }: { p: Project; run?: RunSummary }) {
     </Card>
   );
 }
+
+/** docs/39: an audio project opens its episode workspace (it has no shorts studios). */
+const projectHref = (p: { id: string; kind?: string | null }) => (p.kind === 'audio' ? `/episodes?project=${p.id}` : `/projects/${p.id}`);
 
 export default function ProjectsPage() {
   return <Suspense fallback={<Spinner />}><ProjectsInner /></Suspense>;

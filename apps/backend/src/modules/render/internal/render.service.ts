@@ -16,6 +16,7 @@ import { BrowserPool, LoadTimeout } from './browser';
 import { captionsAss as buildCaptions, type CaptionsInput } from './captions';
 import { cutShort as cutShortFile, extractAudio as extractAudioFile, type CutShortInput } from './clip';
 import { encodeWithFallback, ffmpeg, isJpeg, isPng, probeFile } from './ffmpeg';
+import { episodeCardSvg, masterEpisode as masterEpisodeFile, speakersAss as buildSpeakersAss, waveformVideo as waveformVideoFile, type EpisodeCardInput, type MasterEpisodeInput, type MasterEpisodeResult, type WaveformVideoInput } from './episode';
 import { renderMotion as renderMotionFrames, renderMotionShared as renderMotionSharedFrames, validateMotion as validateMotionPage, type SegmentStoreFor } from './motion';
 import { cinematicFilter, frameCount, kenBurnsFilter } from './motion-still';
 import { measureReference, type ReferenceResult } from './reference';
@@ -332,6 +333,38 @@ export class RenderService implements OnModuleInit, OnModuleDestroy {
   async assembleFiles(input: AssembleFiles, outFile: string, signal: AbortSignal): Promise<{ durationMs: number }> {
     assertDims(input.width, input.height, input.fps);
     return this.heavy(signal, 15 * 60_000, () => TransientError('Final assembly timed out'), (scope) => assembleVideoFiles(input, outFile, this.opts.workDir, scope));
+  }
+
+  /** docs/39: an episode's voice + music bed → mastered WAV and an MP3 with tags, chapters and cover art (see episode.ts). */
+  async masterEpisode(input: MasterEpisodeInput, out: { wav: string; mp3: string }, signal: AbortSignal): Promise<MasterEpisodeResult> {
+    return this.heavy(signal, 15 * 60_000, () => TransientError('Mastering the episode timed out'), (scope) => masterEpisodeFile(input, out, this.opts.workDir, scope));
+  }
+
+  /** docs/39: how many chapters a media file holds (MP3 ID3 CHAP / MP4 chapter marks). */
+  async chapterCount(file: string, signal: AbortSignal): Promise<number> {
+    let n = 0;
+    let input = true; // ffmpeg lists the output's chapters too: count the input's only
+    await ffmpeg(['-hide_banner', '-loglevel', 'info', '-i', path.resolve(file), '-map_chapters', '-1', '-t', '0', '-f', 'null', '-'], {
+      signal,
+      onStderrLine: (l) => { if (/^Output #/.test(l)) input = false; else if (input && /^\s*Chapter #\d+:\d+/.test(l)) n++; },
+    });
+    return n;
+  }
+
+  /** docs/39: the 16:9 waveform video of an episode (cover card, live waveform, speaker names, captions). */
+  async waveformVideo(input: WaveformVideoInput, outFile: string, signal: AbortSignal): Promise<{ durationMs: number }> {
+    assertDims(input.width, input.height, input.fps);
+    return this.heavy(signal, 20 * 60_000, () => TransientError('The waveform video timed out'), (scope) => waveformVideoFile(input, outFile, this.opts.workDir, scope));
+  }
+
+  /** docs/39: the waveform video's cover card as a PNG. */
+  episodeCard(input: EpisodeCardInput, signal: AbortSignal): Promise<Buffer> {
+    return this.svgImage(episodeCardSvg(input), input.width, input.height, signal);
+  }
+
+  /** docs/39: the speaker-name subtitle track of the waveform video. */
+  speakersAss(spans: { name: string; role: string; startMs: number; endMs: number }[], o: { width: number; height: number; accent: string; font?: string }): string {
+    return buildSpeakersAss(spans, o);
   }
 
   /**

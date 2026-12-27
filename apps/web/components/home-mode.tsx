@@ -61,12 +61,13 @@ export const MODE: Record<HomeMode, ModeSpec> = {
     nouns: { projects: 'Stories', videos: 'Chapter videos generated' },
   },
   audio: {
-    label: 'Audio', title: 'Audio: podcast-style episodes', tone: 'ok', soon: true,
-    blurb: 'Podcast-style episodes: a script, several voices and music, mastered to audio for podcast apps, with a waveform video for YouTube. Planned next; it reuses the script, multi-voice and music steps.',
+    label: 'Audio', title: 'Audio: podcast-style episodes', tone: 'ok', soon: false,
+    blurb: 'Podcast-style episodes from one topic: hosts in their own voices, a music bed that ducks under speech, mastered to −16 LUFS as an MP3 with chapters, plus a waveform video for YouTube.',
     pipeline: [
-      ['topic', 'Topic', 'compass'], ['script', 'Script', 'pen'], ['voice', 'Voices', 'mic'], ['music', 'Music', 'volume'], ['master', 'Master', 'sliders'], ['publish', 'Publish', 'share'],
+      ['topic', 'Topic', 'compass'], ['script', 'Script', 'pen'], ['voice', 'Voices', 'mic'], ['music', 'Music', 'volume'], ['edit', 'Master', 'sliders'],
+      ['approval', 'Approval', 'check'], ['publish', 'Publish', 'share'],
     ],
-    nouns: { projects: 'Audio projects', videos: 'Episodes made' },
+    nouns: { projects: 'Episodes', videos: 'Episode renders' },
   },
 };
 

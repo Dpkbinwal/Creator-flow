@@ -211,7 +211,7 @@ export const ListQuery = z.object({
 export const PROJECT_KINDS = ['shorts', 'story', 'audio'] as const;
 export type ProjectKind = (typeof PROJECT_KINDS)[number];
 /** Kinds a person can make today; the rest are planned (Audio mode: docs/38). */
-export const LIVE_PROJECT_KINDS: readonly ProjectKind[] = ['shorts', 'story'];
+export const LIVE_PROJECT_KINDS: readonly ProjectKind[] = ['shorts', 'story', 'audio'];
 export const ProjectListQuery = ListQuery.extend({ kind: z.enum(PROJECT_KINDS).optional() });
 export const DashboardQuery = z.object({ mode: z.enum(PROJECT_KINDS).optional() });
 

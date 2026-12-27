@@ -57,9 +57,10 @@ const NAV: NavGroup[] = [
     { label: 'Story Mode', icon: 'film', href: '/stories', modes: ['all'], kind: 'story' },
     { label: 'Media Library', icon: 'image', href: '/media', modes: VIDEO },
     { label: 'Motion templates', icon: 'palette', href: '/templates', modes: VIDEO },
-    { label: 'Episodes', icon: 'wave', soon: 'Audio mode', modes: ['audio'] },
-    { label: 'Music beds', icon: 'volume', soon: 'Audio mode', modes: ['audio'] },
-    { label: 'Mastering', icon: 'sliders', soon: 'Audio mode', modes: ['audio'] },
+    { label: 'Episodes', icon: 'wave', href: '/episodes', modes: ['audio'] },
+    { label: 'New episode', icon: 'plus', href: '/episodes/new', modes: ['audio'] },
+    { label: 'Audio Mode', icon: 'wave', href: '/episodes', modes: ['all'], kind: 'audio' },
+    { label: 'Music beds', icon: 'volume', soon: 'Audio phase C', modes: ['audio'] },
   ] },
   { title: 'Deliver', items: [
     { label: 'Client Approval', icon: 'check', href: '/approvals', count: 'approvals' },
