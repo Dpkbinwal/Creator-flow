@@ -19,6 +19,7 @@ import { buildPreset, type PresetId } from './presets';
 import { applyTokens, MotionTemplateService, type ResolvedTemplate } from './templates.service';
 import { MotionOutput, motionRepairUser, motionSystem, motionUser, MOTION_PROMPT_VERSION, simulateMotion, withPreviewDriver, type MotionFault, type MotionInput } from './motion';
 import { runQc } from './qc';
+import { EpisodeSteps } from './episode-steps';
 import { runStoryboard, sceneSig } from './storyboard-lineage';
 import { SCENE_QC_MAX_AUTO, SCENE_QC_VERSION, sceneChecks, SceneJudgement, sceneJudgeSystem, sceneJudgeUser, simulateJudgement, type SceneQcInput } from './scene-qc';
 
@@ -84,6 +85,7 @@ export class ProductionProcessor {
     private readonly scores: StyleScoreService,
     private readonly templates: MotionTemplateService,
     private readonly farm: MotionFarm,
+    private readonly episodes: EpisodeSteps,
   ) {}
 
   handles(node: string) {
@@ -218,8 +220,9 @@ export class ProductionProcessor {
     switch (req.node) {
       case 'image': return this.stamp(req, await this.image(req, signal));
       case 'video': return this.stamp(req, await this.video(req, signal));
-      case 'edit': return this.edit(req, signal);
-      case 'qc': return this.qc(req, signal);
+      // docs/39: an audio episode is mixed, mastered and checked as sound (no scenes, no clips).
+      case 'edit': return (await this.episodes.isEpisode(req.runId)) ? this.episodes.edit(req, signal) : this.edit(req, signal);
+      case 'qc': return (await this.episodes.isEpisode(req.runId)) ? this.episodes.qc(req, signal) : this.qc(req, signal);
       default: throw new Error(`not a production node: ${req.node}`);
     }
   }

@@ -24,7 +24,7 @@ const jobLogFields = (queue: string, job: Job<Envelope>) => ({
   ...spanFrom(job.data?.traceparent), // docs/29 §4.4: a child span of the trace that enqueued the job
   queue, jobId: job.id ?? null, runId: job.data?.runId ?? null, stepId: job.data?.stepId ?? null, taskId: job.data?.taskId ?? null, workspaceId: job.data?.workspaceId ?? null,
 });
-interface RunOptions { simulate?: Parameters<AiGateway['execute']>[0]['simulate']; /** docs/29 §5.4: skill pinned per step at run start. */ skills?: Record<string, string> }
+interface RunOptions { simulate?: Parameters<AiGateway['execute']>[0]['simulate']; /** docs/29 §5.4: skill pinned per step at run start. */ skills?: Record<string, string>; /** docs/39: a run's longer watchdog base per step (a long episode's voice). */ stepTimeoutsMs?: Record<string, number> }
 
 /** Retry schedule for TransientError (docs/07 §6): 10 s, 30 s, 2 m, 10 m, 30 m, ±20 % jitter. */
 const SCHEDULE_MS = [10_000, 30_000, 120_000, 600_000, 1_800_000];
@@ -35,8 +35,10 @@ const ATTEMPTS = SCHEDULE_MS.length + 1;
 const TIMEOUT_MS: Partial<Record<NodeId, number>> = { script: 120_000, voice: 1_200_000, image: 180_000, video: 600_000, edit: 900_000, publish: 1_800_000 };
 /** Render-heavy steps get at least RENDER_TIMEOUT_FLOOR_MS, so scaled-down test timeouts don't kill real FFmpeg/Chromium work. */
 const RENDER_NODES = new Set(['image', 'video', 'edit', 'qc']);
-const timeoutFor = (node: string) => {
-  const scaled = Math.round((TIMEOUT_MS[node as NodeId] ?? 300_000) * config.STEP_TIMEOUT_SCALE);
+const timeoutFor = (node: string, runBaseMs?: number) => {
+  // A run may raise a step's base (never lower it): Audio episodes up to 15 min need more voice time than a short.
+  const base = Math.max(TIMEOUT_MS[node as NodeId] ?? 300_000, Number.isFinite(runBaseMs) ? runBaseMs! : 0);
+  const scaled = Math.round(base * config.STEP_TIMEOUT_SCALE);
   return RENDER_NODES.has(node) ? Math.max(scaled, config.RENDER_TIMEOUT_FLOOR_MS) : scaled;
 };
 
@@ -147,12 +149,12 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
 
   // ───────────────────────── abort / watchdog ─────────────────────────
 
-  private watch(runId: string, node: string) {
+  private watch(runId: string, node: string, options?: unknown) {
     const ctl = new AbortController();
     let set = this.inflight.get(runId);
     if (!set) this.inflight.set(runId, (set = new Set()));
     set.add(ctl);
-    const ms = timeoutFor(node);
+    const ms = timeoutFor(node, (options as RunOptions | null)?.stepTimeoutsMs?.[node]);
     const signal = AbortSignal.any([ctl.signal, AbortSignal.timeout(ms)]);
     return {
       signal,
@@ -196,7 +198,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
       await this.engine.fanOut(step, job.id!);
       return { fannedOut: true };
     }
-    const w = this.watch(step.runId, step.node);
+    const w = this.watch(step.runId, step.node, step.run.options);
     try {
       // docs/29 §5.4: the pinned skill version is part of the step's identity (runs from before pinning keep their old hash).
       const pin = (step.run.options as RunOptions | null)?.skills?.[step.node];
@@ -271,7 +273,7 @@ export class OrchestrationWorker implements OnApplicationBootstrap, OnModuleDest
     const task = await this.engine.claimTask(job.data.taskId!, job.id!);
     if (!task) return { skipped: true };
     addLogContext({ node: task.step.node, sceneNo: task.sceneNo, attempt: task.attempt });
-    const w = this.watch(task.runId, task.step.node);
+    const w = this.watch(task.runId, task.step.node, task.step.run.options);
     try {
       const inputHash = sha256(`${task.runId}|${task.step.node}|s${task.sceneNo}|r${task.step.regen}.${task.regen}`);
       const req = { node: task.step.node as NodeId, runId: task.runId, stepId: task.stepId, taskId: task.id, sceneNo: task.sceneNo, attempt: task.attempt, regen: task.regen, simulate: (task.step.run.options as RunOptions).simulate };

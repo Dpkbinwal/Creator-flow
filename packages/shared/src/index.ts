@@ -42,3 +42,4 @@ export * from './story';
 export * from './voice-lines';
 export * from './quality-loop';
 export * from './mobile';
+export * from './audio';
